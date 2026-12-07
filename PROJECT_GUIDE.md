@@ -51,6 +51,10 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
 9. **Atomik Motor Ayarları Kaydı (v6.2.3+)**:
    - `sidecar-server.mjs` tüm yapılandırma yazımlarını `saveConfigUpdate`, sohbet yazımlarını `saveChatState` / `deleteChatState` üzerinden atomik (`.tmp` + `rename`) yapar ve `withGpuMutex` içinde güncel `readDb().config` okur; böylece uzun süren GPU turları kaydedilen motor ayarlarını asla ezmez.
    - `userCustomizedConfig: true` kaydedildikten sonra `readDb()` eski stil/negatif prompt migrasyonlarıyla kullanıcının seçtiği `stylePrefix` (ör. Anime / Manhwa) veya `negativePrompt` değerlerini asla geri çevirmez.
+10. **Saç Rengi Sadakati, Anatomi Uyumlu Kamera & Cinsel Sahne Koreografisi (v6.2.4+)**:
+   - `extractTurkishOrEnglishHairFromContext` / `enrichBaseTagsWithContextHair` Lore metnindeki Türkçe/İngilizce saç rengini yakalar; `buildBodySheetPrompt`, `buildOutfitSheetPrompt` ve `compileScenePrompt` saç rengini öne alır ve siyah saçlı olmayan karakterlerde karşıt siyah saç negatifleri (`black hair, jet black hair, raven hair...`) ekler. Kasa'dan `base_tags` düzenlendiğinde `skip_prev_ref` ile eski siyah saçlı görsele çıpa atmadan sıfırdan yeniden üretilir.
+   - `resolveSceneCameraAngle` çelişkili kamera-poz kombinasyonlarını otomatik düzeltir (`from-behind` + yüz ifadesi -> `three-quarter-side`, tek karakterde `over-the-shoulder` -> `three-quarter-side`, temas/taşıma/cinsel sahnelerde okunaklı `three-quarter-side`/`eye-level-profile`/`high-angle`) ve `extra arms, extra legs, backwards head, twisted neck` negatifleriyle ek uzuv/ters kafa bozulmasını engeller.
+   - `isExplicitIntimateScene` açık cinsel sahnelerde sıkı `close-up` kırpmasını engeller, yatak/dizüstü/yatay pozisyonlarda `1152×896` yatay kadraj kullanır, giyinik kıyafet referansı yerine çıplak `body_sheet` seçer ve iki bedeni net ayıran anatomi `CRITICAL OVERRIDE` kuralı ekler.
 
 ---
 

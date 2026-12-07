@@ -119,7 +119,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.2.3 (0.0.0.0 Yerel Ağ Desteği, ComfyUI Doğrudan Python Başlatma & Otomatik Yeniden Başlatma · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.2.4 (0.0.0.0 Yerel Ağ Desteği, ComfyUI Doğrudan Python Başlatma & Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.2.3 (Atomik Motor Ayarları Kaydı, 4500 Karakter Temiz Prompt, 0.0.0.0 LAN, Ayakkabı/Çorap Kilidi · :3847)',
+    role: 'Yerel Sidecar v6.2.4 (Saç Rengi Kilidi, Anatomi Uyumlu Kamera-Poz Denetleyici, Cinsel Sahne Koreografisi & Atomik Ayar Kaydı · :3847)',
     changed: true,
   },
   {
@@ -135,7 +135,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Yerleşik Canlı Web Kasa & Motor Ayar Arayüzü v6.2.3 (:3847)',
+    role: 'Sidecar Yerleşik Canlı Web Kasa & Motor Ayar Arayüzü v6.2.4 (:3847)',
     changed: true,
   },
   {
@@ -167,7 +167,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.3 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.4 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +191,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.2.3 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v6.2.4 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.2.3',
+    role: 'Eklenti Bildirimi v6.2.4',
     changed: true,
   },
   {

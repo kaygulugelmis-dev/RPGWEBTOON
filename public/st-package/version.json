@@ -1,8 +1,8 @@
 {
-  "version": "6.2.3",
+  "version": "6.2.4",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.3: Sidecar Orkestrator Motor Ayarlarinin kaydolmamasina yol acan hatalar duzeltildi (readDb eski stil/negatif zorlamasi tek seferlik yapildi, arka plan GPU islemlerinin kaydedilen config'i ezmesi atomik yazimla giderildi, HTML5 adim dogrulama engeli ve tarayici onbellegi kaldirildi)."
+  "notes": "v6.2.4: Lore sac rengi kilidi (Turkce/Ingilizce sac rengi cikarimi, govde/kiyafet/sahnede karsi siyah-sac negatifi ve Kasa guncellemesinde temiz yeniden uretim), anatomi uyumlu kamera-poz denetleyicisi (ters donen kafa, ekstra kol/uzuv ve cakisan from-behind/over-the-shoulder acilarinin engellenmesi) ve cinsel iliski sahneleri icin yatay 1152x896 kadraj + net koreografi + ciplak govde referansi secimi eklendi."
 }
