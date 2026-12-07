@@ -1,0 +1,48 @@
+# Webtoon RPG Studio — Hızlı Proje Rehberi & Geliştirici Optimizasyonu
+
+Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimum dosya okumasıyla ve sıfır regresyonla tamamlanması için hazırlanmıştır.
+
+---
+
+## 1. Dosya Haritası ve Sorumluluklar
+
+| Dosya | Sorumluluk | Kritik Bölümler |
+|---|---|---|
+| `public/st-package/sidecar-server.mjs` | Yerel Sidecar (:3847), VRAM mutex, Pass 2 LLM, Yönetmen & Sahne Prompt Derleyicisi, ComfyUI Graph Builder | `DEFAULT_CONFIG`, `PASS2_EXTRACTION_SCHEMA`, `DIRECTOR_JSON_SCHEMA`, `applyPass2Delta`, `buildCurrentStateInjection`, `buildBodySheetPrompt`, `buildOutfitSheetPrompt`, `compileScenePrompt`, `buildWorkflow`, `synthesizeUserCharacterIfNeeded` |
+| `public/st-package/RPG.json` | SillyTavern OpenAI/Chat Completion ön-ayarı (LM Studio `gemma 4 26b-a4b`) | `prompts` (`main`, `nsfw`, `jailbreak` / Post-History Instructions), `prompt_order` |
+| `public/st-package/index.js` | SillyTavern Third-Party Eklentisi (`state-img-injector`) | `syncContextInjection` (`/v1/context-block`), `processAssistantMessageAt` (`/v1/turn/process`), `runStoryDirector`, `/vault`, `/body`, `/gardrop`, `/redraw` |
+| `public/st-package/launcher.mjs` | Unified Masaüstü Başlatıcı (:3848) & GitHub Güncelleyici | `DEFAULT_COMFY_DIR`, `DEFAULT_REPO_OWNER/NAME`, `parseComfyBatLaunch`, `startService`, `checkGithubUpdate`, `applyGithubUpdate` |
+| `public/st-package/version.json` | Paket sürümü ve varsayılan GitHub repo (`kaygulugelmis-dev/RPGWEBTOON`) | `version`, `defaultRepoOwner`, `defaultRepoName`, `defaultBranch`, `notes` |
+| `public/st-package/tek_tikla_kurulum.cmd` | Windows tek tıkla kurulum & eski süreç kapatma & `.exe` derleme | Eski Launcher/Sidecar kapatma, dosya kopyalama, `merge-st-settings.mjs` çalıştırma |
+| `public/st-package/merge-st-settings.mjs` | Hasarsız SillyTavern ayar yaması | `settings.json` koruma, `RPG.json`, `Default.json`, `anima.json` kopyalama |
+| `src/shared/rpgEngine.ts` & `src/App.tsx` | Web önizleme simülatörü ve paket indirme arayüzü | `SceneDescriptor`, `compileScenePrompt`, `PACKAGE_FILES` |
+| `server.ts` | Express API & `/api/package.zip` ZIP paketleyici | `packageFileNames`, `OKU_BENI.txt` |
+
+---
+
+## 2. Değişmez Proje Kuralları (Invariants)
+
+1. **Zorunlu Sürüm Artışı (Her Değişiklikte)**:
+   - `public/st-package/` veya paket davranışını etkileyen **her düzenlemeden sonra** `public/st-package/version.json` içindeki `version` mutlaka artırılmalıdır (örn. `6.1.0` -> `6.1.1`).
+   - `launcher.mjs` hem `version.json` semver farkını hem de uzak GitHub commit SHA farkını kontrol eder.
+2. **Tam Sansürsüz Akış (Metin + Görsel)**:
+   - `RPG.json` (`nsfw` + `jailbreak`), `sidecar-server.mjs` (`DEFAULT_CONFIG.safetyMode = 'explicit'`/`'auto'`, `runPass2Extraction`, `buildBodySheetPrompt`, `compileScenePrompt`) hiçbir romantik, erotik, çıplak veya karanlık fantezi sahnesini yumuşatmaz / örtmece kullanmaz.
+3. **Sinematik Yönetmen & Maksimum Poz Özgürlüğü**:
+   - `PASS2_EXTRACTION_SCHEMA` ve `DIRECTOR_JSON_SCHEMA` sahne başına `camera_angle`, `gaze_direction` ve `interaction_mode` (`separate` | `unified_contact`) üretir.
+   - `reg.last_camera_angle` her turda kaydedilir; bir sonraki turda aynı kamera açısının tekrar edilmemesi için yönetmene bildirilir.
+   - `interaction_mode === 'unified_contact'` (kucağa alma, omuza çıkma, sarılma, duvara yaslama, yakın temas) olduğunda `on the left / on the right` zorlaması **devre dışıdır**; bunun yerine iki karakter tek bir birleşik poz cümlesinde tarif edilir.
+   - Sahne promptunun en başında **Kamera Açısı + Mekan/Atmosfer + Stüdyo Arka Planını Tamamen Silme** yönergesi yer alır; düz beyaz/gri stüdyo duvarı sızıntısını önlemek için `background_details` boş kalamaz (`reg.loc` + `world` yedekli).
+4. **Oyuncu Karakteri (`{{user}}`) Varsayılanları**:
+   - Kullanıcı/Persona aksi açıkça belirtmedikçe `{{user}}` varsayılan olarak **erkektir (`1boy`)**.
+   - İlk tur `/v1/context-block` enjeksiyonu ve `RPG.json` `{{user}}` için boş şablon yazılmasını yasaklar; eksikse `synthesizeUserCharacterIfNeeded` erkek görünüm & kıyafeti tamamlar.
+5. **Windows ComfyUI & Paket Yolu**:
+   - Varsayılan ComfyUI: `E:\AIMODEL\ComfyUI_windows_portable` · `advanced\run_nvidia_gpu_fast_fp16_accumulation.bat`.
+   - Launcher `.bat` içindeki Python komutunu doğrudan çalıştırır; `cmd.exe` yedeğinde `windowsVerbatimArguments: true` kullanılır.
+
+---
+
+## 3. Hızlı Doğrulama Komutları
+
+Değişikliklerden sonra tek seferde çalıştırılacak kontroller:
+- JSON & Sözdizimi: `node -e "JSON.parse(require('fs').readFileSync('public/st-package/RPG.json','utf8')); JSON.parse(require('fs').readFileSync('public/st-package/version.json','utf8'));" && node --check public/st-package/sidecar-server.mjs && node --check public/st-package/launcher.mjs && node --check public/st-package/index.js`
+- Web Derleme & Tip Kontrolü: `compile_applet` + `lint_applet` paralel çalıştırılır, ardından `restart_dev_server`.

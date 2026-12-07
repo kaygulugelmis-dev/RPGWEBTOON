@@ -119,7 +119,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.0.5 (ComfyUI Doğrudan Python Başlatma & GitHub RPGWEBTOON Güncelleyici · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.1.0 (ComfyUI Doğrudan Python Başlatma & GitHub Commit SHA + Semver Güncelleyici · :3848)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.0.5 (Qwen-Image-2.1 Omni, {{user}} Otomatik Karakter Sentezi & Kasa · :3847)',
+    role: 'Yerel Sidecar v6.1.0 (Sinematik Kamera Yönetmeni, Maksimum Poz Özgürlüğü, Temas/Taşıma Kadrajı & Tam Sansürsüz Akış · :3847)',
     changed: true,
   },
   {
@@ -167,7 +167,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.0.5 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.1.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +191,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.0 (/vault Çekmecesi, Swipe & Persona)',
+    role: 'SillyTavern Eklentisi v6.1.0 (/vault Çekmecesi, Tur-1 Kuralları, Swipe & Persona)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.0',
+    role: 'Eklenti Bildirimi v6.1.0',
     changed: true,
   },
   {
@@ -207,7 +207,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'RPG.json',
     url: '/st-package/RPG.json',
     targetRelative: 'data\\default-user\\OpenAI Settings\\RPG.json',
-    role: 'Aktif LLM Preseti (Sansürsüz Lore + {{user}} Otomatik Görünüm Zorunluluğu)',
+    role: 'Aktif LLM Preseti (Tam Sansürsüz NSFW + {{user}} Otomatik Erkek & Görünüm Zorunluluğu)',
     changed: true,
   },
   {

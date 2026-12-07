@@ -1265,6 +1265,15 @@ async function fetchGithubRawJson(url, acceptHeader = 'application/json', timeou
   }
 }
 
+async function fetchGithubHeadSha(owner, repo, branch) {
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(branch)}`;
+  const res = await fetchGithubRawJson(url, 'application/vnd.github+json', 5000);
+  if (res.ok && res.data?.sha) {
+    return String(res.data.sha).trim();
+  }
+  return '';
+}
+
 async function checkGithubUpdate() {
   const cfg = readLauncherConfig();
   const ver = readVersionMeta();
@@ -1322,7 +1331,11 @@ async function checkGithubUpdate() {
     };
   }
 
+  const remoteCommitSha = await fetchGithubHeadSha(owner, repo, branch);
+  const localCommitSha = String(cfg.lastSyncedCommitSha || '').trim();
   const cmp = compareSemver(remoteMeta.version, ver.version);
+  const shaChanged = Boolean(remoteCommitSha && localCommitSha && remoteCommitSha !== localCommitSha);
+
   return {
     configured: true,
     repo: `${owner}/${repo}`,
@@ -1330,9 +1343,12 @@ async function checkGithubUpdate() {
     sourceUrl,
     localVersion: ver.version,
     remoteVersion: remoteMeta.version,
+    localCommitSha,
+    remoteCommitSha,
     releasedAt: remoteMeta.releasedAt || '',
     notes: remoteMeta.notes || '',
-    updateAvailable: cmp > 0,
+    updateAvailable: cmp > 0 || (cmp === 0 && shaChanged),
+    shaChanged,
   };
 }
 
@@ -1439,10 +1455,20 @@ async function applyGithubUpdate() {
     }
   }
 
-  // Restore preserved config if overwritten
+  // Restore preserved config if overwritten and record synced commit SHA
   const savedCfg = path.join(backupDir, 'launcher-config.json');
   if (fs.existsSync(savedCfg)) {
     fs.copyFileSync(savedCfg, CONFIG_PATH);
+  }
+  const syncedCommitSha = await fetchGithubHeadSha(owner, repo, branch);
+  if (syncedCommitSha) {
+    try {
+      const latestCfg = readLauncherConfig();
+      latestCfg.lastSyncedCommitSha = syncedCommitSha;
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify(latestCfg, null, 2), 'utf8');
+    } catch {
+      // ignore config update errors
+    }
   }
 
   let stPatchResult = null;
@@ -1464,6 +1490,7 @@ async function applyGithubUpdate() {
     ok: true,
     method,
     version: nextVer.version,
+    commitSha: syncedCommitSha,
     backupDir,
     stPatchResult,
     exeRebuildResult,
@@ -2047,9 +2074,10 @@ function renderLauncherHtml() {
           card.innerHTML = '<div class="warn-txt">' + esc(res.error) + '</div>';
           return;
         }
+        const shaInfo = res.remoteCommitSha ? ' · commit ' + esc(res.remoteCommitSha.slice(0, 7)) : '';
         card.innerHTML = '<div class="row-between">' +
           '<div><strong>' + esc(res.repo) + ' (' + esc(res.branch) + ')</strong>' +
-          '<div class="muted mono" style="margin-top:4px;">Yerel: v' + esc(res.localVersion) + ' · GitHub: v' + esc(res.remoteVersion) + '</div>' +
+          '<div class="muted mono" style="margin-top:4px;">Yerel: v' + esc(res.localVersion) + ' · GitHub: v' + esc(res.remoteVersion) + shaInfo + '</div>' +
           (res.notes ? '<div class="muted" style="margin-top:6px;">' + esc(res.notes) + '</div>' : '') +
           '</div>' +
           '<div style="display:flex;gap:8px;align-items:center;">' +

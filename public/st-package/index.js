@@ -267,7 +267,9 @@ async function syncContextInjection() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chatId: getChatId(ctx),
-        prevSnapshot: prevSnap
+        prevSnapshot: prevSnap,
+        userName: ctx.name1 || 'Player',
+        userPersona: getUserPersonaContext(ctx)
       })
     });
     if (!res.ok) return;

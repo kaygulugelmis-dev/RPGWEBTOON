@@ -62,8 +62,21 @@ export interface CharacterRecord {
   status: 'present' | 'offscreen';
 }
 
+export type CameraAngle =
+  | 'low-angle'
+  | 'high-angle'
+  | 'over-the-shoulder'
+  | 'three-quarter-side'
+  | 'dutch-tilt'
+  | 'eye-level-profile'
+  | 'top-down'
+  | 'from-behind';
+
 export interface SceneBeat {
   shot_type: ShotType;
+  camera_angle?: CameraAngle;
+  interaction_mode?: 'separate' | 'unified_contact';
+  gaze_direction?: string;
   safety: SafetyTag;
   characters: string[];
   spatial_layout: string;
@@ -175,7 +188,7 @@ export const DEFAULT_NEGATIVE_PROMPT =
   'deformed anatomy, extra fingers, missing fingers, bad hands, mutated limbs, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
 
 export const SCENE_POSE_BLEED_NEGATIVE_TAGS =
-  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout';
+  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, blank white wall, seamless studio backdrop, mugshot, staring at camera, symmetrical lineup';
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   engineMode: 'qwen21_omni',
@@ -195,10 +208,10 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   scheduler: 'simple',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
-  refGuidanceIntact: 3.6,
-  refGuidanceModified: 2.6,
-  refStrengthIntact: 0.82,
-  refStrengthModified: 0.70,
+  refGuidanceIntact: 2.6,
+  refGuidanceModified: 2.0,
+  refStrengthIntact: 0.68,
+  refStrengthModified: 0.58,
   refEnd: 0.50,
   safetyMode: 'auto',
   aspectMode: 'vertical_webtoon',
@@ -1229,6 +1242,34 @@ export interface CompiledScenePrompt {
   approxTokens: number;
 }
 
+const CAMERA_ANGLE_DESCRIPTORS: Record<CameraAngle, string> = {
+  'low-angle': 'dramatic low-angle camera tilted upward from knee level, towering dynamic perspective',
+  'high-angle': 'cinematic high-angle camera looking steeply down across the scene and floor depth',
+  'over-the-shoulder': 'cinematic over-the-shoulder framing shooting past one character shoulder toward the partner',
+  'three-quarter-side': 'dynamic three-quarter side angle along a diagonal action axis with strong spatial depth',
+  'dutch-tilt': 'dynamic tilted Dutch-angle action shot with energetic diagonal framing',
+  'eye-level-profile': 'cinematic side-profile shot capturing characters from the side moving or facing each other',
+  'top-down': 'dramatic overhead bird-eye top-down camera looking directly down at the full scene',
+  'from-behind': 'cinematic rear three-quarter angle looking past the characters backs into the deep scene ahead',
+};
+
+const CAMERA_ANGLE_ROTATION: CameraAngle[] = [
+  'three-quarter-side',
+  'low-angle',
+  'over-the-shoulder',
+  'high-angle',
+  'eye-level-profile',
+  'dutch-tilt',
+  'from-behind',
+  'top-down',
+];
+
+function isUnifiedPhysicalContact(scene: SceneBeat): boolean {
+  if (scene.interaction_mode === 'unified_contact') return true;
+  const combined = `${scene.spatial_layout || ''} ${scene.action_expression || ''}`.toLowerCase();
+  return /\b(carry|carrying|carried|bridal|princess carry|in (?:his|her|their) arms|on (?:his|her|their) shoulders|astride|piggyback|straddl|hug|hugging|embrac|pinned|pinning|kiss|kissing|lap|riding|holding (?:him|her) up|lifted|lifting)\b/i.test(combined);
+}
+
 export function compileAnimaScenePrompt(
   scene: SceneBeat,
   reg: RpRegistry,
@@ -1236,8 +1277,17 @@ export function compileAnimaScenePrompt(
   hasRefAdapter = false
 ): CompiledScenePrompt {
   const shot: ShotType = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
+  const rawAngle = String(scene.camera_angle || '').trim().toLowerCase() as CameraAngle;
+  const cameraAngleKey: CameraAngle = CAMERA_ANGLE_DESCRIPTORS[rawAngle]
+    ? rawAngle
+    : CAMERA_ANGLE_ROTATION[(Number(reg.turn_count) || 0) % CAMERA_ANGLE_ROTATION.length];
+  const cameraAngleDesc = CAMERA_ANGLE_DESCRIPTORS[cameraAngleKey];
+  const isContact = isUnifiedPhysicalContact(scene);
   const isQwenOmni = cfg.engineMode !== 'anima';
   const uncensoredBoostTags: ReadonlySet<string> = new Set(['sensitive', 'nsfw', 'explicit']);
+
+  const activeNames = (scene.characters || []).filter((n) => Boolean(reg.characters[n])).slice(0, 2);
+  const anyNude = activeNames.some((n) => reg.characters[n]?.is_nude);
   const safetyTag =
     cfg.safetyMode === 'off'
       ? ''
@@ -1245,16 +1295,17 @@ export function compileAnimaScenePrompt(
         ? cfg.safetyMode
         : uncensoredBoostTags.has(scene.safety)
           ? scene.safety
-          : '';
+          : anyNude
+            ? 'explicit'
+            : '';
 
-  const activeNames = (scene.characters || []).filter((n) => Boolean(reg.characters[n])).slice(0, 2);
   const genderCount = buildGenderCounts(activeNames, reg.characters);
   const shotTag =
     shot === 'wide'
-      ? 'cinematic wide full-scene shot, detailed atmospheric environment, layered foreground and background depth'
+      ? 'cinematic wide environmental shot showing full bodies and deep atmospheric surroundings'
       : shot === 'close-up'
-        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field'
-        : 'cinematic medium shot, upper body and dynamic interaction, detailed atmospheric background';
+        ? 'intimate close-up framing on upper bodies and expressive faces, shallow cinematic depth of field'
+        : 'dynamic medium shot framing active body language and interaction within deep surroundings';
 
   const charRefEntries: CharacterRefEntry[] = [];
   if (hasRefAdapter || isQwenOmni) {
@@ -1276,16 +1327,26 @@ export function compileAnimaScenePrompt(
   const useRefForScene = (hasRefAdapter || isQwenOmni) && charRefEntries.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
 
+  const rawBg = normalizeAnimaFragment(scene.background_details || '');
+  const rawLoc = normalizeAnimaFragment(reg.loc || '');
+  const rawLight = normalizeAnimaFragment(scene.lighting_env || '');
+  const richFallbackBg = rawLoc
+    ? `detailed textured interior/exterior architecture of ${rawLoc}, grounded floor surface, layered foreground and deep background props, volumetric atmospheric depth`
+    : 'richly detailed fantasy stone architecture, textured damp floor, carved pillars, atmospheric haze, deep background';
+
   const envParts = [
-    normalizeAnimaFragment(scene.background_details || ''),
-    normalizeAnimaFragment(reg.loc || ''),
-    normalizeAnimaFragment(scene.lighting_env || ''),
+    rawBg && rawBg.length >= 16 ? rawBg : richFallbackBg,
+    rawLoc,
+    rawLight || 'dramatic directional cinematic lighting with deep shadows and rim highlights',
   ]
     .filter(Boolean)
     .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
 
   const envBlock = envParts.join(', ');
   const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
+  const gazeNorm = normalizeAnimaFragment(scene.gaze_direction || '');
+  const actionNorm = normalizeAnimaFragment(scene.action_expression || '');
+  const layoutNorm = normalizeAnimaFragment(scene.spatial_layout || '');
 
   let finalPrompt = '';
 
@@ -1295,62 +1356,74 @@ export function compileAnimaScenePrompt(
       const c = reg.characters[name];
       const refIdx = charRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const sideText = activeNames.length === 2 ? (idx === 0 ? 'on the left' : 'on the right') : 'in the center';
       const desc = describeCharacterForScene(c, shot);
+      const placementHint = activeNames.length === 2
+        ? (isContact ? `Character ${idx + 1} (${name})` : `${idx === 0 ? 'foreground/left-of-center' : 'partner/right-of-center'} (${name})`)
+        : `${name}`;
       if (imgTag) {
         const refRole = c.is_nude
-          ? `the exact nude character from ${imgTag} (preserving their exact face, hair, eyes, and body proportions)`
-          : `the exact character and outfit from ${imgTag} (preserving their exact face, hair, eyes, body, and clothing)`;
-        refIntroLines.push(`${sideText}: ${refRole}, ${desc}`);
+          ? `uncensored nude identity matching face, hair, eyes, and bare anatomy of ${imgTag}`
+          : `identity and outfit matching face, hair, eyes, body proportions, and clothing design of ${imgTag}`;
+        refIntroLines.push(`${placementHint}: ${refRole}, ${desc}`);
       } else {
-        refIntroLines.push(`${sideText}: ${desc}`);
+        refIntroLines.push(`${placementHint}: ${desc}`);
       }
     });
 
     const parts = [
       styleNorm,
-      safetyTag ? `rating: ${safetyTag}` : '',
-      `${shotTag}.`,
+      safetyTag ? `uncensored, ${safetyTag}` : '',
+      `Camera & Framing: ${cameraAngleDesc}, ${shotTag}.`,
+      `Full Environment & Lighting (MUST fill the entire background cleanly with zero plain grey/white studio wall): ${envBlock}.`,
+      isContact && activeNames.length === 2
+        ? `Unified Physical Interaction & Pose: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'not looking at camera'].filter(Boolean).join(', ')}.`
+        : `Dynamic Action & Gaze: ${[actionNorm, layoutNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'characters engaged in the scene rather than staring at the camera'].filter(Boolean).join(', ')}.`,
       refIntroLines.length ? `Characters: ${refIntroLines.join('; ')}.` : '',
-      normalizeAnimaFragment(scene.action_expression) ? `Action & expression: ${normalizeAnimaFragment(scene.action_expression)}.` : '',
-      normalizeAnimaFragment(scene.spatial_layout) ? `Composition: ${normalizeAnimaFragment(scene.spatial_layout)}.` : '',
-      envBlock ? `Setting & lighting: ${envBlock}.` : '',
-      useRefForScene ? 'Natural dynamic scene pose and camera angle completely different from the neutral studio reference pose. Strictly keep each character distinct without swapping faces, hair, or outfits.' : '',
+      useRefForScene
+        ? 'CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and neutral front-standing poses of the reference images; render full environmental depth behind them with natural fabric stretch/draping matching their dynamic interlocking body positions.'
+        : '',
     ].filter(Boolean);
-    finalPrompt = parts.join(' ').slice(0, 2000).trim();
+    finalPrompt = parts.join(' ').slice(0, 2100).trim();
   } else {
     let refStitchHint = '';
     if (useRefForScene) {
       if (charRefEntries.length === 1) {
         const c = reg.characters[activeNames[0]];
         refStitchHint = !c?.is_nude && c?.active_outfit_id
-          ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
-          : 'matching exact character anatomy, face, hair and eyes from reference image, natural dynamic scene pose';
+          ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle'
+          : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle';
       } else if (charRefEntries.length === 2) {
-        refStitchHint = 'the character on the left matches the left reference image, the character on the right matches the right reference image, strictly distinct identities and outfits';
+        refStitchHint = isContact
+          ? 'matching identities and outfits from reference images in unified interlocking physical pose, strictly distinct faces and outfits'
+          : 'matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly distinct identities and outfits';
       }
     }
 
     const charDescriptors = activeNames.map((name, idx) => {
       const c = reg.characters[name];
       const desc = describeCharacterForScene(c, shot);
-      return activeNames.length === 2 ? `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}` : desc;
+      if (activeNames.length === 2 && !isContact) {
+        return `${idx === 0 ? 'subject A' : 'subject B'}: ${desc}`;
+      }
+      return desc;
     });
 
     const foregroundBlock = [
       styleNorm,
-      safetyTag,
+      safetyTag ? `uncensored, ${safetyTag}` : '',
       genderCount,
+      cameraAngleDesc,
       shotTag,
       refStitchHint,
-      normalizeAnimaFragment(scene.action_expression),
-      normalizeAnimaFragment(scene.spatial_layout),
+      actionNorm,
+      layoutNorm,
+      gazeNorm || 'not looking at viewer',
       ...charDescriptors,
     ]
       .filter(Boolean)
       .join(', ');
 
-    const maxTotal = 2000;
+    const maxTotal = 2100;
     finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
     if (finalPrompt.length > maxTotal && envBlock) {
       const reservedEnv = Math.min(envBlock.length, 650);
@@ -1366,11 +1439,25 @@ export function compileAnimaScenePrompt(
   const approxTokens = Math.ceil(finalPrompt.split(/\s+/).length * 1.3);
 
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
+  const verticalDynamicScene =
+    shot === 'close-up' ||
+    cameraAngleKey === 'low-angle' ||
+    cameraAngleKey === 'high-angle' ||
+    /\b(carry|carrying|shoulders|astride|piggyback|standing|towering|kneeling)\b/i.test(`${layoutNorm} ${actionNorm}`);
+
   let width = 768;
   let height = 1152;
   if (activeNames.length >= 2) {
-    width = 1216;
-    height = 832;
+    if (shot === 'wide' && !verticalDynamicScene) {
+      width = 1216;
+      height = 832;
+    } else if (verticalDynamicScene && shot !== 'wide') {
+      width = 896;
+      height = 1152;
+    } else {
+      width = 1152;
+      height = 896;
+    }
   } else if (aspectMode === 'portrait_3_4') {
     width = 896;
     height = 1152;
