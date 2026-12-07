@@ -1,0 +1,737 @@
+export function renderSidecarHtml() {
+  return `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Webtoon RPG · Canlı Vücut & Gardırop Kasası</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --surface: #111620;
+      --surface-alt: #0d111a;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --accent: #0ea5e9;
+      --accent-hover: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+      --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      letter-spacing: 0.01em;
+    }
+    a { color: inherit; text-decoration: none; }
+    button, input, select, textarea { font-family: inherit; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 14, 20, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 32px;
+    }
+    .brand {
+      font-size: 16px;
+      font-weight: 700;
+      color: #fff;
+      white-space: nowrap;
+      flex-shrink: 0;
+      letter-spacing: -0.01em;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      overflow-x: auto;
+    }
+    .nav-btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 4px 0;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      border-bottom: 2px solid transparent;
+      transition: color 0.15s ease, border-color 0.15s ease;
+    }
+    .nav-btn:hover { color: #fff; }
+    .nav-btn.active { color: #fff; border-bottom-color: var(--accent); }
+    .primary-btn {
+      background: var(--accent);
+      color: #090d14;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.15s ease;
+    }
+    .primary-btn:hover { background: var(--accent-hover); }
+    .primary-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease;
+    }
+    .btn:hover { background: #1a2232; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-sky {
+      border-color: rgba(14, 165, 233, 0.55);
+      background: rgba(14, 165, 233, 0.12);
+      color: #7dd3fc;
+    }
+    .btn-sky:hover { background: rgba(14, 165, 233, 0.22); }
+    .btn-amber {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+      color: var(--warn);
+    }
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 28px 24px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .progress-strip {
+      background: var(--surface);
+      border: 1px solid rgba(14, 165, 233, 0.45);
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .progress-strip.visible { display: flex; }
+    .progress-track {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 20%;
+      transition: width 0.25s ease;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .input, select.input, textarea.input {
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 7px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    .input:focus { border-color: var(--accent); }
+    .char-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .char-grid { grid-template-columns: 1fr; }
+    }
+    .outfit-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .asset-frame {
+      position: relative;
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .asset-3-2 { aspect-ratio: 3 / 2; }
+    .asset-3-4 { aspect-ratio: 3 / 4; }
+    .asset-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: filter 0.2s ease, transform 0.2s ease;
+    }
+    .asset-frame img.blurred {
+      filter: blur(18px);
+      transform: scale(1.06);
+    }
+    .asset-fallback {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 16px;
+      text-align: center;
+      color: var(--dim);
+      font-size: 12px;
+    }
+    .meta-line {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .diag-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+    .diag-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .status-ok { color: var(--ok); }
+    .status-warn { color: var(--warn); }
+    .status-err { color: var(--err); }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 12px;
+      color: #fff;
+      z-index: 50;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">Webtoon RPG · Canlı Kasa</div>
+      <nav class="nav">
+        <button type="button" class="nav-btn active" data-tab="vault">Karakter &amp; Gardırop</button>
+        <button type="button" class="nav-btn" data-tab="diag">Sistem Tanısı</button>
+        <button type="button" class="nav-btn" data-tab="settings">Motor Ayarları</button>
+        <a href="http://127.0.0.1:3848" target="_blank" rel="noopener noreferrer" class="nav-btn">Başlatıcı Konsolu</a>
+      </nav>
+      <button type="button" id="refresh-all-btn" class="primary-btn">Verileri Yenile</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="progress-strip" class="progress-strip">
+      <div class="toolbar">
+        <strong id="progress-title" style="font-size:13px;color:#fff;">İşlem Yürütülüyor</strong>
+        <span id="progress-counter" class="mono" style="font-size:12px;color:#7dd3fc;">0 / 0</span>
+      </div>
+      <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+    </section>
+
+    <section id="tab-vault" style="display:flex;flex-direction:column;gap:20px;">
+      <div class="card toolbar">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+          <label for="chat-select" style="font-size:12px;color:var(--muted);">Sohbet Oturumu</label>
+          <select id="chat-select" class="input" style="min-width:220px;"></select>
+          <span id="chat-meta" class="meta-line mono"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button type="button" id="toggle-blur-btn" class="btn">Vücut Önizlemelerini Göster</button>
+        </div>
+      </div>
+      <div id="vault-characters" style="display:flex;flex-direction:column;gap:20px;"></div>
+    </section>
+
+    <section id="tab-diag" class="hidden" style="display:flex;flex-direction:column;gap:18px;">
+      <div class="card toolbar">
+        <div>
+          <h2 style="margin:0;font-size:16px;color:#fff;">ComfyUI Düğüm, Model &amp; Servis Tanısı</h2>
+          <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">
+            ImageStitch, AnimaRefAdapter, LoRA, Checkpoint ve LM Studio doğrulaması.
+          </p>
+        </div>
+        <button type="button" id="run-diag-btn" class="btn btn-sky">Tanıyı Yeniden Çalıştır</button>
+      </div>
+      <div id="diag-warnings" class="hidden card" style="border-color:rgba(251,191,36,0.45);"></div>
+      <div id="diag-grid" class="diag-grid"></div>
+    </section>
+
+    <section id="tab-settings" class="hidden">
+      <form id="settings-form" class="card" style="display:flex;flex-direction:column;gap:18px;">
+        <div class="toolbar" style="border-bottom:1px solid var(--border);padding-bottom:14px;">
+          <div>
+            <h2 style="margin:0;font-size:16px;color:#fff;">Anima &amp; Referans Motor Ayarları</h2>
+            <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Değişiklikler doğrudan yerel sidecar-db.json dosyasına yazılır.</p>
+          </div>
+          <button type="submit" class="primary-btn">Ayarları Kaydet</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            LM Studio URL
+            <input name="lmStudioUrl" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            ComfyUI URL
+            <input name="comfyUrl" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Ref Adapter LoRA
+            <input name="refAdapterLora" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Sahne Steps
+            <input type="number" name="steps" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Vücut/Kıyafet Sayfa Steps
+            <input type="number" name="refSheetSteps" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Ref End Eşiği (Poz Koruması · 0.50 önerilen)
+            <input type="number" step="0.05" name="refEnd" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Normal Strength (0.82 önerilen)
+            <input type="number" step="0.05" name="refStrengthIntact" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Hasar/Yırtık Strength (0.70 önerilen)
+            <input type="number" step="0.05" name="refStrengthModified" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Derecelendirme Modu
+            <select name="safetyMode" class="input">
+              <option value="auto">Otomatik (Sahneye Göre)</option>
+              <option value="off">Etiket Kapalı (Tamamen Serbest)</option>
+              <option value="nsfw">NSFW</option>
+              <option value="explicit">Explicit</option>
+              <option value="sensitive">Sensitive</option>
+              <option value="safe">Safe</option>
+            </select>
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+          Stil Ön Eki (Style Prefix)
+          <textarea name="stylePrefix" rows="2" class="input mono"></textarea>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+          Negatif Prompt
+          <textarea name="negativePrompt" rows="2" class="input mono"></textarea>
+        </label>
+      </form>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      let state = {
+        chats: {},
+        activeChat: '',
+        blurNude: true,
+        config: null,
+        diag: null
+      };
+
+      const esc = (v) => String(v || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.style.display = 'block';
+        clearTimeout(el._t);
+        el._t = setTimeout(() => { el.style.display = 'none'; }, 3000);
+      }
+
+      async function api(url, opts) {
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      }
+
+      function renderProgress(status) {
+        const strip = document.getElementById('progress-strip');
+        if (!status || status.phase === 'idle') {
+          strip.classList.remove('visible');
+          return;
+        }
+        strip.classList.add('visible');
+        document.getElementById('progress-title').textContent = status.stepLabel || 'İşlem sürüyor...';
+        const cur = Number(status.currentStep || 0);
+        const tot = Number(status.totalSteps || 0);
+        document.getElementById('progress-counter').textContent = tot > 0 ? (cur + ' / ' + tot) : status.phase;
+        const pct = tot > 0 ? Math.min(100, Math.max(8, Math.round((cur / tot) * 100))) : 35;
+        document.getElementById('progress-fill').style.width = pct + '%';
+      }
+
+      async function pollStatusOnce() {
+        try {
+          const st = await api('/v1/status');
+          renderProgress(st);
+          if (st.phase !== 'idle') {
+            setTimeout(pollStatusOnce, 900);
+          }
+        } catch {}
+      }
+
+      function renderVault() {
+        const sel = document.getElementById('chat-select');
+        const ids = Object.keys(state.chats || {});
+        if (!ids.length) {
+          sel.innerHTML = '<option value="">Henüz kayıtlı sohbet yok</option>';
+          document.getElementById('chat-meta').textContent = '0 sohbet';
+          document.getElementById('vault-characters').innerHTML =
+            '<div class="card" style="text-align:center;padding:42px;color:var(--muted);">SillyTavern sohbetinde /story veya normal bir lore mesajı başlattığınızda tüm çıplak vücut sayfaları ve gardırop görselleri burada canlı görünecektir.</div>';
+          return;
+        }
+        if (!state.activeChat || !state.chats[state.activeChat]) {
+          state.activeChat = ids[0];
+        }
+        sel.innerHTML = ids.map((id) => '<option value="' + esc(id) + '"' + (id === state.activeChat ? ' selected' : '') + '>' + esc(id) + '</option>').join('');
+        const reg = state.chats[state.activeChat];
+        const chars = Object.values((reg && reg.characters) || {});
+        document.getElementById('chat-meta').textContent = chars.length + ' karakter · Tur ' + (reg.turn_count || 0);
+
+        if (!chars.length) {
+          document.getElementById('vault-characters').innerHTML =
+            '<div class="card" style="text-align:center;padding:36px;color:var(--muted);">Bu sohbette henüz karakter kaydı oluşmadı.</div>';
+          return;
+        }
+
+        document.getElementById('vault-characters').innerHTML = chars.map((ch) => {
+          const outfits = Object.values(ch.wardrobe || {});
+          const bodyFile = ch.body_sheet && ch.body_sheet.image_file;
+          const bodyVer = (ch.body_sheet && ch.body_sheet.version) || 0;
+          const bodySrc = bodyFile ? ('/v1/assets/' + encodeURIComponent(bodyFile) + '?v=' + bodyVer) : '';
+          const marks = ((ch.marks || []).length ? ch.marks.join(', ') : 'Yok');
+          const accs = ((ch.accessories || []).length ? ch.accessories.join(', ') : 'Yok');
+
+          const outfitHtml = outfits.length
+            ? '<div class="outfit-grid">' + outfits.map((o) => {
+                const active = !ch.is_nude && ch.active_outfit_id === o.id;
+                const damaged = (o.condition_tags || []).length > 0;
+                const oFile = o.current_image_file || o.base_image_file;
+                const oSrc = oFile ? ('/v1/assets/' + encodeURIComponent(oFile) + '?v=' + (o.version || 0)) : '';
+                return '<div style="background:var(--bg);border:1px solid ' + (active ? 'var(--accent)' : 'var(--border)') + ';border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;">' +
+                  '<div class="toolbar">' +
+                    '<div><div style="font-size:13px;font-weight:600;color:#fff;">' + esc(o.label) + '</div>' +
+                    '<div class="mono meta-line">' + (active ? 'Aktif Kıyafet' : 'Gardırop') + ' · v' + (o.version || 0) + (damaged ? ' · Değişmiş' : '') + '</div></div>' +
+                  '</div>' +
+                  '<div class="asset-frame asset-3-4">' +
+                    (oSrc
+                      ? '<img src="' + oSrc + '" alt="' + esc(o.label) + '" referrerpolicy="no-referrer" onerror="this.style.display=\\'none\\';this.nextElementSibling.style.display=\\'flex\\';" /><div class="asset-fallback" style="display:none;">Görsel dosyası yüklenemedi</div>'
+                      : '<div class="asset-fallback"><span>768×1024</span><span>Henüz üretilmedi</span></div>') +
+                  '</div>' +
+                  '<div class="mono" style="font-size:11px;color:var(--muted);">' + esc((o.pieces || []).join(', ') || 'none') + '</div>' +
+                  (damaged ? '<div class="mono" style="font-size:11px;color:var(--warn);">Durum: ' + esc(o.condition_tags.join(', ')) + '</div>' : '') +
+                  '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+                    (!active ? '<button type="button" class="btn btn-sky act-wear" data-char="' + esc(ch.name) + '" data-outfit="' + esc(o.id) + '">Aktif Giy</button>' : '') +
+                    '<button type="button" class="btn act-regen-outfit" data-char="' + esc(ch.name) + '" data-outfit="' + esc(o.id) + '">Yeniden Üret</button>' +
+                    (damaged ? '<button type="button" class="btn btn-amber act-revert-outfit" data-char="' + esc(ch.name) + '" data-outfit="' + esc(o.id) + '">Orijinaline Döndür</button>' : '') +
+                  '</div>' +
+                '</div>';
+              }).join('') + '</div>'
+            : '<div style="padding:20px;text-align:center;border:1px dashed var(--border);border-radius:8px;color:var(--dim);font-size:12px;">Kayıtlı kıyafet yok. Aşağıdan yeni kıyafet ekleyebilirsiniz.</div>';
+
+          return '<section class="card" style="display:flex;flex-direction:column;gap:18px;">' +
+            '<div class="toolbar" style="border-bottom:1px solid var(--border);padding-bottom:14px;">' +
+              '<div>' +
+                '<div style="display:flex;align-items:baseline;gap:12px;">' +
+                  '<h2 style="margin:0;font-size:18px;color:#fff;">' + esc(ch.name) + '</h2>' +
+                  '<span class="mono meta-line">' + esc(ch.gender_tag) + ' · ' + (ch.status === 'present' ? 'Sahnede' : 'Sahne Dışı') + ' · ' + (ch.is_nude ? 'Çıplak Mod' : ch.outfit_modified ? 'Hasarlı Kıyafet' : 'Giyili') + '</span>' +
+                '</div>' +
+                '<div class="mono" style="margin-top:4px;font-size:11px;color:var(--dim);">BASE: ' + esc(ch.base_tags || '-') + '</div>' +
+              '</div>' +
+              '<button type="button" class="btn ' + (ch.is_nude ? 'btn-amber' : '') + ' act-nude" data-char="' + esc(ch.name) + '">' + (ch.is_nude ? 'Çıplak Mod Aktif' : 'Çıplak Moda Geç') + '</button>' +
+            '</div>' +
+            '<div class="char-grid">' +
+              '<div style="display:flex;flex-direction:column;gap:12px;">' +
+                '<div class="toolbar">' +
+                  '<strong style="font-size:13px;">Çıplak Tam Vücut (Ön &amp; Arka)</strong>' +
+                  '<button type="button" class="btn act-regen-body" data-char="' + esc(ch.name) + '">Yeniden Üret</button>' +
+                '</div>' +
+                '<div class="asset-frame asset-3-2">' +
+                  (bodySrc
+                    ? '<img class="' + (state.blurNude ? 'blurred' : '') + '" src="' + bodySrc + '" alt="' + esc(ch.name) + ' vücut" referrerpolicy="no-referrer" onerror="this.style.display=\\'none\\';this.nextElementSibling.style.display=\\'flex\\';" /><div class="asset-fallback" style="display:none;">Vücut görseli yüklenemedi</div>'
+                    : '<div class="asset-fallback"><span class="mono">1216×832</span><span>Vücut sayfası henüz üretilmedi</span></div>') +
+                '</div>' +
+                '<div style="font-size:12px;display:flex;flex-direction:column;gap:6px;">' +
+                  '<div><span style="color:var(--dim);">Vücut:</span> <span class="mono" style="color:var(--text);">' + esc((ch.body_sheet && ch.body_sheet.body_tags) || ch.base_tags || '-') + '</span></div>' +
+                  '<div><span style="color:var(--dim);">İzler &amp; Yaralar:</span> <span class="mono" style="color:var(--warn);">' + esc(marks) + '</span></div>' +
+                  '<div><span style="color:var(--dim);">Aksesuarlar:</span> <span class="mono" style="color:#a5b4fc;">' + esc(accs) + '</span></div>' +
+                '</div>' +
+              '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:14px;">' +
+                '<div class="toolbar">' +
+                  '<strong style="font-size:13px;">Gardırop (' + outfits.length + ' Kıyafet)</strong>' +
+                  '<span class="mono meta-line">Vücut Kilitli Giyinik Kart · 768×1024</span>' +
+                '</div>' +
+                outfitHtml +
+                '<form class="form-create-outfit" data-char="' + esc(ch.name) + '" style="display:flex;flex-wrap:wrap;gap:8px;padding-top:6px;">' +
+                  '<input name="label" class="input" placeholder="Yeni kıyafet adı (ör. Zırh)" style="flex:1;min-width:140px;" />' +
+                  '<input name="pieces" class="input mono" required placeholder="Parçalar (İngilizce, virgülle)" style="flex:2;min-width:210px;" />' +
+                  '<button type="submit" class="btn btn-sky">Gardıroba Ekle</button>' +
+                '</form>' +
+              '</div>' +
+            '</div>' +
+          '</section>';
+        }).join('');
+      }
+
+      function renderDiagnostics() {
+        const d = state.diag;
+        if (!d) return;
+        const warnBox = document.getElementById('diag-warnings');
+        const issues = [...(d.errors || []), ...(d.warnings || [])];
+        if (issues.length) {
+          warnBox.classList.remove('hidden');
+          warnBox.innerHTML = '<strong style="color:var(--warn);font-size:13px;">Tespit Edilen Uyarı / Eksikler</strong><ul style="margin:8px 0 0;padding-left:18px;font-size:12px;color:var(--text);">' +
+            issues.map((m) => '<li>' + esc(m) + '</li>').join('') + '</ul>';
+        } else {
+          warnBox.classList.add('hidden');
+        }
+        const items = [
+          { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
+          { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
+          { title: 'AnimaRefAdapter Düğümü', ok: d.hasRefAdapter, detail: d.hasRefAdapter ? 'Kurulu ve aktif' : 'Eksik: ArcAnima/ComfyUI-Anima-Ref-Adapter kurulu değil' },
+          { title: 'ImageStitch Düğümü', ok: d.hasImageStitch, detail: d.hasImageStitch ? '2 karakterli sahne birleştirme hazır' : 'Eksik: ImageStitch düğümü ComfyUI içinde bulunamadı' },
+          { title: 'Ref Adapter LoRA Dosyası', ok: d.refLoraMatched, detail: d.refLoraMatched ? ('Eşleşti: ' + (d.resolvedRefLora || '')) : ('Bulunamadı. Mevcut: ' + ((d.availableRefLoras || []).join(', ') || 'yok')) },
+          { title: 'Anima UNet / Qwen3 CLIP / VAE', ok: Boolean(d.unetMatched && d.clipMatched && d.vaeMatched), detail: 'UNet: ' + (d.unetMatched ? 'Tamam' : 'Eksik') + ' · CLIP: ' + (d.clipMatched ? 'Tamam' : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? 'Tamam' : 'Eksik') }
+        ];
+        document.getElementById('diag-grid').innerHTML = items.map((it) =>
+          '<div class="diag-item">' +
+            '<div style="font-size:12px;color:var(--muted);">' + esc(it.title) + '</div>' +
+            '<div style="margin-top:6px;font-size:13px;font-weight:600;" class="' + (it.ok ? 'status-ok' : 'status-warn') + '">' + (it.ok ? 'Hazır' : 'Kontrol Gerekli') + '</div>' +
+            '<div class="mono" style="margin-top:4px;font-size:11px;color:var(--muted);word-break:break-word;">' + esc(it.detail) + '</div>' +
+          '</div>'
+        ).join('');
+      }
+
+      function fillSettingsForm() {
+        if (!state.config) return;
+        const form = document.getElementById('settings-form');
+        for (const [k, v] of Object.entries(state.config)) {
+          const el = form.elements.namedItem(k);
+          if (el && typeof el.value !== 'undefined') el.value = v ?? '';
+        }
+      }
+
+      async function loadAll() {
+        const [chatsRes, cfgRes, diagRes, stRes] = await Promise.all([
+          api('/v1/chats'),
+          api('/v1/config'),
+          api('/v1/diagnostics').catch(() => null),
+          api('/v1/status').catch(() => null)
+        ]);
+        state.chats = chatsRes.chats || {};
+        state.config = cfgRes.config;
+        if (diagRes) state.diag = diagRes;
+        renderProgress(stRes);
+        if (stRes && stRes.phase !== 'idle') setTimeout(pollStatusOnce, 900);
+        renderVault();
+        renderDiagnostics();
+        fillSettingsForm();
+      }
+
+      document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.nav-btn[data-tab]').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          const t = btn.getAttribute('data-tab');
+          ['vault', 'diag', 'settings'].forEach((id) => {
+            document.getElementById('tab-' + id).classList.toggle('hidden', id !== t);
+          });
+        });
+      });
+
+      document.getElementById('chat-select').addEventListener('change', (e) => {
+        state.activeChat = e.target.value;
+        renderVault();
+      });
+
+      document.getElementById('toggle-blur-btn').addEventListener('click', (e) => {
+        state.blurNude = !state.blurNude;
+        e.target.textContent = state.blurNude ? 'Vücut Önizlemelerini Göster' : 'Vücut Önizlemelerini Gizle';
+        renderVault();
+      });
+
+      document.getElementById('refresh-all-btn').addEventListener('click', () => {
+        loadAll().then(() => showToast('Veriler yenilendi')).catch((err) => showToast(err.message));
+      });
+
+      document.getElementById('run-diag-btn').addEventListener('click', async () => {
+        try {
+          state.diag = await api('/v1/diagnostics');
+          renderDiagnostics();
+          showToast('Sistem tanısı güncellendi');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      document.getElementById('settings-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const payload = {};
+        fd.forEach((val, key) => {
+          payload[key] = ['steps', 'refSheetSteps', 'refEnd', 'refStrengthIntact', 'refStrengthModified'].includes(key)
+            ? Number(val)
+            : val;
+        });
+        try {
+          const res = await api('/v1/config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          state.config = res.config;
+          showToast('Motor ayarları kaydedildi');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      document.getElementById('vault-characters').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        const charName = btn.getAttribute('data-char');
+        const outfitId = btn.getAttribute('data-outfit');
+        if (!charName || !state.activeChat) return;
+
+        try {
+          btn.disabled = true;
+          setTimeout(pollStatusOnce, 300);
+          if (btn.classList.contains('act-regen-body')) {
+            await api('/v1/character/regen-body', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chatId: state.activeChat, charName })
+            });
+            showToast(charName + ' vücut sayfası yenilendi');
+          } else if (btn.classList.contains('act-nude')) {
+            await api('/v1/character/select-outfit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chatId: state.activeChat, charName, isNude: true })
+            });
+            showToast(charName + ' çıplak moda alındı');
+          } else if (btn.classList.contains('act-wear')) {
+            await api('/v1/character/select-outfit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chatId: state.activeChat, charName, outfitId, isNude: false })
+            });
+            showToast(charName + ' kıyafeti değiştirildi');
+          } else if (btn.classList.contains('act-regen-outfit')) {
+            await api('/v1/character/regen-outfit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chatId: state.activeChat, charName, outfitId, revertToOriginal: false })
+            });
+            showToast('Kıyafet görseli yenilendi');
+          } else if (btn.classList.contains('act-revert-outfit')) {
+            await api('/v1/character/regen-outfit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chatId: state.activeChat, charName, outfitId, revertToOriginal: true })
+            });
+            showToast('Kıyafet orijinaline döndürüldü');
+          }
+          await loadAll();
+        } catch (err) {
+          showToast('Hata: ' + err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('vault-characters').addEventListener('submit', async (e) => {
+        const form = e.target.closest('.form-create-outfit');
+        if (!form) return;
+        e.preventDefault();
+        const charName = form.getAttribute('data-char');
+        const label = form.elements.label.value.trim() || 'Yeni Kıyafet';
+        const pieces = form.elements.pieces.value.trim();
+        if (!charName || !pieces || !state.activeChat) return;
+        try {
+          setTimeout(pollStatusOnce, 300);
+          await api('/v1/character/create-outfit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chatId: state.activeChat, charName, label, pieces })
+          });
+          showToast(label + ' gardıroba eklendi');
+          await loadAll();
+        } catch (err) {
+          showToast('Hata: ' + err.message);
+        }
+      });
+
+      loadAll().catch((err) => showToast('Başlatma hatası: ' + err.message));
+    })();
+  </script>
+</body>
+</html>`;
+}

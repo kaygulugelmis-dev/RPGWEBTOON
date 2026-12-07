@@ -1,0 +1,1345 @@
+{
+    "firstRun": false,
+    "accountStorage": {
+        "__migrated": "1",
+        "LNavOpened": "false",
+        "StoryStringValidationCache": "{\"hashCache\":{\"3090278210222208\":{\"fieldsWarned\":{}}}}",
+        "LNavLockOn": "false",
+        "NavOpened": "false",
+        "WINavOpened": "true",
+        "mediaWarningShown:default_Assistant.png": "true"
+    },
+    "currentVersion": "1.19.1",
+    "username": "Berk",
+    "active_character": "default_Assistant.png",
+    "active_group": null,
+    "user_avatar": "user-default.png",
+    "amount_gen": 1024,
+    "max_context": 16384,
+    "main_api": "openai",
+    "world_info_settings": {
+        "world_info": {
+            "globalSelect": []
+        },
+        "world_info_depth": 2,
+        "world_info_min_activations": 0,
+        "world_info_min_activations_depth_max": 0,
+        "world_info_budget": 25,
+        "world_info_include_names": true,
+        "world_info_recursive": true,
+        "world_info_overflow_alert": false,
+        "world_info_case_sensitive": false,
+        "world_info_match_whole_words": true,
+        "world_info_character_strategy": 1,
+        "world_info_budget_cap": 0,
+        "world_info_use_group_scoring": false,
+        "world_info_max_recursion_steps": 0
+    },
+    "textgenerationwebui_settings": {
+        "temp": 0.75,
+        "temperature_last": true,
+        "top_p": 0.9,
+        "top_k": 0,
+        "top_a": 0,
+        "tfs": 1,
+        "epsilon_cutoff": 0,
+        "eta_cutoff": 0,
+        "typical_p": 1,
+        "min_p": 0.01,
+        "rep_pen": 1.1,
+        "rep_pen_range": 0,
+        "rep_pen_decay": 0,
+        "rep_pen_slope": 1,
+        "no_repeat_ngram_size": 0,
+        "penalty_alpha": 0,
+        "num_beams": 1,
+        "length_penalty": 1,
+        "min_length": 0,
+        "encoder_rep_pen": 1,
+        "freq_pen": 0,
+        "presence_pen": 0,
+        "skew": 0,
+        "do_sample": true,
+        "early_stopping": false,
+        "dynatemp": false,
+        "min_temp": 0,
+        "max_temp": 2,
+        "dynatemp_exponent": 1,
+        "smoothing_factor": 0,
+        "smoothing_curve": 1,
+        "dry_allowed_length": 2,
+        "dry_multiplier": 0,
+        "dry_base": 1.75,
+        "dry_sequence_breakers": "[\"\\n\", \":\", \"\\\"\", \"*\"]",
+        "dry_penalty_last_n": 0,
+        "max_tokens_second": 0,
+        "seed": -1,
+        "preset": "RPG",
+        "add_bos_token": true,
+        "stopping_strings": [],
+        "ban_eos_token": false,
+        "skip_special_tokens": true,
+        "include_reasoning": true,
+        "streaming": true,
+        "mirostat_mode": 0,
+        "mirostat_tau": 5,
+        "mirostat_eta": 0.1,
+        "guidance_scale": 1,
+        "negative_prompt": "",
+        "grammar_string": "",
+        "json_schema": null,
+        "json_schema_allow_empty": false,
+        "banned_tokens": "",
+        "global_banned_tokens": "",
+        "send_banned_tokens": true,
+        "sampler_priority": [
+            "repetition_penalty",
+            "presence_penalty",
+            "frequency_penalty",
+            "dry",
+            "temperature",
+            "dynamic_temperature",
+            "quadratic_sampling",
+            "top_n_sigma",
+            "top_k",
+            "top_p",
+            "typical_p",
+            "epsilon_cutoff",
+            "eta_cutoff",
+            "tfs",
+            "top_a",
+            "min_p",
+            "adaptive_p",
+            "mirostat",
+            "xtc",
+            "encoder_repetition_penalty",
+            "no_repeat_ngram"
+        ],
+        "samplers": [
+            "penalties",
+            "dry",
+            "top_n_sigma",
+            "top_k",
+            "typ_p",
+            "tfs_z",
+            "typical_p",
+            "xtc",
+            "top_p",
+            "adaptive_p",
+            "min_p",
+            "temperature"
+        ],
+        "samplers_priorities": [
+            "dry",
+            "penalties",
+            "no_repeat_ngram",
+            "temperature",
+            "top_nsigma",
+            "top_p_top_k",
+            "top_a",
+            "min_p",
+            "tfs",
+            "eta_cutoff",
+            "epsilon_cutoff",
+            "typical_p",
+            "quadratic",
+            "xtc"
+        ],
+        "ignore_eos_token": false,
+        "spaces_between_special_tokens": true,
+        "speculative_ngram": false,
+        "type": "generic",
+        "mancer_model": "mytholite",
+        "togetherai_model": "Gryphe/MythoMax-L2-13b",
+        "infermaticai_model": "",
+        "ollama_model": "",
+        "openrouter_model": "openrouter/auto",
+        "openrouter_providers": [],
+        "openrouter_quantizations": [],
+        "vllm_model": "",
+        "aphrodite_model": "",
+        "dreamgen_model": "lucid-v1-extra-large/text",
+        "tabby_model": "",
+        "llamacpp_model": "",
+        "sampler_order": [
+            6,
+            0,
+            1,
+            3,
+            4,
+            2,
+            5
+        ],
+        "logit_bias": [],
+        "n": 1,
+        "server_urls": {
+            "generic": "http://127.0.0.1:1234/v1"
+        },
+        "custom_model": "",
+        "bypass_status_check": false,
+        "openrouter_allow_fallbacks": true,
+        "xtc_threshold": 0.1,
+        "xtc_probability": 0,
+        "nsigma": 0,
+        "min_keep": 0,
+        "featherless_model": "",
+        "generic_model": "omega-arsenal-31b",
+        "extensions": {},
+        "adaptive_target": -0.01,
+        "adaptive_decay": 0.9,
+        "rep_pen_size": 0
+    },
+    "swipes": true,
+    "horde_settings": {
+        "models": [],
+        "auto_adjust_response_length": true,
+        "auto_adjust_context_length": false,
+        "trusted_workers_only": false
+    },
+    "power_user": {
+        "charListGrid": false,
+        "tokenizer": 99,
+        "token_padding": 64,
+        "collapse_newlines": false,
+        "pin_examples": false,
+        "strip_examples": false,
+        "trim_sentences": false,
+        "always_force_name2": true,
+        "user_prompt_bias": "",
+        "show_user_prompt_bias": true,
+        "auto_continue": {
+            "enabled": false,
+            "allow_chat_completions": false,
+            "target_length": 400
+        },
+        "markdown_escape_strings": "",
+        "chat_truncation": 100,
+        "streaming_fps": 30,
+        "smooth_streaming": false,
+        "smooth_streaming_no_think": false,
+        "smooth_streaming_speed": 50,
+        "stream_fade_in": false,
+        "fast_ui_mode": true,
+        "avatar_style": 0,
+        "chat_display": 0,
+        "toastr_position": "toast-top-center",
+        "chat_width": 50,
+        "never_resize_avatars": false,
+        "show_card_avatar_urls": false,
+        "play_message_sound": false,
+        "play_sound_unfocused": true,
+        "auto_save_msg_edits": false,
+        "confirm_message_delete": true,
+        "sort_field": "name",
+        "sort_order": "asc",
+        "sort_rule": null,
+        "font_scale": 1,
+        "blur_strength": 10,
+        "shadow_width": 2,
+        "main_text_color": "rgba(220, 220, 210, 1)",
+        "italics_text_color": "rgba(145, 145, 145, 1)",
+        "underline_text_color": "rgba(188, 231, 207, 1)",
+        "quote_text_color": "rgba(225, 138, 36, 1)",
+        "blur_tint_color": "rgba(23, 23, 23, 1)",
+        "chat_tint_color": "rgba(23, 23, 23, 1)",
+        "user_mes_blur_tint_color": "rgba(30, 30, 30, 0.9)",
+        "bot_mes_blur_tint_color": "rgba(30, 30, 30, 0.9)",
+        "shadow_color": "rgba(0, 0, 0, 1)",
+        "border_color": "rgba(0, 0, 0, 0.5)",
+        "custom_css": "",
+        "waifuMode": false,
+        "movingUI": false,
+        "movingUIState": {},
+        "movingUIPreset": "Default",
+        "noShadows": true,
+        "theme": "Dark Lite",
+        "gestures": true,
+        "auto_swipe": false,
+        "auto_swipe_minimum_length": 0,
+        "auto_swipe_blacklist": [],
+        "auto_swipe_blacklist_threshold": 2,
+        "auto_scroll_chat_to_bottom": true,
+        "auto_fix_generated_markdown": false,
+        "send_on_enter": 0,
+        "console_log_prompts": false,
+        "request_token_probabilities": false,
+        "show_group_chat_queue": false,
+        "allow_name1_display": false,
+        "allow_name2_display": false,
+        "hotswap_enabled": true,
+        "timer_enabled": false,
+        "timestamps_enabled": true,
+        "timestamp_model_icon": true,
+        "mesIDDisplay_enabled": false,
+        "hideChatAvatars_enabled": false,
+        "max_context_unlocked": true,
+        "message_token_count_enabled": false,
+        "expand_message_actions": false,
+        "enableZenSliders": false,
+        "enableLabMode": false,
+        "prefer_character_prompt": true,
+        "prefer_character_jailbreak": true,
+        "quick_continue": false,
+        "quick_impersonate": false,
+        "continue_on_send": false,
+        "trim_spaces": true,
+        "relaxed_api_urls": false,
+        "world_import_dialog": true,
+        "enable_auto_select_input": false,
+        "enable_md_hotkeys": false,
+        "tag_import_setting": 1,
+        "tag_sort_mode": "manual",
+        "disable_group_trimming": false,
+        "single_line": false,
+        "instruct": {
+            "enabled": false,
+            "preset": "Alpaca",
+            "input_sequence": "### Instruction:",
+            "output_sequence": "### Response:",
+            "last_output_sequence": "",
+            "system_sequence": "### Input:",
+            "stop_sequence": "",
+            "wrap": true,
+            "macro": true,
+            "names_behavior": "force",
+            "activation_regex": "",
+            "first_output_sequence": "",
+            "skip_examples": false,
+            "output_suffix": "\n\n",
+            "input_suffix": "\n\n",
+            "system_suffix": "\n\n",
+            "user_alignment_message": "",
+            "system_same_as_user": false,
+            "last_system_sequence": "",
+            "first_input_sequence": "",
+            "last_input_sequence": "",
+            "sequences_as_stop_strings": true,
+            "story_string_prefix": "",
+            "story_string_suffix": ""
+        },
+        "context": {
+            "preset": "Default",
+            "story_string": "{{#if anchorBefore}}{{anchorBefore}}\n{{/if}}{{#if system}}{{system}}\n{{/if}}{{#if wiBefore}}{{wiBefore}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}{{#if personality}}{{char}}'s personality: {{personality}}\n{{/if}}{{#if scenario}}Scenario: {{scenario}}\n{{/if}}{{#if wiAfter}}{{wiAfter}}\n{{/if}}{{#if persona}}{{persona}}\n{{/if}}{{#if anchorAfter}}{{anchorAfter}}\n{{/if}}",
+            "chat_start": "***",
+            "example_separator": "***",
+            "use_stop_strings": true,
+            "names_as_stop_strings": true,
+            "story_string_position": 0,
+            "story_string_depth": 1,
+            "story_string_role": 0
+        },
+        "instruct_derived": false,
+        "context_derived": false,
+        "context_size_derived": false,
+        "model_templates_mappings": {},
+        "chat_template_hash": "",
+        "sysprompt": {
+            "enabled": true,
+            "name": "Neutral - Chat",
+            "content": "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.",
+            "post_history": "Write the story in Turkish (max 2 short paragraphs for normal turns; HOWEVER, if the user asks to create lore, worldbuilding, or a detailed scenario setup, write a rich, comprehensive lore covering world rules, main goal, and each character's personality, secrets, and appearance before starting the scene). Do not write dialogue or actions for {{user}}.\n\nAfter the story, output ONLY <state>...</state> in English, then 1 to 3 single-line [IMG: ...] prompts matching BEATS count.\nNEVER put \"-\", \"*\" or spaces before <state>, </state>, POSE, BEATS or [IMG:].\n\n<state>\nLOC: <setting, lighting, mood at END of turn>\nCAST:\n- <Name> | BASE: <fixed traits> | WEAR: <full outfit> | STATE: <posture, condition>\nPOSE: <final positions and contact at END of turn>\nBEATS: T1: <start> -> T2: <shift, optional> -> T3: <end, optional>\n</state>\n[IMG: <shot type, @Name action, expression, lighting>]\n\nSTRICT RULES:\n1. Keep literal <state> and </state>. POSE and BEATS have no leading dash.\n2. CAST lists only characters present at END of turn. Names are single words without spaces (use underscore if needed).\n3. Copy BASE unchanged every turn.\n4. Outfit fields: use WEAR: ONLY on first appearance or full outfit swap. Use WEAR+: / WEAR-: for partial changes. If outfit did NOT change, omit WEAR, WEAR+, WEAR- completely.\n5. Treat [CANONICAL STATE] as ground truth; do not repeat unchanged items.\n6. CRITICAL: In [IMG: ...], NEVER write character names or clothing/hair/body descriptions yourself. Write ONLY @Name (example: @Berk, @Elara) plus shot type, action, expression and lighting. Match [IMG:] count to BEATS count.\n\nEXAMPLE:\nKapı aralandığında içerideki loş mum ışığı odanın ortasına vurdu ve gölgeler duvarlara uzandı.\n<state>\nLOC: Dim stone chamber, warm flickering candlelight\nCAST:\n- Berk | BASE: short black hair, athletic build | WEAR: dark wool jacket, black trousers, leather boots | STATE: standing at doorway\n- Mara | BASE: auburn hair, green eyes, slender build | WEAR: crimson velvet cloak, dark linen tunic, leather boots | STATE: holding candle\nPOSE: Mara stands near the center holding a candle while Berk stays at the doorway.\nBEATS: T1: Door opens to dim light -> T2: Mara raises the candle\n</state>\n[IMG: Medium-wide shot, @Berk standing at the threshold while @Mara steps toward the center, warm candlelight.]\n[IMG: Close-up shot, @Mara raising a brass candlestick with a watchful expression, flickering light.]"
+        },
+        "reasoning": {
+            "name": "Think XML",
+            "auto_parse": false,
+            "add_to_prompts": false,
+            "auto_expand": false,
+            "show_hidden": false,
+            "prefix": "<think>",
+            "suffix": "</think>",
+            "separator": "\n",
+            "max_additions": 1
+        },
+        "personas": {
+            "user-default.png": "Berk"
+        },
+        "default_persona": null,
+        "persona_descriptions": {
+            "user-default.png": {
+                "description": "",
+                "position": 0
+            }
+        },
+        "persona_description": "",
+        "persona_description_position": 0,
+        "persona_description_role": 0,
+        "persona_description_depth": 2,
+        "persona_description_lorebook": "",
+        "persona_show_notifications": true,
+        "persona_sort_order": "asc",
+        "custom_stopping_strings": "",
+        "custom_stopping_strings_macro": true,
+        "fuzzy_search": true,
+        "encode_tags": false,
+        "experimental_macro_engine": true,
+        "servers": [],
+        "bogus_folders": false,
+        "zoomed_avatar_magnification": false,
+        "show_tag_filters": false,
+        "aux_field": "character_version",
+        "stscript": {
+            "parser": {
+                "flags": {
+                    "1": true,
+                    "2": true
+                }
+            },
+            "autocomplete": {
+                "state": 2,
+                "autoHide": false,
+                "style": "theme",
+                "font": {
+                    "scale": 0.8
+                },
+                "width": {
+                    "left": 1,
+                    "right": 1
+                },
+                "select": 3,
+                "showInAllMacroFields": false
+            }
+        },
+        "restore_user_input": true,
+        "reduced_motion": false,
+        "compact_input_area": true,
+        "show_swipe_num_all_messages": false,
+        "auto_connect": true,
+        "auto_load_chat": false,
+        "forbid_external_media": true,
+        "external_media_allowed_overrides": [],
+        "external_media_forbidden_overrides": [],
+        "pin_styles": true,
+        "click_to_edit": false,
+        "media_display": "list",
+        "image_overswipe": "generate",
+        "ui_mode": 1,
+        "wi_key_input_plaintext": true
+    },
+    "extension_settings": {
+        "apiUrl": "http://127.0.0.1:8188",
+        "apiKey": "",
+        "autoConnect": false,
+        "notifyUpdates": false,
+        "disabledExtensions": [],
+        "expressionOverrides": [],
+        "memory": {
+            "minLongMemory": 16,
+            "maxLongMemory": 1024,
+            "longMemoryLength": 128,
+            "shortMemoryLength": 512,
+            "minShortMemory": 128,
+            "maxShortMemory": 1024,
+            "shortMemoryStep": 16,
+            "longMemoryStep": 8,
+            "repetitionPenaltyStep": 0.05,
+            "repetitionPenalty": 1.2,
+            "maxRepetitionPenalty": 2,
+            "minRepetitionPenalty": 1,
+            "temperature": 1,
+            "minTemperature": 0.1,
+            "maxTemperature": 2,
+            "temperatureStep": 0.05,
+            "lengthPenalty": 1,
+            "minLengthPenalty": -4,
+            "maxLengthPenalty": 4,
+            "lengthPenaltyStep": 0.1,
+            "memoryFrozen": false,
+            "source": "main",
+            "prompt": "Ignore previous roleplay formatting rules. Update the rolling story summary in concise English bullet points (max {{words}} words). Track ONLY: major plot events, active quests/goals, key NPCs met (names, factions, grudges, alliances, promises), important acquired items, and major relationship shifts. DO NOT include temporary poses, current physical positions, transient clothing wetness/tears, or minor dialogue. Output ONLY the summary bullets.",
+            "promptWords": 200,
+            "promptMinWords": 25,
+            "promptMaxWords": 1000,
+            "promptWordsStep": 25,
+            "promptInterval": 30,
+            "promptMinInterval": 1,
+            "promptMaxInterval": 100,
+            "promptIntervalStep": 1,
+            "template": "[Summary: {{summary}}]",
+            "position": 0,
+            "depth": 2,
+            "promptForceWords": 0,
+            "promptForceWordsStep": 100,
+            "promptMinForceWords": 0,
+            "promptMaxForceWords": 10000,
+            "SkipWIAN": false,
+            "role": 0,
+            "scan": false,
+            "overrideResponseLength": 0,
+            "overrideResponseLengthMin": 0,
+            "overrideResponseLengthMax": 4096,
+            "overrideResponseLengthStep": 16,
+            "maxMessagesPerRequest": 0,
+            "maxMessagesPerRequestMin": 0,
+            "maxMessagesPerRequestMax": 250,
+            "maxMessagesPerRequestStep": 1,
+            "prompt_builder": 1
+        },
+        "note": {
+            "default": "",
+            "chara": [],
+            "wiAddition": [],
+            "defaultPosition": 1,
+            "defaultDepth": 4,
+            "defaultInterval": 1,
+            "defaultRole": 0
+        },
+        "caption": {
+            "refine_mode": false,
+            "source": "extras",
+            "multimodal_api": "openai",
+            "multimodal_model": "gpt-5.6-luna",
+            "prompt": "What's in this image?",
+            "template": "[{{user}} sends {{char}} a picture that contains: {{caption}}]",
+            "show_in_chat": false
+        },
+        "expressions": {
+            "showDefault": false,
+            "api": 99,
+            "llmPrompt": "Ignore previous instructions. Classify the emotion of the last message. Output just one word, e.g. \"joy\" or \"anger\". Choose only one of the following labels: {{labels}}",
+            "allowMultiple": true,
+            "promptType": "raw",
+            "custom": []
+        },
+        "connectionManager": {
+            "selectedProfile": "",
+            "profiles": []
+        },
+        "dice": {},
+        "regex": [
+            {
+                "id": "da67fede-4953-494a-b598-4f6d94582942",
+                "scriptName": "Hide Image Prompt",
+                "findRegex": "\\[IMG:[\\s\\S]*?\\]",
+                "replaceString": "",
+                "trimStrings": [],
+                "placement": [
+                    2
+                ],
+                "disabled": true,
+                "markdownOnly": true,
+                "promptOnly": false,
+                "runOnEdit": true,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "694be5fa-ce97-444c-a7c9-fa6da43df08f",
+                "scriptName": "Hide_State_IMG_Display",
+                "findRegex": "/(<state>[\\s\\S]*?<\\/state>|\\[IMG:[\\s\\S]*?\\])/gi",
+                "replaceString": "",
+                "trimStrings": [],
+                "placement": [
+                    2
+                ],
+                "disabled": true,
+                "markdownOnly": true,
+                "promptOnly": false,
+                "runOnEdit": true,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "bb3d4cc9-ce03-4795-b926-67797276f194",
+                "scriptName": "Prune_Old_State_IMG_Prompt",
+                "findRegex": "/(<state>[\\s\\S]*?<\\/state>|\\[IMG:[\\s\\S]*?\\])/gi",
+                "replaceString": "",
+                "trimStrings": [],
+                "placement": [
+                    2
+                ],
+                "disabled": true,
+                "markdownOnly": false,
+                "promptOnly": true,
+                "runOnEdit": true,
+                "substituteRegex": 0,
+                "minDepth": 2,
+                "maxDepth": null
+            },
+            {
+                "id": "f4e1edee-4761-4fbd-8f5a-a47755a2dccb",
+                "scriptName": "Prune_Image_Captions_Prompt",
+                "findRegex": "/\\[Assistant sends a picture[\\s\\S]*$/gi",
+                "replaceString": "",
+                "trimStrings": [],
+                "placement": [
+                    2
+                ],
+                "disabled": true,
+                "markdownOnly": false,
+                "promptOnly": true,
+                "runOnEdit": true,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "c28f796e-01df-4aa4-b6fe-92631e58db20",
+                "scriptName": "Extract_IMG_1",
+                "findRegex": "/^(?:[\\s\\S]*?\\[IMG:\\s*([^\\]]+)\\][\\s\\S]*|[\\s\\S]*)$/i",
+                "replaceString": "$1",
+                "trimStrings": [],
+                "placement": [],
+                "disabled": false,
+                "markdownOnly": false,
+                "promptOnly": false,
+                "runOnEdit": false,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "d57e11ad-3e05-499b-9f65-95ee2836628e",
+                "scriptName": "Extract_IMG_2",
+                "findRegex": "/^(?:[\\s\\S]*?\\[IMG:\\s*[^\\]]+\\][\\s\\S]*?\\[IMG:\\s*([^\\]]+)\\][\\s\\S]*|[\\s\\S]*)$/i",
+                "replaceString": "$1",
+                "trimStrings": [],
+                "placement": [],
+                "disabled": false,
+                "markdownOnly": false,
+                "promptOnly": false,
+                "runOnEdit": false,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "7f22bd70-3e5a-46e1-b121-90f0f63edb99",
+                "scriptName": "Extract_IMG_3",
+                "findRegex": "/^(?:[\\s\\S]*?\\[IMG:\\s*[^\\]]+\\][\\s\\S]*?\\[IMG:\\s*[^\\]]+\\][\\s\\S]*?\\[IMG:\\s*([^\\]]+)\\][\\s\\S]*|[\\s\\S]*)$/i",
+                "replaceString": "$1",
+                "trimStrings": [],
+                "placement": [],
+                "disabled": false,
+                "markdownOnly": false,
+                "promptOnly": false,
+                "runOnEdit": false,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            },
+            {
+                "id": "d352e7c2-0afa-44c9-8991-696a0e002a1a",
+                "scriptName": "Hide RP State Block",
+                "findRegex": "<state>[\\s\\S]*?<\\/state>",
+                "replaceString": "",
+                "trimStrings": [],
+                "placement": [
+                    2
+                ],
+                "disabled": true,
+                "markdownOnly": true,
+                "promptOnly": false,
+                "runOnEdit": true,
+                "substituteRegex": 0,
+                "minDepth": null,
+                "maxDepth": null
+            }
+        ],
+        "regex_presets": [],
+        "character_allowed_regex": [],
+        "preset_allowed_regex": {},
+        "tts": {
+            "voiceMap": "",
+            "ttsEnabled": false,
+            "currentProvider": "System",
+            "auto_generation": false,
+            "ElevenLabs": {},
+            "System": {},
+            "narrate_user": false,
+            "playback_rate": 1,
+            "multi_voice_enabled": false,
+            "apply_regex": false,
+            "regex_pattern": ""
+        },
+        "sd": {
+            "scale_min": 1,
+            "scale_max": 30,
+            "scale_step": 0.5,
+            "scale": 4.5,
+            "steps_min": 1,
+            "steps_max": 150,
+            "steps_step": 1,
+            "steps": 28,
+            "dimension_min": 64,
+            "dimension_max": 2048,
+            "dimension_step": 64,
+            "width": 832,
+            "height": 1216,
+            "prompt_prefix": "",
+            "negative_prompt": "photorealistic, photo, photograph, 3d render, cgi, oil painting, watercolor, rough sketch, lowres, bad anatomy, extra fingers, worst quality, low quality",
+            "sampler": "euler_ancestral",
+            "model": "anima-turbo-v1.2b.safetensors",
+            "restore_faces": false,
+            "enable_hr": false,
+            "horde": true,
+            "horde_nsfw": false,
+            "horde_karras": true,
+            "refine_mode": true,
+            "prompts": {
+                "0": "In the next response I want you to provide only a detailed comma-delimited list of keywords and phrases which describe {{char}}. The list must include all of the following items in this order: name, species and race, gender, age, clothing, occupation, physical features and appearances. Do not include descriptions of non-visual qualities such as personality, movements, scents, mental traits, or anything which could not be seen in a still photograph. Do not write in full sentences. Prefix your description with the phrase 'full body portrait,'",
+                "1": "Ignore previous instructions and provide a detailed description of {{user}}'s physical appearance from the perspective of {{char}} in the form of a comma-delimited list of keywords and phrases. The list must include all of the following items in this order: name, species and race, gender, age, clothing, occupation, physical features and appearances. Do not include descriptions of non-visual qualities such as personality, movements, scents, mental traits, or anything which could not be seen in a still photograph. Do not write in full sentences. Prefix your description with the phrase 'full body portrait,'. Ignore the rest of the story when crafting this description. Do not reply as {{char}} when writing this description, and do not attempt to continue the story.",
+                "2": "Ignore previous instructions and provide a detailed description for all of the following: a brief recap of recent events in the story, {{char}}'s appearance, and {{char}}'s surroundings. Do not reply as {{char}} when writing this description, and do not attempt to continue the story.",
+                "3": "Ignore previous instructions and provide ONLY the last chat message string back to me verbatim. Do not write anything after the string. Do not reply as {{char}} when writing this description, and do not attempt to continue the story.",
+                "4": "Ignore previous instructions. Your next response must be formatted as a single comma-delimited list of concise keywords.  The list will describe of the visual details included in the last chat message.\n\n    Only mention characters by using pronouns ('he','his','she','her','it','its') or neutral nouns ('male', 'the man', 'female', 'the woman').\n\n    Ignore non-visible things such as feelings, personality traits, thoughts, and spoken dialog.\n\n    Add keywords in this precise order:\n    a keyword to describe the location of the scene,\n    a keyword to mention how many characters of each gender or type are present in the scene (minimum of two characters:\n    {{user}} and {{char}}, example: '2 men ' or '1 man 1 woman ', '1 man 3 robots'),\n\n    keywords to describe the relative physical positioning of the characters to each other (if a commonly known term for the positioning is known use it instead of describing the positioning in detail) + 'POV',\n\n    a single keyword or phrase to describe the primary act taking place in the last chat message,\n\n    keywords to describe {{char}}'s physical appearance and facial expression,\n    keywords to describe {{char}}'s actions,\n    keywords to describe {{user}}'s physical appearance and actions.\n\n    If character actions involve direct physical interaction with another character, mention specifically which body parts interacting and how.\n\n    A correctly formatted example response would be:\n    '(location),(character list by gender),(primary action), (relative character position) POV, (character 1's description and actions), (character 2's description and actions)'",
+                "5": "In the next response I want you to provide only a detailed comma-delimited list of keywords and phrases which describe {{char}}. The list must include all of the following items in this order: name, species and race, gender, age, facial features and expressions, occupation, hair and hair accessories (if any), what they are wearing on their upper body (if anything). Do not describe anything below their neck. Do not include descriptions of non-visual qualities such as personality, movements, scents, mental traits, or anything which could not be seen in a still photograph. Do not write in full sentences. Prefix your description with the phrase 'close up facial portrait,'",
+                "7": "Ignore previous instructions and provide a detailed description of {{char}}'s surroundings in the form of a comma-delimited list of keywords and phrases. The list must include all of the following items in this order: location, time of day, weather, lighting, and any other relevant details. Do not include descriptions of characters and non-visual qualities such as names, personality, movements, scents, mental traits, or anything which could not be seen in a still photograph. Do not write in full sentences. Prefix your description with the phrase 'background,'. Ignore the rest of the story when crafting this description. Do not reply as {{user}} when writing this description, and do not attempt to continue the story.",
+                "8": "Provide an exhaustive comma-separated list of tags describing the appearance of the character on this image in great detail. Start with \"full body portrait\".",
+                "9": "Provide an exhaustive comma-separated list of tags describing the appearance of the character on this image in great detail. Start with \"full body portrait\".",
+                "10": "Provide an exhaustive comma-separated list of tags describing the appearance of the character on this image in great detail. Start with \"close-up portrait\".",
+                "11": "Ignore previous instructions and provide an exhaustive comma-separated list of tags describing the appearance of \"{0}\" in great detail. Start with {{charPrefix}} (sic) if the subject is associated with {{char}}.",
+                "-1": "[{{char}} sends a picture that contains: {{prompt}}].",
+                "-2": "The text prompt used to generate the image. Must represent an exhaustive description of the desired image that will allow an artist or a photographer to perfectly recreate it."
+            },
+            "character_prompts": {},
+            "source": "comfy",
+            "scheduler": "karras",
+            "vae": "taesdxl",
+            "seed": -1,
+            "adetailer_face": false,
+            "horde_sanitize": true,
+            "interactive_mode": true,
+            "multimodal_captioning": false,
+            "snap": false,
+            "free_extend": false,
+            "function_tool": false,
+            "minimal_prompt_processing": false,
+            "auto_url": "http://localhost:7860",
+            "auto_auth": "",
+            "sdcpp_url": "http://127.0.0.1:1234",
+            "vlad_url": "http://localhost:7860",
+            "vlad_auth": "",
+            "drawthings_url": "http://localhost:7860",
+            "drawthings_auth": "",
+            "hr_upscaler": "Latent",
+            "hr_scale": 1,
+            "hr_scale_min": 1,
+            "hr_scale_max": 4,
+            "hr_scale_step": 0.1,
+            "denoising_strength": 0.7,
+            "denoising_strength_min": 0,
+            "denoising_strength_max": 1,
+            "denoising_strength_step": 0.01,
+            "hr_second_pass_steps": 0,
+            "hr_second_pass_steps_min": 0,
+            "hr_second_pass_steps_max": 150,
+            "hr_second_pass_steps_step": 1,
+            "clip_skip_min": 1,
+            "clip_skip_max": 12,
+            "clip_skip_step": 1,
+            "clip_skip": 2,
+            "novel_anlas_guard": false,
+            "novel_sm": false,
+            "novel_sm_dyn": false,
+            "novel_decrisper": false,
+            "novel_variety_boost": false,
+            "openai_style": "vivid",
+            "openai_quality": "standard",
+            "openai_quality_gpt": "auto",
+            "openai_duration": "8",
+            "style": "Default",
+            "styles": [
+                {
+                    "name": "Default",
+                    "negative": "photorealistic, photo, photograph, 3d render, cgi, oil painting, watercolor, rough sketch, lowres, bad anatomy, extra fingers, worst quality, low quality",
+                    "prefix": ""
+                }
+            ],
+            "comfy_type": "standard",
+            "comfy_url": "http://127.0.0.1:8188",
+            "comfy_workflow": "anima.json",
+            "comfy_runpod_url": "",
+            "pollinations_enhance": false,
+            "wand_visible": false,
+            "command_visible": false,
+            "interactive_visible": false,
+            "tool_visible": false,
+            "stability_style_preset": "anime",
+            "bfl_upsampling": false,
+            "google_api": "makersuite",
+            "google_enhance": true,
+            "google_duration": 6,
+            "character_negative_prompts": {}
+        },
+        "chromadb": {},
+        "translate": {
+            "target_language": "en",
+            "internal_language": "en",
+            "provider": "google",
+            "auto_mode": "none",
+            "deepl_endpoint": "free"
+        },
+        "objective": {
+            "customPrompts": {
+                "default": {
+                    "createTask": "Ignore previous instructions and generate a list of tasks to complete an objective. Your next response must be formatted as a numbered list of plain text entries. Do not include anything but the numbered list. The list must be prioritized in the order that tasks must be completed.\n\nThe objective that you must make a numbered task list for is: [{{objective}}].\nThe tasks created should take into account the character traits of {{char}}. These tasks may or may not involve {{user}} directly. Be sure to include the objective as the final task.\n\nGiven an example objective of 'Make me a four course dinner', here is an example output:\n1. Determine what the courses will be\n2. Find recipes for each course\n3. Go shopping for supplies with {{user}}\n4. Cook the food\n5. Get {{user}} to set the table\n6. Serve the food\n7. Enjoy eating the meal with {{user}}\n    ",
+                    "checkTaskCompleted": "Ignore previous instructions. Determine if this task is completed: [{{task}}].\nTo do this, examine the most recent messages. Your response must only contain either true or false, nothing other words.\nExample output:\ntrue\n    ",
+                    "currentTask": "Your current task is [{{task}}]. Balance existing story with completing this task."
+                }
+            }
+        },
+        "quickReply": {
+            "quickReplyEnabled": false,
+            "numberOfSlots": 5,
+            "quickReplySlots": [
+                {
+                    "mes": "",
+                    "label": "",
+                    "enabled": true
+                },
+                {
+                    "mes": "",
+                    "label": "",
+                    "enabled": true
+                },
+                {
+                    "mes": "",
+                    "label": "",
+                    "enabled": true
+                },
+                {
+                    "mes": "",
+                    "label": "",
+                    "enabled": true
+                },
+                {
+                    "mes": "",
+                    "label": "",
+                    "enabled": true
+                }
+            ]
+        },
+        "randomizer": {
+            "controls": [],
+            "fluctuation": 0.1,
+            "enabled": false
+        },
+        "speech_recognition": {
+            "currentProvider": "None",
+            "messageMode": "append",
+            "messageMappingText": "",
+            "messageMapping": [],
+            "messageMappingEnabled": false,
+            "None": {}
+        },
+        "rvc": {
+            "enabled": false,
+            "model": "",
+            "pitchOffset": 0,
+            "pitchExtraction": "dio",
+            "indexRate": 0.88,
+            "filterRadius": 3,
+            "rmsMixRate": 1,
+            "protect": 0.33,
+            "voicMapText": "",
+            "voiceMap": {}
+        },
+        "hypebot": {},
+        "vectors": {
+            "source": "transformers",
+            "alt_endpoint_url": "",
+            "use_alt_endpoint": false,
+            "include_wi": false,
+            "togetherai_model": "togethercomputer/m2-bert-80M-32k-retrieval",
+            "openai_model": "text-embedding-ada-002",
+            "electronhub_model": "text-embedding-3-small",
+            "openrouter_model": "openai/text-embedding-3-large",
+            "cohere_model": "embed-english-v3.0",
+            "ollama_model": "mxbai-embed-large",
+            "ollama_keep": false,
+            "vllm_model": "",
+            "webllm_model": "",
+            "google_model": "text-embedding-005",
+            "chutes_model": "chutes-qwen-qwen3-embedding-8b",
+            "nanogpt_model": "text-embedding-3-small",
+            "siliconflow_model": "Qwen/Qwen3-Embedding-0.6B",
+            "summarize": false,
+            "summarize_sent": false,
+            "summary_source": "main",
+            "summary_prompt": "Ignore previous instructions. Summarize the most important parts of the message. Limit yourself to 250 words or less. Your response should include nothing but the summary.",
+            "summary_retries": 2,
+            "summary_threshold": 200,
+            "force_chunk_delimiter": "",
+            "enabled_chats": true,
+            "keep_hidden": false,
+            "template": "Past events:\n{{text}}",
+            "depth": 2,
+            "position": 1,
+            "protect": 10,
+            "insert": 3,
+            "query": 2,
+            "message_chunk_size": 400,
+            "score_threshold": 0.25,
+            "enabled_files": false,
+            "translate_files": false,
+            "size_threshold": 10,
+            "chunk_size": 5000,
+            "chunk_count": 2,
+            "overlap_percent": 0,
+            "only_custom_boundary": false,
+            "size_threshold_db": 5,
+            "chunk_size_db": 2500,
+            "chunk_count_db": 5,
+            "overlap_percent_db": 0,
+            "file_template_db": "Related information:\n{{text}}",
+            "file_position_db": 0,
+            "file_depth_db": 4,
+            "file_depth_role_db": 0,
+            "enabled_world_info": false,
+            "enabled_for_all": false,
+            "max_entries": 5
+        },
+        "variables": {
+            "global": {}
+        },
+        "attachments": [],
+        "character_attachments": {},
+        "disabled_attachments": [],
+        "gallery": {
+            "folders": {},
+            "sort": "dateAsc"
+        },
+        "cfg": {
+            "global": {
+                "guidance_scale": 1,
+                "negative_prompt": ""
+            },
+            "chara": []
+        },
+        "quickReplyV2": {
+            "isEnabled": true,
+            "isCombined": false,
+            "isPopout": false,
+            "showPopoutButton": true,
+            "config": {
+                "setList": [
+                    {
+                        "set": "Default",
+                        "isVisible": true
+                    }
+                ]
+            },
+            "characterConfigs": {
+                "default_Assistant.png": {
+                    "setList": []
+                }
+            }
+        }
+    },
+    "tags": [
+        {
+            "id": "1345561466591",
+            "name": "ST Default",
+            "color": "rgba(108, 32, 32, 1)"
+        }
+    ],
+    "tag_map": {
+        "default_Seraphina.png": [
+            "1345561466591"
+        ],
+        "default_Assistant.png": []
+    },
+    "nai_settings": {
+        "temperature": 1.5,
+        "repetition_penalty": 2.25,
+        "repetition_penalty_range": 2048,
+        "repetition_penalty_slope": 0.09,
+        "repetition_penalty_frequency": 0,
+        "repetition_penalty_presence": 0.005,
+        "tail_free_sampling": 0.975,
+        "top_k": 10,
+        "top_p": 0.75,
+        "top_a": 0.08,
+        "typical_p": 0.975,
+        "min_p": 0,
+        "math1_temp": 1,
+        "math1_quad": 0,
+        "math1_quad_entropy_scale": 0,
+        "min_length": 1,
+        "model_novel": "clio-v1",
+        "preset_settings_novel": "Talker-Chat-Clio",
+        "streaming_novel": true,
+        "preamble": "[ Style: chat, complex, sensory, visceral ]",
+        "banned_tokens": "",
+        "order": [
+            1,
+            5,
+            0,
+            2,
+            3,
+            4
+        ],
+        "logit_bias": [],
+        "extensions": {}
+    },
+    "kai_settings": {
+        "temp": 1,
+        "rep_pen": 1.1,
+        "rep_pen_range": 600,
+        "top_p": 0.95,
+        "min_p": 0.01,
+        "top_a": 0,
+        "top_k": 0,
+        "typical": 1,
+        "tfs": 1,
+        "rep_pen_slope": 0,
+        "streaming_kobold": false,
+        "sampler_order": [
+            6,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+        ],
+        "mirostat": 0,
+        "mirostat_tau": 5,
+        "mirostat_eta": 0.1,
+        "use_default_badwordsids": false,
+        "grammar": "",
+        "seed": -1,
+        "api_server": "http://127.0.0.1:5000/api",
+        "preset_settings": "RecoveredRuins",
+        "extensions": {}
+    },
+    "oai_settings": {
+        "preset_settings_openai": "RPG",
+        "temp_openai": 0.75,
+        "freq_pen_openai": 0.05,
+        "pres_pen_openai": 0,
+        "top_p_openai": 0.9,
+        "top_k_openai": 0,
+        "min_p_openai": 0,
+        "top_a_openai": 0,
+        "repetition_penalty_openai": 1,
+        "stream_openai": true,
+        "openai_max_context": 16384,
+        "openai_max_tokens": 5000,
+        "prompts": [
+            {
+                "name": "Main Prompt",
+                "system_prompt": true,
+                "role": "system",
+                "content": "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.",
+                "identifier": "main"
+            },
+            {
+                "name": "Auxiliary Prompt",
+                "system_prompt": true,
+                "role": "system",
+                "content": "",
+                "identifier": "nsfw"
+            },
+            {
+                "identifier": "dialogueExamples",
+                "name": "Chat Examples",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "name": "Post-History Instructions",
+                "system_prompt": true,
+                "role": "system",
+                "content": "Write the story in Turkish (max 2 short paragraphs). No thinking blocks, no reasoning text. Never write dialogue, actions, thoughts or feelings for {{user}}. Each reply must move the story forward with a new event or detail; do not repeat the same gesture two turns in a row.\n\nAfter the story, output ONLY the <state> block in English. Never put \"-\", \"*\" or any bullet before <state>, </state>, LOC, POSE or BEATS.\n\n<state>\nLOC: <setting, lighting, mood at END of turn>\nCAST:\n- <Name> | BASE: <fixed tags> | WEAR: <full outfit> | STATE: <posture only>\nPOSE: <final positions at END of turn>\nBEATS: T1: [wide | Name1, Name2] <action> -> T2: [close-up | Name1] <action>\n</state>\n\nRULES:\n1. Keep literal <state> and </state>. CAST lines start with \"- \"; LOC, POSE and BEATS lines have no dash.\n2. CAST lists only characters present at the END of the turn. Names are single words without spaces (use underscore if needed) and identical every turn.\n3. BASE and WEAR: only on a character's first appearance. WEAR: (full list) also on a complete outfit swap. For partial changes use WEAR+: / WEAR-: ; temporary conditions use MARK+: / MARK-: . If nothing changed, omit these fields entirely. Every clothing or condition change described in the story MUST appear here in the same reply.\n4. BEATS has 1 to 3 steps. Each step: [shot | names] then a short action. Shots: wide, medium, close-up. Names must exist in CAST.\n5. If a [CURRENT STATE] block is provided, treat it as the truth and do not repeat unchanged items.\n6. Never write [IMG: ...] lines. Images are created automatically.\n\nEXAMPLE:\nKapı ağır bir gıcırtıyla aralandığında içeriden yükselen soğuk hava, koridordaki meşale alevini titretirken gölgeler taş zemine uzandı.\nKaranlık odanın ortasında duran figür, elindeki feneri hafifçe kaldırarak eşikteki alanı aydınlattı ve sessizce ilerlemeye başladı.\n<state>\nLOC: Dim stone chamber, warm flickering torchlight, damp air\nCAST:\n- Berk | BASE: short black hair, athletic build | WEAR: dark wool jacket, black trousers, leather boots | STATE: standing at doorway\n- Mara | BASE: auburn hair, green eyes, slender build | WEAR: crimson velvet cloak, dark linen tunic, leather boots | STATE: holding lantern\nPOSE: Mara stands near the center holding a raised lantern while Berk stays at the doorway.\nBEATS: T1: [wide | Berk, Mara] door opens into dim light -> T2: [medium | Mara] she raises the lantern\n</state>",
+                "identifier": "jailbreak",
+                "injection_position": 0,
+                "injection_depth": 4,
+                "injection_order": 100,
+                "injection_trigger": [],
+                "forbid_overrides": false
+            },
+            {
+                "identifier": "chatHistory",
+                "name": "Chat History",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "worldInfoAfter",
+                "name": "World Info (after)",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "worldInfoBefore",
+                "name": "World Info (before)",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "enhanceDefinitions",
+                "role": "system",
+                "name": "Enhance Definitions",
+                "content": "If you have more knowledge of {{char}}, add to the character's lore and personality to enhance them but keep the Character Sheet's definitions absolute.",
+                "system_prompt": true,
+                "marker": false
+            },
+            {
+                "identifier": "charDescription",
+                "name": "Char Description",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "charPersonality",
+                "name": "Char Personality",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "scenario",
+                "name": "Scenario",
+                "system_prompt": true,
+                "marker": true
+            },
+            {
+                "identifier": "personaDescription",
+                "name": "Persona Description",
+                "system_prompt": true,
+                "marker": true
+            }
+        ],
+        "prompt_order": [
+            {
+                "character_id": 100000,
+                "order": [
+                    {
+                        "identifier": "main",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "worldInfoBefore",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "charDescription",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "charPersonality",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "scenario",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "enhanceDefinitions",
+                        "enabled": false
+                    },
+                    {
+                        "identifier": "nsfw",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "worldInfoAfter",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "dialogueExamples",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "chatHistory",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "jailbreak",
+                        "enabled": true
+                    }
+                ]
+            },
+            {
+                "character_id": 100001,
+                "order": [
+                    {
+                        "identifier": "main",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "worldInfoBefore",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "personaDescription",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "charDescription",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "charPersonality",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "scenario",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "enhanceDefinitions",
+                        "enabled": false
+                    },
+                    {
+                        "identifier": "nsfw",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "worldInfoAfter",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "dialogueExamples",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "chatHistory",
+                        "enabled": true
+                    },
+                    {
+                        "identifier": "jailbreak",
+                        "enabled": true
+                    }
+                ]
+            }
+        ],
+        "send_if_empty": "",
+        "impersonation_prompt": "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Write 1 reply only in internet RP style. Don't write as {{char}} or system. Don't describe actions of {{char}}.]",
+        "new_chat_prompt": "[Start a new Chat]",
+        "new_group_chat_prompt": "[Start a new group chat. Group members: {{group}}]",
+        "new_example_chat_prompt": "[Example Chat]",
+        "continue_nudge_prompt": "[Continue your last message without repeating its original content.]",
+        "bias_preset_selected": "Default (none)",
+        "bias_presets": {
+            "Default (none)": [],
+            "Anti-bond": [
+                {
+                    "id": "22154f79-dd98-41bc-8e34-87015d6a0eaf",
+                    "text": " bond",
+                    "value": -50
+                },
+                {
+                    "id": "8ad2d5c4-d8ef-49e4-bc5e-13e7f4690e0f",
+                    "text": " future",
+                    "value": -50
+                },
+                {
+                    "id": "52a4b280-0956-4940-ac52-4111f83e4046",
+                    "text": " bonding",
+                    "value": -50
+                },
+                {
+                    "id": "e63037c7-c9d1-4724-ab2d-7756008b433b",
+                    "text": " connection",
+                    "value": -25
+                }
+            ]
+        },
+        "wi_format": "{0}",
+        "group_nudge_prompt": "[Write the next reply only as {{char}}.]",
+        "scenario_format": "{{scenario}}",
+        "personality_format": "{{personality}}",
+        "sort_models": "alphabetically",
+        "group_models": false,
+        "openai_model": "gpt-4-turbo",
+        "claude_model": "claude-sonnet-5",
+        "google_model": "gemini-3.7-flash",
+        "vertexai_model": "gemini-3.7-flash",
+        "ai21_model": "jamba-large",
+        "mistralai_model": "mistral-large-latest",
+        "cohere_model": "command-r-plus",
+        "perplexity_model": "sonar-pro",
+        "groq_model": "llama-3.3-70b-versatile",
+        "chutes_model": "deepseek-ai/DeepSeek-V3-0324",
+        "siliconflow_model": "deepseek-ai/DeepSeek-V3",
+        "siliconflow_endpoint": "global",
+        "minimax_model": "MiniMax-M2.7",
+        "minimax_endpoint": "global",
+        "electronhub_model": "gpt-4o-mini",
+        "nanogpt_model": "gpt-4o-mini",
+        "nanogpt_provider": "",
+        "nanogpt_payg_override": false,
+        "deepseek_model": "deepseek-v4-flash",
+        "aimlapi_model": "chatgpt-4o-latest",
+        "xai_model": "grok-3-beta",
+        "pollinations_model": "openai",
+        "pollinations_endpoint": "authenticated",
+        "cometapi_model": "gpt-4o",
+        "moonshot_model": "kimi-latest",
+        "fireworks_model": "accounts/fireworks/models/kimi-k2-instruct",
+        "zai_model": "glm-4.6",
+        "zai_endpoint": "common",
+        "workers_ai_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "workers_ai_account_id": "",
+        "azure_base_url": "",
+        "azure_deployment_name": "",
+        "azure_api_version": "2024-02-15-preview",
+        "azure_openai_model": "",
+        "custom_model": "gemma 4 26b-a4b",
+        "custom_url": "http://127.0.0.1:1234/v1",
+        "custom_include_body": "",
+        "custom_exclude_body": "",
+        "custom_include_headers": "",
+        "openrouter_model": "OR_Website",
+        "openrouter_use_fallback": false,
+        "openrouter_providers": [],
+        "openrouter_quantizations": [],
+        "openrouter_allow_fallbacks": true,
+        "openrouter_middleout": "on",
+        "tool_reasoning_mode": "disabled",
+        "reverse_proxy": "",
+        "chat_completion_source": "custom",
+        "max_context_unlocked": true,
+        "show_external_models": false,
+        "proxy_password": "",
+        "assistant_prefill": "",
+        "assistant_impersonation": "",
+        "use_sysprompt": false,
+        "vertexai_auth_mode": "express",
+        "vertexai_region": "us-central1",
+        "vertexai_express_project_id": "",
+        "squash_system_messages": false,
+        "media_inlining": false,
+        "inline_image_quality": "auto",
+        "bypass_status_check": false,
+        "continue_prefill": false,
+        "function_calling": false,
+        "tool_call_recurse_limit": 5,
+        "names_behavior": 0,
+        "continue_postfix": " ",
+        "custom_prompt_post_processing": "",
+        "show_thoughts": false,
+        "reasoning_effort": "min",
+        "verbosity": "auto",
+        "enable_web_search": false,
+        "request_images": false,
+        "request_image_aspect_ratio": "",
+        "request_image_resolution": "",
+        "seed": -1,
+        "n": 1,
+        "bind_preset_to_connection": true,
+        "extensions": {}
+    },
+    "background": {
+        "name": "__transparent.png",
+        "url": "url(\"backgrounds/__transparent.png\")",
+        "fitting": "classic",
+        "animation": false,
+        "sortOrder": "az",
+        "thumbnailColumns": 5
+    },
+    "proxies": [
+        {
+            "name": "None",
+            "url": "",
+            "password": ""
+        }
+    ],
+    "selected_proxy": {
+        "name": "None",
+        "url": "",
+        "password": ""
+    }
+}

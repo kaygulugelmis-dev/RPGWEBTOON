@@ -1,0 +1,6 @@
+{
+  "name": "SillyTavern RP & Anima Kurulum Paketi",
+  "description": "SillyTavern 1.19.1, Gemma 4 ve ComfyUI Anima v1.1 için düzenlenmiş eklenti, preset, regex ve kurulum dosyaları.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

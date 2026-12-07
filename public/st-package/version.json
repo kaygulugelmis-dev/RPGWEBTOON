@@ -1,0 +1,8 @@
+{
+  "version": "5.2.0",
+  "releasedAt": "2026-12-06",
+  "defaultRepoOwner": "kaygulugelmis-dev",
+  "defaultRepoName": "RPG",
+  "defaultBranch": "main",
+  "notes": "v5.2: Standalone Sidecar Kasa (:3847), SillyTavern /vault cekmecesi, Unified Launcher & Teshis (:3848), GitHub Otomatik Guncelleyici, cift yonlu VRAM bosaltma, hasarsiz ST ayarlari yamasi ve poz sizmasi/swipe iyilestirmesi."
+}

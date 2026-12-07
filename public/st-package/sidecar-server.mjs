@@ -1,0 +1,2549 @@
+/**
+ * SillyTavern Webtoon RPG — Yerel Sidecar Orkestratör Servisi v5.2 (Port 3847)
+ * Sıfır harici bağımlılık (yalnızca Node.js 22+ yerleşik modülleri).
+ *
+ * Görevleri:
+ * 1. Tekil VRAM Mutex Kuyruğu + Çift Yönlü VRAM Boşaltma (LM Studio <-> ComfyUI).
+ * 2. Çift Geçişli (Dual-Pass) Durum & Sahne Analizi (ST Karakter Kartı + Persona + Lore + Anlık Delta).
+ * 3. Kalıcı Görsel Kasa (Visual Body & Wardrobe Asset Vault):
+ *    - Her karakter için sansürsüz çıplak tam vücut (ön & arka) turnaround sayfası üretir; kalıcı anatomik iz değişmedikçe korur.
+ *    - Her kıyafet için Vücut Sayfası referanslı tekil ön görünüm giyinik Gardırop Kartı üretir (çoklu varyant sheet üretmez).
+ *    - Sahnede tekil karakter için doğrudan aktif giyinik/çıplak kartı kullanır; 2 karakterde ImageStitch + ConditioningSetAreaPercentage ile kimlik sızmasını önler.
+ * 4. Standalone Web Paneli (/ & /vault), Canlı İlerleme (/v1/status), Tarih Senkronizasyonu (/v1/turn/sync-history) ve Sistem Tanısı (/v1/diagnostics).
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { renderSidecarHtml } from './sidecar-ui.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.SIDECAR_PORT || 3847);
+const DATA_DIR = path.join(__dirname, 'sidecar-data');
+const DB_PATH = path.join(DATA_DIR, 'sidecar-db.json');
+const REFS_DIR = path.join(DATA_DIR, 'refs');
+
+const DEFAULT_STYLE_PREFIX =
+  'masterpiece, best quality, newest, highres, absurdres, semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, soft airbrush skin shading, luminous detailed eyes, glossy lips, intricate flowing hair strands, specular hair highlights, intricate clothing and accessory details, rich environmental textures, dramatic rim lighting, volumetric light, rich atmospheric lighting';
+
+const DEFAULT_NEGATIVE_PROMPT =
+  'flat color, cel shading, thick outlines, western comic, cartoon, simple background, empty background, plain background, photorealistic, photo, photograph, 3d render, cgi, oil painting, watercolor, rough sketch, lowres, bad anatomy, bad hands, missing fingers, extra fingers, worst quality, low quality, text, watermark, signature, blurry';
+
+const SCENE_POSE_BLEED_NEGATIVE_TAGS =
+  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout';
+
+const DEFAULT_CONFIG = {
+  lmStudioUrl: 'http://127.0.0.1:1234',
+  lmModel: 'gemma 4 26b-a4b',
+  comfyUrl: 'http://127.0.0.1:8188',
+  unetName: 'anima-aesthetic-v1.1.safetensors',
+  clipName: 'qwen_3_06b_base.safetensors',
+  vaeName: 'qwen_image_vae.safetensors',
+  steps: 28,
+  refSheetSteps: 22,
+  cfg: 4.2,
+  samplerName: 'dpmpp_2m',
+  scheduler: 'beta',
+  useRefAdapter: true,
+  refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
+  refGuidanceIntact: 3.6,
+  refGuidanceModified: 2.6,
+  refStrengthIntact: 0.82,
+  refStrengthModified: 0.70,
+  refEnd: 0.50,
+  safetyMode: 'auto',
+  aspectMode: 'vertical_webtoon',
+  stylePrefix: DEFAULT_STYLE_PREFIX,
+  negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+};
+
+let jobStatus = {
+  phase: 'idle',
+  stepLabel: '',
+  currentStep: 0,
+  totalSteps: 0,
+  updatedAt: new Date().toISOString(),
+};
+
+function updateJobStatus(phase, stepLabel = '', currentStep = 0, totalSteps = 0) {
+  jobStatus = {
+    phase,
+    stepLabel,
+    currentStep,
+    totalSteps,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+let gpuLock = Promise.resolve();
+function withGpuMutex(fn) {
+  const prev = gpuLock;
+  let release;
+  gpuLock = new Promise((resolve) => {
+    release = resolve;
+  });
+  return prev.then(fn).finally(() => release());
+}
+
+function ensureStorage() {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(REFS_DIR)) fs.mkdirSync(REFS_DIR, { recursive: true });
+  if (!fs.existsSync(DB_PATH)) {
+    fs.writeFileSync(
+      DB_PATH,
+      JSON.stringify({ config: DEFAULT_CONFIG, chats: {} }, null, 2),
+      'utf8'
+    );
+  }
+}
+
+function isLegacyStylePrefix(rawStyle) {
+  const s = String(rawStyle || '').trim();
+  return (
+    !s ||
+    /^masterpiece,\s*best quality,\s*newest(?:,\s*safe)?$/i.test(s) ||
+    /score_9,\s*webtoon style,\s*manhwa aesthetic/i.test(s) ||
+    /soft cel shading/i.test(s) ||
+    /shallow depth of field,\s*soft bokeh background,\s*rich atmospheric lighting$/i.test(s)
+  );
+}
+
+function readDb() {
+  ensureStorage();
+  try {
+    const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+    const mergedConfig = { ...DEFAULT_CONFIG, ...(raw.config || {}) };
+    if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
+      mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
+    }
+    if (!String(mergedConfig.negativePrompt || '').includes('cel shading')) {
+      mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
+    }
+    if (!Number.isFinite(mergedConfig.refSheetSteps)) {
+      mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
+    }
+    // Migrate v5.0 pose-bleed weights to balanced v5.2 defaults
+    if (
+      mergedConfig.refEnd === 0.65 &&
+      mergedConfig.refStrengthIntact === 0.92 &&
+      mergedConfig.refGuidanceIntact === 4.2
+    ) {
+      mergedConfig.refEnd = DEFAULT_CONFIG.refEnd;
+      mergedConfig.refStrengthIntact = DEFAULT_CONFIG.refStrengthIntact;
+      mergedConfig.refStrengthModified = DEFAULT_CONFIG.refStrengthModified;
+      mergedConfig.refGuidanceIntact = DEFAULT_CONFIG.refGuidanceIntact;
+      mergedConfig.refGuidanceModified = DEFAULT_CONFIG.refGuidanceModified;
+    }
+    return {
+      config: mergedConfig,
+      chats: raw.chats && typeof raw.chats === 'object' ? raw.chats : {},
+    };
+  } catch {
+    return { config: { ...DEFAULT_CONFIG }, chats: {} };
+  }
+}
+
+function writeDb(db) {
+  ensureStorage();
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+}
+
+function normalizeAnimaFragment(raw) {
+  return String(raw || '')
+    .replace(/\(([^():]+):[0-9.]+\)/g, '$1')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function slugifyId(raw, fallback = 'outfit') {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned.slice(0, 40) || fallback;
+}
+
+const TRANSIENT_MARK_PATTERN =
+  /\b(blush|blushing|flushed|flush|sweat|sweaty|sweating|perspir\w*|wet|damp|soaked|tears|tearful|crying|saliva|drool|aroused|panting|trembling|shiver\w*|messy hair|disheveled|smudge\w*|warm skin|goosebumps)\b/i;
+
+const TRANSIENT_CONDITION_NOISE = new Set([
+  'wrinkled', 'slightly wrinkled', 'creased', 'neat', 'tidy', 'clean', 'fresh', 'warm', 'normal', 'intact',
+]);
+
+const GARMENT_FILLER_WORDS = new Set([
+  'a', 'an', 'the', 'fitted', 'loose', 'tailored', 'sleek', 'simple', 'stylish', 'ornate',
+  'elegant', 'casual', 'formal', 'light', 'heavy', 'soft', 'fine', 'detailed', 'slightly',
+]);
+
+function isTransientBodyMark(mark) {
+  return TRANSIENT_MARK_PATTERN.test(normalizeAnimaFragment(mark));
+}
+
+function normalizeMarkSignature(marks) {
+  return [...new Set(
+    (marks || [])
+      .map((s) => normalizeAnimaFragment(s).toLowerCase())
+      .filter((s) => s && !isTransientBodyMark(s))
+  )].sort();
+}
+
+function garmentCoreTokens(phrase) {
+  return normalizeAnimaFragment(phrase)
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2 && !GARMENT_FILLER_WORDS.has(w));
+}
+
+function areGarmentPhrasesEquivalent(a, b) {
+  const na = normalizeAnimaFragment(a).toLowerCase();
+  const nb = normalizeAnimaFragment(b).toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = new Set(garmentCoreTokens(na));
+  const tb = new Set(garmentCoreTokens(nb));
+  if (!ta.size || !tb.size) return false;
+  let inter = 0;
+  for (const w of ta) if (tb.has(w)) inter++;
+  const union = new Set([...ta, ...tb]).size;
+  return inter / union >= 0.65 || (inter >= 2 && (inter === ta.size || inter === tb.size));
+}
+
+function findCanonicalCharacterKey(characters, rawName) {
+  if (!characters || !rawName) return null;
+  const safe = String(rawName).trim().replace(/\s+/g, '_');
+  if (characters[safe]) return safe;
+  const cleanTarget = normalizeAnimaFragment(safe).toLowerCase();
+  const keys = Object.keys(characters);
+  const exactCi = keys.find((k) => normalizeAnimaFragment(k).toLowerCase() === cleanTarget);
+  if (exactCi) return exactCi;
+  const firstWord = cleanTarget.split(' ')[0];
+  if (firstWord && firstWord.length >= 3) {
+    const partial = keys.filter((k) => {
+      const kw = normalizeAnimaFragment(k).toLowerCase().split(' ')[0];
+      return kw === firstWord;
+    });
+    if (partial.length === 1) return partial[0];
+  }
+  return null;
+}
+
+function computeOutfitSignature(outfit) {
+  const p = [...(outfit.pieces || [])].map((s) => normalizeAnimaFragment(s).toLowerCase()).filter(Boolean).sort().join('|');
+  const c = [...(outfit.condition_tags || [])]
+    .map((s) => normalizeAnimaFragment(s).toLowerCase())
+    .filter((s) => s && !TRANSIENT_CONDITION_NOISE.has(s))
+    .sort()
+    .join('|');
+  return `${p}::${c}`;
+}
+
+function createEmptyBodySheet(bodyTags = '') {
+  return {
+    image_file: null,
+    body_tags: normalizeAnimaFragment(bodyTags),
+    permanent_marks: [],
+    transient_marks: [],
+    last_rendered_marks: [],
+    version: 0,
+    needs_regen: true,
+  };
+}
+
+function createEmptyRegistry() {
+  return {
+    world: { genre: '', tone: '', lore: '', locations: [], mystery: '' },
+    lore_initialized: false,
+    style_prefix: DEFAULT_STYLE_PREFIX,
+    negative_prompt: DEFAULT_NEGATIVE_PROMPT,
+    loc: '',
+    pose: '',
+    scenes: [],
+    characters: {},
+    episode_facts: [],
+    turn_count: 0,
+    visual_seed: null,
+  };
+}
+
+function inferGenderTag(baseTags, explicitGender = '') {
+  const explicit = normalizeAnimaFragment(explicitGender).toLowerCase();
+  if (/^\d+\s*(girl|boy|woman|man|female|male|other)$/i.test(explicit)) {
+    return explicit.replace(/\s+/g, '');
+  }
+  const text = String(baseTags || '').toLowerCase();
+  if (/\b(woman|girl|female|lady|maiden|queen|princess|witch|goddess|femme|feminine|busty|curvy|mother|sister|daughter)\b/.test(text)) {
+    return '1girl';
+  }
+  if (/\b(man|boy|male|guy|gentleman|king|prince|masculine|bearded|broad-shouldered|father|brother|son)\b/.test(text)) {
+    return '1boy';
+  }
+  return '1other';
+}
+
+function inferNoun(genderTag, baseTags) {
+  const g = (genderTag || inferGenderTag(baseTags)).toLowerCase();
+  if (g.includes('girl') || g.includes('woman') || g.includes('female')) return 'woman';
+  if (g.includes('boy') || g.includes('man') || g.includes('male')) return 'man';
+  return 'figure';
+}
+
+function normalizeCharacterRecord(raw, nameFallback = 'Character') {
+  const safeName = String(raw.name || nameFallback).trim().replace(/\s+/g, '_');
+  const baseTags = normalizeAnimaFragment(raw.base_tags || '');
+  const wear = Array.isArray(raw.wear) ? raw.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
+  const accessories = Array.isArray(raw.accessories) ? raw.accessories.map(normalizeAnimaFragment).filter(Boolean) : [];
+  const marks = Array.isArray(raw.marks) ? raw.marks.map(normalizeAnimaFragment).filter(Boolean) : [];
+  const props = Array.isArray(raw.props) ? raw.props.map(normalizeAnimaFragment).filter(Boolean) : [];
+
+  const bodySheet = raw.body_sheet && typeof raw.body_sheet === 'object'
+    ? {
+        image_file: raw.body_sheet.image_file || null,
+        body_tags: normalizeAnimaFragment(raw.body_sheet.body_tags || baseTags),
+        permanent_marks: Array.isArray(raw.body_sheet.permanent_marks)
+          ? raw.body_sheet.permanent_marks.map(normalizeAnimaFragment).filter((m) => m && !isTransientBodyMark(m))
+          : marks.filter((m) => !isTransientBodyMark(m)),
+        transient_marks: Array.isArray(raw.body_sheet.transient_marks)
+          ? raw.body_sheet.transient_marks.map(normalizeAnimaFragment).filter(Boolean)
+          : marks.filter((m) => isTransientBodyMark(m)),
+        last_rendered_marks: Array.isArray(raw.body_sheet.last_rendered_marks)
+          ? raw.body_sheet.last_rendered_marks
+          : [],
+        version: Number.isFinite(raw.body_sheet.version) ? raw.body_sheet.version : 0,
+        needs_regen: Boolean(raw.body_sheet.needs_regen ?? !raw.body_sheet.image_file),
+        updated_at: raw.body_sheet.updated_at,
+      }
+    : {
+        ...createEmptyBodySheet(baseTags),
+        permanent_marks: marks.filter((m) => !isTransientBodyMark(m)),
+        transient_marks: marks.filter((m) => isTransientBodyMark(m)),
+      };
+
+  const wardrobe = {};
+  if (raw.wardrobe && typeof raw.wardrobe === 'object') {
+    for (const [k, v] of Object.entries(raw.wardrobe)) {
+      if (!v || typeof v !== 'object') continue;
+      wardrobe[k] = {
+        id: String(v.id || k),
+        label: String(v.label || k),
+        pieces: Array.isArray(v.pieces) ? v.pieces.map(normalizeAnimaFragment).filter(Boolean) : [],
+        accessories: Array.isArray(v.accessories) ? v.accessories.map(normalizeAnimaFragment).filter(Boolean) : [],
+        condition_tags: Array.isArray(v.condition_tags) ? v.condition_tags.map(normalizeAnimaFragment).filter(Boolean) : [],
+        base_image_file: v.base_image_file || null,
+        current_image_file: v.current_image_file || null,
+        last_rendered_signature: String(v.last_rendered_signature || ''),
+        version: Number.isFinite(v.version) ? v.version : 0,
+        needs_regen: Boolean(v.needs_regen ?? !v.current_image_file),
+        created_at: v.created_at || new Date().toISOString(),
+        updated_at: v.updated_at || new Date().toISOString(),
+      };
+    }
+  }
+
+  let activeOutfitId = raw.active_outfit_id ?? null;
+  const isNude = Boolean(raw.is_nude) || (wear.length === 1 && /^(nude|none|bare)$/i.test(wear[0]));
+
+  if (!isNude && wear.length > 0 && Object.keys(wardrobe).length === 0) {
+    const initId = 'outfit_1';
+    const now = new Date().toISOString();
+    wardrobe[initId] = {
+      id: initId,
+      label: 'Başlangıç Kıyafeti',
+      pieces: [...wear],
+      accessories: [...accessories],
+      condition_tags: [],
+      base_image_file: null,
+      current_image_file: null,
+      last_rendered_signature: '',
+      version: 0,
+      needs_regen: true,
+      created_at: now,
+      updated_at: now,
+    };
+    activeOutfitId = initId;
+  }
+
+  return {
+    name: safeName,
+    species: raw.species === 'other' ? 'other' : 'human',
+    gender_tag: inferGenderTag(baseTags, raw.gender_tag || ''),
+    personality: String(raw.personality || ''),
+    secret: String(raw.secret || ''),
+    base_tags: baseTags,
+    wear,
+    accessories,
+    marks,
+    props,
+    form: raw.form && typeof raw.form === 'object'
+      ? {
+          appearing: normalizeAnimaFragment(raw.form.appearing || ''),
+          true: normalizeAnimaFragment(raw.form.true || ''),
+          revealed: Boolean(raw.form.revealed),
+        }
+      : { appearing: '', true: '', revealed: false },
+    body_sheet: bodySheet,
+    wardrobe,
+    active_outfit_id: isNude ? null : activeOutfitId,
+    is_nude: isNude,
+    ref_image: bodySheet.image_file || raw.ref_image || null,
+    ref_wear_snapshot: raw.ref_wear_snapshot || null,
+    ref_marks_snapshot: raw.ref_marks_snapshot || null,
+    needs_ref_refresh: Boolean(raw.needs_ref_refresh),
+    outfit_modified: Boolean(raw.outfit_modified),
+    last_loc: String(raw.last_loc || ''),
+    status: raw.status === 'offscreen' ? 'offscreen' : 'present',
+  };
+}
+
+function cloneRegistry(src) {
+  const base = createEmptyRegistry();
+  if (!src || typeof src !== 'object') return base;
+  const copy = JSON.parse(JSON.stringify(src));
+  const rawStyle = String(copy.style_prefix || '').trim();
+  const normalizedChars = {};
+  if (copy.characters && typeof copy.characters === 'object') {
+    for (const [k, v] of Object.entries(copy.characters)) {
+      if (v && typeof v === 'object') {
+        const rec = normalizeCharacterRecord(v, k);
+        normalizedChars[rec.name] = rec;
+      }
+    }
+  }
+  return {
+    world: copy.world && typeof copy.world === 'object' ? { ...base.world, ...copy.world } : base.world,
+    lore_initialized: Boolean(copy.lore_initialized || copy.world?.lore),
+    style_prefix: isLegacyStylePrefix(rawStyle) ? DEFAULT_STYLE_PREFIX : rawStyle,
+    negative_prompt: copy.negative_prompt && String(copy.negative_prompt).includes('cel shading')
+      ? copy.negative_prompt
+      : DEFAULT_NEGATIVE_PROMPT,
+    loc: copy.loc || '',
+    pose: copy.pose || '',
+    scenes: Array.isArray(copy.scenes) ? copy.scenes : [],
+    characters: normalizedChars,
+    episode_facts: Array.isArray(copy.episode_facts) ? copy.episode_facts : [],
+    turn_count: Number.isFinite(copy.turn_count) ? copy.turn_count : 0,
+    visual_seed: Number.isFinite(copy.visual_seed) ? copy.visual_seed : null,
+  };
+}
+
+/**
+ * Prevents stale client snapshots or swipes from discarding already-generated body sheets and wardrobe images on disk!
+ */
+function mergeRegistryWithServerAssets(clientSnap, serverSnap) {
+  const target = cloneRegistry(clientSnap);
+  if (!serverSnap || typeof serverSnap !== 'object') return target;
+  const srv = cloneRegistry(serverSnap);
+
+  if (!target.visual_seed && srv.visual_seed) target.visual_seed = srv.visual_seed;
+  if (!target.world?.lore && srv.world?.lore) {
+    target.world = { ...srv.world, ...target.world, lore: srv.world.lore };
+    target.lore_initialized = true;
+  }
+
+  for (const [srvKey, srvChar] of Object.entries(srv.characters || {})) {
+    const matchedKey = findCanonicalCharacterKey(target.characters, srvKey);
+    if (!matchedKey) continue;
+    const ch = target.characters[matchedKey];
+
+    // Preserve generated body sheet image & version if client missed them
+    if (srvChar.body_sheet?.image_file) {
+      const diskPath = path.join(REFS_DIR, path.basename(srvChar.body_sheet.image_file));
+      if (fs.existsSync(diskPath) && (!ch.body_sheet.image_file || (srvChar.body_sheet.version || 0) >= (ch.body_sheet.version || 0))) {
+        ch.body_sheet.image_file = srvChar.body_sheet.image_file;
+        ch.body_sheet.version = Math.max(ch.body_sheet.version || 0, srvChar.body_sheet.version || 0);
+        if (!ch.body_sheet.last_rendered_marks?.length && srvChar.body_sheet.last_rendered_marks?.length) {
+          ch.body_sheet.last_rendered_marks = [...srvChar.body_sheet.last_rendered_marks];
+        }
+        ch.body_sheet.needs_regen = false;
+        ch.ref_image = ch.body_sheet.image_file;
+      }
+    }
+
+    // Preserve wardrobe outfit images from server disk
+    for (const [oId, srvOut] of Object.entries(srvChar.wardrobe || {})) {
+      const targetOut = ch.wardrobe?.[oId] || Object.values(ch.wardrobe || {}).find(
+        (o) => slugifyId(o.label, '') === slugifyId(srvOut.label, '')
+      );
+      if (targetOut && srvOut.current_image_file) {
+        const diskOut = path.join(REFS_DIR, path.basename(srvOut.current_image_file));
+        if (fs.existsSync(diskOut) && (!targetOut.current_image_file || (srvOut.version || 0) >= (targetOut.version || 0))) {
+          targetOut.base_image_file = targetOut.base_image_file || srvOut.base_image_file || srvOut.current_image_file;
+          targetOut.current_image_file = srvOut.current_image_file;
+          targetOut.version = Math.max(targetOut.version || 0, srvOut.version || 0);
+          if (!targetOut.last_rendered_signature && srvOut.last_rendered_signature) {
+            targetOut.last_rendered_signature = srvOut.last_rendered_signature;
+          }
+          targetOut.needs_regen = false;
+        }
+      } else if (!targetOut && srvOut.current_image_file) {
+        // Re-attach known wardrobe outfit so switch_outfit always finds it
+        ch.wardrobe[oId] = { ...srvOut };
+      }
+    }
+  }
+
+  return target;
+}
+
+function mergeAddList(target, items) {
+  const next = [...target];
+  for (const raw of items || []) {
+    const item = normalizeAnimaFragment(raw);
+    if (!item) continue;
+    if (!next.some((x) => x.toLowerCase() === item.toLowerCase() || areGarmentPhrasesEquivalent(x, item))) {
+      next.push(item);
+    }
+  }
+  return next;
+}
+
+function mergeRemoveList(target, items) {
+  const genericModifiers = new Set([
+    'black', 'white', 'red', 'crimson', 'scarlet', 'blue', 'navy', 'green', 'emerald',
+    'purple', 'violet', 'pink', 'yellow', 'orange', 'brown', 'grey', 'gray', 'dark',
+    'light', 'pale', 'gold', 'golden', 'silver', 'silk', 'satin', 'velvet', 'lace',
+    'leather', 'cotton', 'wool', 'linen', 'cloth', 'fabric', 'metal', 'steel', 'iron',
+    'long', 'short', 'torn', 'wet', 'soaked', 'dirty', 'bloody', 'ornate', 'embroidered',
+    'fitted', 'loose', 'heavy', 'thin', 'old', 'new', 'fresh',
+  ]);
+  const lowerRems = (items || [])
+    .map((s) => normalizeAnimaFragment(s).toLowerCase())
+    .filter((r) => r.length >= 3 && !genericModifiers.has(r));
+  if (!lowerRems.length) return [...target];
+
+  const safeRems = lowerRems.filter((r) => {
+    const isSingleWord = !r.includes(' ');
+    if (!isSingleWord) return true;
+    const matchCount = target.filter((item) => {
+      const low = item.toLowerCase();
+      return low === r || low.includes(r);
+    }).length;
+    return matchCount <= 1 || target.some((item) => item.toLowerCase() === r);
+  });
+  if (!safeRems.length) return [...target];
+
+  return target.filter((item) => {
+    const low = item.toLowerCase();
+    return !safeRems.some((r) => low === r || low.includes(r) || (r.includes(low) && low.length >= 4));
+  });
+}
+
+function findMatchingOutfitId(charObj, label, wearSet) {
+  const normLabel = slugifyId(label || '', '');
+  if (normLabel) {
+    for (const [id, o] of Object.entries(charObj.wardrobe)) {
+      if (id === normLabel || slugifyId(o.label, '') === normLabel) {
+        return id;
+      }
+    }
+  }
+  if (Array.isArray(wearSet) && wearSet.length > 0) {
+    const cleanedTarget = wearSet.map(normalizeAnimaFragment).filter(Boolean);
+    const targetSig = [...cleanedTarget].map((s) => s.toLowerCase()).sort().join('|');
+    for (const [id, o] of Object.entries(charObj.wardrobe)) {
+      const oSig = [...(o.pieces || [])].map((s) => normalizeAnimaFragment(s).toLowerCase()).sort().join('|');
+      if (oSig && oSig === targetSig) return id;
+      if ((o.pieces || []).length > 0 && cleanedTarget.length > 0) {
+        let matched = 0;
+        for (const tp of cleanedTarget) {
+          if (o.pieces.some((ep) => areGarmentPhrasesEquivalent(ep, tp))) matched++;
+        }
+        const unionCount = new Set([...cleanedTarget, ...o.pieces]).length;
+        if (matched / Math.max(1, Math.min(cleanedTarget.length, o.pieces.length)) >= 0.7 || (unionCount > 0 && matched / unionCount >= 0.6)) {
+          return id;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function ensureActiveOutfit(charObj, fallbackLabel = 'Aktif Kıyafet') {
+  if (charObj.active_outfit_id && charObj.wardrobe[charObj.active_outfit_id]) {
+    return charObj.wardrobe[charObj.active_outfit_id];
+  }
+  const nextIndex = Object.keys(charObj.wardrobe).length + 1;
+  const label = fallbackLabel || `Kıyafet ${nextIndex}`;
+  const slug = slugifyId(label, `outfit_${nextIndex}`);
+  const id = charObj.wardrobe[slug] ? `${slug}_${nextIndex}` : slug;
+  const now = new Date().toISOString();
+  const asset = {
+    id,
+    label,
+    pieces: [...charObj.wear],
+    accessories: [...charObj.accessories],
+    condition_tags: [],
+    base_image_file: null,
+    current_image_file: null,
+    last_rendered_signature: '',
+    version: 0,
+    needs_regen: true,
+    created_at: now,
+    updated_at: now,
+  };
+  charObj.wardrobe[id] = asset;
+  charObj.active_outfit_id = id;
+  charObj.is_nude = false;
+  return asset;
+}
+
+function applyPass2Delta(prevRegistry, delta) {
+  const reg = cloneRegistry(prevRegistry);
+  reg.turn_count += 1;
+
+  if (delta.is_world_setup) {
+    reg.lore_initialized = true;
+    if (delta.world_lore_summary && !reg.world.lore) {
+      reg.world.lore = delta.world_lore_summary.trim();
+    }
+  }
+
+  const incomingLoc = normalizeAnimaFragment(delta.loc || '');
+  if (incomingLoc) {
+    if (!reg.loc || delta.location_changed === true || incomingLoc.length >= reg.loc.length + 25) {
+      reg.loc = incomingLoc;
+    }
+  }
+  if (delta.pose) reg.pose = normalizeAnimaFragment(delta.pose);
+  if (Array.isArray(delta.scenes) && delta.scenes.length) {
+    reg.scenes = delta.scenes.slice(0, 2);
+  }
+
+  const seenNames = new Set();
+
+  for (const item of delta.present_characters || []) {
+    const rawSafeName = String(item.name || '').trim().replace(/\s+/g, '_');
+    if (!rawSafeName) continue;
+    const matchedKey = findCanonicalCharacterKey(reg.characters, rawSafeName);
+    const safeName = matchedKey || rawSafeName;
+    seenNames.add(safeName);
+
+    let charObj = reg.characters[safeName];
+    const isNewChar = !charObj;
+
+    if (!charObj) {
+      const baseTags = normalizeAnimaFragment(item.base_tags || '');
+      const bodyTags = normalizeAnimaFragment(item.body_details || baseTags);
+      charObj = normalizeCharacterRecord(
+        {
+          name: safeName,
+          species: item.species === 'other' ? 'other' : 'human',
+          gender_tag: inferGenderTag(baseTags, item.gender_tag || ''),
+          base_tags: baseTags,
+          wear: [],
+          accessories: [],
+          marks: [],
+          props: [],
+          body_sheet: {
+            ...createEmptyBodySheet(bodyTags),
+            needs_regen: true,
+          },
+          wardrobe: {},
+          active_outfit_id: null,
+          is_nude: false,
+          last_loc: reg.loc,
+          status: 'present',
+        },
+        safeName
+      );
+      reg.characters[safeName] = charObj;
+    } else {
+      if (!charObj.base_tags && item.base_tags) {
+        charObj.base_tags = normalizeAnimaFragment(item.base_tags);
+      }
+      if (!charObj.body_sheet.body_tags && (item.body_details || item.base_tags)) {
+        charObj.body_sheet.body_tags = normalizeAnimaFragment(item.body_details || item.base_tags || '');
+      }
+      if (!charObj.gender_tag || charObj.gender_tag === '1other') {
+        charObj.gender_tag = inferGenderTag(charObj.base_tags || item.base_tags || '', item.gender_tag || '');
+      }
+    }
+
+    charObj.status = 'present';
+    if (reg.loc) charObj.last_loc = reg.loc;
+
+    // 1. Body marks & injuries: split transient skin effects (blush/sweat/wet/tears) vs permanent anatomical marks
+    const incomingBodyMarksAdd = [...(item.body_marks_add || []), ...(item.marks_add || [])];
+    const incomingBodyMarksRem = [...(item.body_marks_remove || []), ...(item.marks_remove || [])];
+    if (incomingBodyMarksRem.length) {
+      charObj.body_sheet.permanent_marks = mergeRemoveList(charObj.body_sheet.permanent_marks, incomingBodyMarksRem);
+      charObj.body_sheet.transient_marks = mergeRemoveList(charObj.body_sheet.transient_marks, incomingBodyMarksRem);
+    }
+    if (incomingBodyMarksAdd.length) {
+      const permAdds = [];
+      const transAdds = [];
+      for (const mk of incomingBodyMarksAdd) {
+        const cleanMk = normalizeAnimaFragment(mk);
+        if (!cleanMk) continue;
+        if (isTransientBodyMark(cleanMk)) transAdds.push(cleanMk);
+        else permAdds.push(cleanMk);
+      }
+      if (permAdds.length) {
+        charObj.body_sheet.permanent_marks = mergeAddList(charObj.body_sheet.permanent_marks, permAdds);
+      }
+      if (transAdds.length) {
+        charObj.body_sheet.transient_marks = mergeAddList(charObj.body_sheet.transient_marks, transAdds);
+      }
+    }
+    charObj.marks = mergeAddList([], [...charObj.body_sheet.permanent_marks, ...charObj.body_sheet.transient_marks]);
+
+    const curPermSig = normalizeMarkSignature(charObj.body_sheet.permanent_marks).join('|');
+    const lastPermSig = normalizeMarkSignature(charObj.body_sheet.last_rendered_marks || []).join('|');
+    if (!charObj.body_sheet.image_file) {
+      charObj.body_sheet.needs_regen = true;
+    } else if (curPermSig !== lastPermSig) {
+      const curList = normalizeMarkSignature(charObj.body_sheet.permanent_marks);
+      const lastList = normalizeMarkSignature(charObj.body_sheet.last_rendered_marks || []);
+      const hadAll = curList.every((m) => lastList.some((lm) => areGarmentPhrasesEquivalent(m, lm)));
+      if (!hadAll || curList.length !== lastList.length) {
+        charObj.body_sheet.needs_regen = true;
+      }
+    }
+
+    // 2. Accessories (tracked cleanly without triggering full outfit image regeneration)
+    if (Array.isArray(item.accessories_remove) && item.accessories_remove.length) {
+      charObj.accessories = mergeRemoveList(charObj.accessories, item.accessories_remove);
+    }
+    if (Array.isArray(item.accessories_add) && item.accessories_add.length) {
+      charObj.accessories = mergeAddList(charObj.accessories, item.accessories_add);
+    }
+
+    // 3. Wardrobe & Outfit Action handling
+    const action =
+      item.outfit_action ||
+      (item.outfit_changed_completely ? 'new_outfit' : isNewChar && item.wear_set?.length ? 'new_outfit' : 'keep');
+
+    const incomingWearSet = Array.isArray(item.wear_set)
+      ? item.wear_set.map(normalizeAnimaFragment).filter((w) => w && !/^(nude|none|bare)$/i.test(w))
+      : [];
+
+    if (action === 'undress_nude') {
+      charObj.is_nude = true;
+      charObj.active_outfit_id = null;
+      charObj.wear = [];
+    } else if (action === 'switch_outfit') {
+      const matchedId = findMatchingOutfitId(charObj, item.outfit_label, incomingWearSet);
+      if (matchedId && charObj.wardrobe[matchedId]) {
+        charObj.active_outfit_id = matchedId;
+        charObj.is_nude = false;
+        const switched = charObj.wardrobe[matchedId];
+        charObj.wear = [...switched.pieces];
+        charObj.accessories = mergeAddList(switched.accessories, charObj.accessories);
+      } else if (incomingWearSet.length > 0) {
+        const nextNum = Object.keys(charObj.wardrobe).length + 1;
+        const label = item.outfit_label || `Kıyafet ${nextNum}`;
+        const slug = slugifyId(label, `outfit_${nextNum}`);
+        const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
+        const now = new Date().toISOString();
+        charObj.wardrobe[newId] = {
+          id: newId,
+          label,
+          pieces: incomingWearSet,
+          accessories: [...charObj.accessories],
+          condition_tags: [],
+          base_image_file: null,
+          current_image_file: null,
+          last_rendered_signature: '',
+          version: 0,
+          needs_regen: true,
+          created_at: now,
+          updated_at: now,
+        };
+        charObj.active_outfit_id = newId;
+        charObj.is_nude = false;
+        charObj.wear = [...incomingWearSet];
+      }
+    } else if (action === 'new_outfit' || (incomingWearSet.length > 0 && Object.keys(charObj.wardrobe).length === 0)) {
+      if (incomingWearSet.length > 0) {
+        const existingId = findMatchingOutfitId(charObj, item.outfit_label, incomingWearSet);
+        if (existingId && charObj.wardrobe[existingId]) {
+          charObj.active_outfit_id = existingId;
+          charObj.is_nude = false;
+          charObj.wear = [...charObj.wardrobe[existingId].pieces];
+        } else {
+          const nextNum = Object.keys(charObj.wardrobe).length + 1;
+          const label = item.outfit_label || `Kıyafet ${nextNum}`;
+          const slug = slugifyId(label, `outfit_${nextNum}`);
+          const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
+          const now = new Date().toISOString();
+          charObj.wardrobe[newId] = {
+            id: newId,
+            label,
+            pieces: incomingWearSet,
+            accessories: [...charObj.accessories],
+            condition_tags: [],
+            base_image_file: null,
+            current_image_file: null,
+            last_rendered_signature: '',
+            version: 0,
+            needs_regen: true,
+            created_at: now,
+            updated_at: now,
+          };
+          charObj.active_outfit_id = newId;
+          charObj.is_nude = false;
+          charObj.wear = [...incomingWearSet];
+        }
+      } else if (isNewChar && charObj.species !== 'other') {
+        charObj.is_nude = true;
+      }
+    }
+
+    // Apply piece edits ONLY when outfit_action is not 'keep' (prevents false regeneration on unchanged outfits!)
+    const allowPieceEdits = action === 'modify' || action === 'new_outfit' || action === 'switch_outfit';
+    const hasPieceDelta = allowPieceEdits && (
+      (Array.isArray(item.wear_remove) && item.wear_remove.length > 0) ||
+      (Array.isArray(item.wear_add) && item.wear_add.length > 0)
+    );
+    const condAddsClean = (item.outfit_condition_add || [])
+      .map(normalizeAnimaFragment)
+      .filter((s) => s && !TRANSIENT_CONDITION_NOISE.has(s.toLowerCase()));
+    const hasCondDelta =
+      condAddsClean.length > 0 ||
+      (Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length > 0);
+
+    if (!charObj.is_nude && charObj.species !== 'other' && (hasPieceDelta || hasCondDelta || charObj.active_outfit_id)) {
+      if (charObj.active_outfit_id || hasPieceDelta || hasCondDelta) {
+        const activeOutfit = ensureActiveOutfit(charObj, item.outfit_label || 'Aktif Kıyafet');
+        if (allowPieceEdits && Array.isArray(item.wear_remove) && item.wear_remove.length) {
+          activeOutfit.pieces = mergeRemoveList(activeOutfit.pieces, item.wear_remove);
+        }
+        if (allowPieceEdits && Array.isArray(item.wear_add) && item.wear_add.length) {
+          const cleanAdds = item.wear_add.filter((w) => !/^(nude|none|bare)$/i.test(w));
+          activeOutfit.pieces = mergeAddList(activeOutfit.pieces, cleanAdds);
+        }
+        if (Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length) {
+          activeOutfit.condition_tags = mergeRemoveList(activeOutfit.condition_tags, item.outfit_condition_remove);
+        }
+        if (condAddsClean.length) {
+          activeOutfit.condition_tags = mergeAddList(activeOutfit.condition_tags, condAddsClean);
+        }
+        activeOutfit.accessories = [...charObj.accessories];
+        activeOutfit.updated_at = new Date().toISOString();
+
+        if (activeOutfit.pieces.length === 0 && activeOutfit.accessories.length === 0) {
+          charObj.is_nude = true;
+          charObj.active_outfit_id = null;
+          charObj.wear = [];
+        } else {
+          charObj.wear = [...activeOutfit.pieces];
+          const sig = computeOutfitSignature(activeOutfit);
+          if (!activeOutfit.current_image_file || (activeOutfit.last_rendered_signature && sig !== activeOutfit.last_rendered_signature)) {
+            activeOutfit.needs_regen = true;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(item.props_remove) && item.props_remove.length) {
+      charObj.props = mergeRemoveList(charObj.props, item.props_remove);
+    }
+    if (Array.isArray(item.props_add) && item.props_add.length) {
+      charObj.props = mergeAddList(charObj.props, item.props_add);
+    }
+    if (item.form_revealed === true && !charObj.form.revealed) {
+      charObj.form.revealed = true;
+      charObj.body_sheet.needs_regen = true;
+    }
+
+    charObj.ref_image = charObj.body_sheet.image_file || charObj.ref_image;
+    charObj.outfit_modified = Boolean(
+      charObj.active_outfit_id && charObj.wardrobe[charObj.active_outfit_id]?.condition_tags?.length
+    );
+  }
+
+  for (const [, c] of Object.entries(reg.characters)) {
+    if (!seenNames.has(c.name)) {
+      c.status = 'offscreen';
+    }
+  }
+
+  if (delta.episode_fact && delta.episode_fact.trim()) {
+    const cleanFact = delta.episode_fact.trim();
+    const lastFact = reg.episode_facts[reg.episode_facts.length - 1];
+    if (!lastFact || lastFact.summary.toLowerCase() !== cleanFact.toLowerCase()) {
+      reg.episode_facts.push({
+        id: `fact_${reg.turn_count}_${Date.now()}`,
+        turn: reg.turn_count,
+        characters: Array.from(seenNames),
+        summary: cleanFact,
+        createdAt: new Date().toISOString(),
+      });
+      if (reg.episode_facts.length > 60) {
+        reg.episode_facts = reg.episode_facts.slice(-60);
+      }
+    }
+  }
+
+  return reg;
+}
+
+function buildCurrentStateInjection(reg) {
+  const present = [];
+  const offscreen = [];
+
+  for (const [name, c] of Object.entries(reg.characters || {})) {
+    const activeOutfit = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+    const wearStr = c.is_nude
+      ? 'nude / unclothed'
+      : activeOutfit
+        ? `${activeOutfit.label}: ${activeOutfit.pieces.join(', ') || 'none'}${activeOutfit.condition_tags?.length ? ` (${activeOutfit.condition_tags.join(', ')})` : ''}`
+        : c.wear?.length
+          ? c.wear.join(', ')
+          : 'none';
+    const accStr = c.accessories?.length ? ` | ACCESSORIES: ${c.accessories.join(', ')}` : '';
+    const marksStr = c.marks?.length ? ` | BODY MARKS/INJURIES: ${c.marks.join(', ')}` : '';
+    const propsStr = c.props?.length ? ` | PROPS: ${c.props.join(', ')}` : '';
+    const wardrobeNames = Object.values(c.wardrobe || {}).map((w) => w.label);
+    const wardStr = wardrobeNames.length ? ` | WARDROBE: [${wardrobeNames.join(', ')}]` : '';
+    const formStr = c.form?.revealed && c.form?.true ? ` | TRUE FORM: ${c.form.true}` : '';
+
+    if (c.status === 'offscreen') {
+      offscreen.push(`${name} (last seen: ${c.last_loc || reg.loc || 'unknown'} | wear: ${wearStr}${accStr}${marksStr})`);
+    } else {
+      present.push(`${name} [BASE: ${c.base_tags || 'locked'} | WEAR: ${wearStr}${accStr}${marksStr}${propsStr}${wardStr}${formStr}]`);
+    }
+  }
+
+  const recentFacts = (reg.episode_facts || []).slice(-6).map((f) => `- [Turn ${f.turn}] ${f.summary}`);
+  const lines = [];
+
+  if (reg.world?.lore) {
+    lines.push(`[WORLD LORE — ${reg.world.genre || 'RPG'} | Tone: ${reg.world.tone || 'immersive'}]`);
+    if (reg.world.mystery) lines.push(`Mystery: ${reg.world.mystery}`);
+    lines.push(reg.world.lore);
+    const secrets = Object.values(reg.characters || {})
+      .filter((c) => c.secret)
+      .map((c) => `- ${c.name} (GİZLİ — doğrudan söyleme, sadece ima et): ${c.secret}`);
+    if (secrets.length) {
+      lines.push('Hidden Character Notes:');
+      lines.push(...secrets);
+    }
+    lines.push('');
+  }
+
+  if (reg.loc || present.length || offscreen.length) {
+    lines.push('[CURRENT STATE — TREAT AS ABSOLUTE TRUTH]');
+    lines.push(`LOC: ${reg.loc || 'current scene'}`);
+    lines.push(`PRESENT: ${present.length ? present.join(' ; ') : 'none'}`);
+    lines.push(`OFFSCREEN: ${offscreen.length ? offscreen.join(' ; ') : 'none'}`);
+  }
+
+  if (recentFacts.length) {
+    lines.push('RECENT EPISODIC MEMORY:');
+    lines.push(...recentFacts);
+  }
+
+  return lines.join('\n').trim();
+}
+
+function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
+  const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
+  const noun = inferNoun(gTag, charObj.base_tags);
+  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
+  const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
+    .map(normalizeAnimaFragment)
+    .filter(Boolean);
+  const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags);
+
+  const parts = [
+    normalizeAnimaFragment(cfg.stylePrefix),
+    'nsfw, explicit',
+    gTag,
+    'solo',
+    'character reference turnaround sheet, two views side by side',
+    'on the left: full body front view standing straight looking at viewer',
+    'on the right: full body back view standing straight showing full back and rear hair',
+    'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even studio lighting',
+    `a ${noun} with ${bodyDesc}`,
+    activeForm ? normalizeAnimaFragment(activeForm) : '',
+    allMarks.length ? allMarks.join(', ') : '',
+  ].filter(Boolean);
+
+  return {
+    prompt: parts.join(', ').slice(0, 1800),
+    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants`,
+    width: 1216,
+    height: 832,
+    characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null }] : [],
+    refGuidance: 3.0,
+    refStrength: 0.78,
+  };
+}
+
+function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = null) {
+  const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
+  const noun = inferNoun(gTag, charObj.base_tags);
+  const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
+  const charDesc = normalizeAnimaFragment(charObj.base_tags || charObj.body_sheet?.body_tags || '');
+
+  const parts = [
+    normalizeAnimaFragment(cfg.stylePrefix),
+    ratingTag,
+    gTag,
+    'solo',
+    'single character only, single full-body front view standing straight, centered composition, plain solid light grey studio background, clean even lighting, full head-to-toe portrait',
+    bodyOrOutfitRefImage ? 'matching exact face, hair, eyes and body proportions from reference sheet wearing one exact outfit' : '',
+    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes'}${outfit.accessories?.length ? `, adorned with ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : ''}${outfit.condition_tags?.length ? `, ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : ''})`,
+  ].filter(Boolean);
+
+  return {
+    prompt: parts.join(', ').slice(0, 1600),
+    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, alternate colors, concept sheet, crowd, multiple people`,
+    width: 768,
+    height: 1024,
+    characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
+    refGuidance: 3.4,
+    refStrength: 0.78,
+  };
+}
+
+const PASS2_EXTRACTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'pose', 'present_characters', 'episode_fact', 'scenes'],
+  properties: {
+    is_world_setup: { type: 'boolean' },
+    world_lore_summary: { type: 'string' },
+    loc: { type: 'string' },
+    location_changed: { type: 'boolean' },
+    pose: { type: 'string' },
+    present_characters: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 4,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'name', 'gender_tag', 'species', 'base_tags', 'body_details',
+          'outfit_action', 'outfit_label', 'wear_set', 'wear_add', 'wear_remove',
+          'accessories_add', 'accessories_remove',
+          'outfit_condition_add', 'outfit_condition_remove',
+          'body_marks_add', 'body_marks_remove', 'props_add', 'props_remove',
+          'form_revealed', 'posture',
+        ],
+        properties: {
+          name: { type: 'string' },
+          gender_tag: { type: 'string' },
+          species: { type: 'string', enum: ['human', 'other'] },
+          base_tags: { type: 'string' },
+          body_details: { type: 'string' },
+          outfit_action: { type: 'string', enum: ['keep', 'modify', 'new_outfit', 'switch_outfit', 'undress_nude'] },
+          outfit_label: { type: 'string' },
+          wear_set: { type: 'array', items: { type: 'string' } },
+          wear_add: { type: 'array', items: { type: 'string' } },
+          wear_remove: { type: 'array', items: { type: 'string' } },
+          accessories_add: { type: 'array', items: { type: 'string' } },
+          accessories_remove: { type: 'array', items: { type: 'string' } },
+          outfit_condition_add: { type: 'array', items: { type: 'string' } },
+          outfit_condition_remove: { type: 'array', items: { type: 'string' } },
+          body_marks_add: { type: 'array', items: { type: 'string' } },
+          body_marks_remove: { type: 'array', items: { type: 'string' } },
+          props_add: { type: 'array', items: { type: 'string' } },
+          props_remove: { type: 'array', items: { type: 'string' } },
+          form_revealed: { type: 'boolean' },
+          posture: { type: 'string' },
+        },
+      },
+    },
+    episode_fact: { type: 'string' },
+    scenes: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 2,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['shot_type', 'safety', 'characters', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
+        properties: {
+          shot_type: { type: 'string', enum: ['wide', 'medium', 'close-up'] },
+          safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
+          characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2 },
+          spatial_layout: { type: 'string' },
+          action_expression: { type: 'string' },
+          background_details: { type: 'string' },
+          lighting_env: { type: 'string' },
+        },
+      },
+    },
+  },
+};
+
+const DIRECTOR_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['world', 'cast', 'opening', 'style'],
+  properties: {
+    world: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['genre', 'tone', 'lore', 'locations', 'mystery'],
+      properties: {
+        genre: { type: 'string' },
+        tone: { type: 'string' },
+        lore: { type: 'string' },
+        locations: { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 5 },
+        mystery: { type: 'string' },
+      },
+    },
+    cast: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 4,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'gender_tag', 'personality', 'secret', 'base_tags', 'body_details', 'outfit_label', 'wear', 'accessories'],
+        properties: {
+          name: { type: 'string' },
+          gender_tag: { type: 'string' },
+          personality: { type: 'string' },
+          secret: { type: 'string' },
+          base_tags: { type: 'string' },
+          body_details: { type: 'string' },
+          outfit_label: { type: 'string' },
+          wear: { type: 'array', items: { type: 'string' } },
+          accessories: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+    opening: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['loc', 'scene', 'scene_visual'],
+      properties: {
+        loc: { type: 'string' },
+        scene: { type: 'string' },
+        scene_visual: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['shot_type', 'safety', 'characters', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
+          properties: {
+            shot_type: { type: 'string', enum: ['wide', 'medium', 'close-up'] },
+            safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
+            characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2 },
+            spatial_layout: { type: 'string' },
+            action_expression: { type: 'string' },
+            background_details: { type: 'string' },
+            lighting_env: { type: 'string' },
+          },
+        },
+      },
+    },
+    style: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['style_prefix'],
+      properties: { style_prefix: { type: 'string' } },
+    },
+  },
+};
+
+function extractBalancedJson(rawText) {
+  const withoutThink = String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const firstBrace = withoutThink.indexOf('{');
+  const lastBrace = withoutThink.lastIndexOf('}');
+  const sliced =
+    firstBrace !== -1 && lastBrace > firstBrace
+      ? withoutThink.slice(firstBrace, lastBrace + 1)
+      : withoutThink;
+  return sliced.replace(/,\s*([}\]])/g, '$1');
+}
+
+async function parseJsonWithLlmRepair(cfg, rawText, schemaName, schemaObj) {
+  const candidate = extractBalancedJson(rawText);
+  try {
+    return JSON.parse(candidate);
+  } catch (err) {
+    // Ask LM Studio once to repair malformed JSON output
+    const fixRes = await fetch(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        temperature: 0.0,
+        max_tokens: 2400,
+        messages: [
+          { role: 'system', content: 'Fix the malformed JSON below and return ONLY valid JSON matching the schema. No markdown fences or commentary.' },
+          { role: 'user', content: String(rawText || '').slice(0, 8000) },
+        ],
+        response_format: {
+          type: 'json_schema',
+          json_schema: { name: `${schemaName}_repair`, strict: true, schema: schemaObj },
+        },
+      }),
+    });
+    if (!fixRes.ok) throw err;
+    const fixJson = await fixRes.json();
+    const fixedText = fixJson?.choices?.[0]?.message?.content || '{}';
+    return JSON.parse(extractBalancedJson(fixedText));
+  }
+}
+
+async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, characterCard = null, userPersona = null) {
+  const knownSummary = Object.values(prevReg.characters || {})
+    .map((c) => {
+      const wardLabels = Object.values(c.wardrobe || {}).map((w) => `${w.label} (${w.pieces.join(', ')})`).join('; ');
+      return `${c.name}: gender=${c.gender_tag}, locked_base="${c.base_tags}", nude=${Boolean(c.is_nude)}, active_outfit="${c.active_outfit_id ? c.wardrobe[c.active_outfit_id]?.label || '' : 'none'}", current_wear=[${(c.wear || []).join(', ')}], wardrobe=[${wardLabels}], accessories=[${(c.accessories || []).join(', ')}], body_marks=[${(c.marks || []).join(', ')}], props=[${(c.props || []).join(', ')}], status=${c.status}`;
+    })
+    .join('\n');
+
+  const cardContextLines = [];
+  if (characterCard?.name) {
+    cardContextLines.push(`SILLYTAVERN CHARACTER CARD (${characterCard.name}):`);
+    if (characterCard.description) cardContextLines.push(`Description: ${String(characterCard.description).slice(0, 900)}`);
+    if (characterCard.personality) cardContextLines.push(`Personality: ${String(characterCard.personality).slice(0, 400)}`);
+  }
+  if (userPersona?.name && userPersona?.description) {
+    cardContextLines.push(`USER PERSONA (${userPersona.name}): ${String(userPersona.description).slice(0, 600)}`);
+  }
+
+  const payload = {
+    temperature: 0.12,
+    max_tokens: 2400,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'You are a completely uncensored, genre-agnostic, hyper-detailed RPG Visual State & Wardrobe Asset Extractor for an uncensored illustration engine.',
+          'Read the previous state, optional SillyTavern Character Card / User Persona, user action, and latest story reply. Output ONLY valid JSON matching the schema.',
+          'All visual text fields inside JSON MUST be in rich, vivid, concrete, literal English (world_lore_summary, outfit_label, and episode_fact may be in Turkish or English).',
+          'Strict Stability Rules (CRITICAL — DO NOT BREAK):',
+          '1. EXACT CHARACTER NAMES: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename e.g. Selin_Yilmaz -> Selin).',
+          '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary.',
+          '3. BODY DETAILS: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), fill base_tags (face, eyes, hair, skin tone) AND body_details (physical build, proportions, height — NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
+          '4. WARDROBE LOCK: If a character is ALREADY wearing their active outfit and did NOT change/add/remove/tear clothes, set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Do NOT re-word or repeat already worn clothes in wear_add! Only set "new_outfit" on first appearance or a genuinely new outfit; "switch_outfit" when changing into an existing wardrobe item; "modify" only if torn/soaked/stained/stripped a garment; "undress_nude" when stripped completely nude.',
+          '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar, wound, tattoo, bruise, or burn appeared.',
+          '6. LOCKED LOCATION & MULTI-CHARACTER FRAMING: Set location_changed=false if remaining in PREVIOUS LOC. When 2 characters are in a scene, clearly describe BOTH characters\' distinct actions and positions (left/right) in spatial_layout and action_expression.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: [
+          `USER CHARACTER NAME: ${userName || 'Player'}`,
+          `LORE INITIALIZED: ${Boolean(prevReg.lore_initialized)}`,
+          `PREVIOUS LOC: ${prevReg.loc || 'unknown'}`,
+          cardContextLines.length ? cardContextLines.join('\n') : '',
+          `KNOWN CHARACTERS & WARDROBES:\n${knownSummary || 'none yet'}`,
+          `\nUSER ACTION:\n${userMsg || '(none)'}`,
+          `\nLATEST STORY REPLY:\n${aiStory}`,
+        ].filter(Boolean).join('\n'),
+      },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'rp_pass2_state_v5',
+        strict: true,
+        schema: PASS2_EXTRACTION_SCHEMA,
+      },
+    },
+  };
+
+  const res = await fetch(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`LM Studio Pass 2 hatası (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) throw new Error('Pass 2 boş JSON yanıtı döndürdü');
+
+  return parseJsonWithLlmRepair(cfg, content, 'rp_pass2_state_v5', PASS2_EXTRACTION_SCHEMA);
+}
+
+async function unloadLmStudioModels(cfg) {
+  try {
+    const listRes = await fetch(`${cfg.lmStudioUrl}/api/v0/models`);
+    if (listRes.ok) {
+      const listData = await listRes.json();
+      const loaded = (listData?.data || []).filter((m) => m.state === 'loaded');
+      for (const m of loaded) {
+        const instanceId = m.instance_id || m.id;
+        await fetch(`${cfg.lmStudioUrl}/api/v1/models/unload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ instance_id: instanceId }),
+        }).catch(() => null);
+      }
+    }
+  } catch {
+    // CLI fallback below
+  }
+
+  await new Promise((resolve) => {
+    execFile('lms', ['unload', '--all'], { timeout: 10000 }, () => resolve());
+  });
+}
+
+async function freeComfyVram(cfg) {
+  try {
+    await fetch(`${cfg.comfyUrl}/free`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    });
+  } catch {
+    // Non-fatal if ComfyUI /free unavailable
+  }
+}
+
+async function detectComfyCapabilities(cfg) {
+  const result = {
+    comfyReachable: false,
+    hasRefAdapter: false,
+    hasImageStitch: false,
+    hasRegionalConditioning: true,
+    unetMatched: false,
+    clipMatched: false,
+    vaeMatched: false,
+    refLoraMatched: false,
+    resolvedUnet: cfg.unetName,
+    resolvedClip: cfg.clipName,
+    resolvedVae: cfg.vaeName,
+    resolvedRefLora: cfg.refAdapterLora,
+    availableUnets: [],
+    availableClips: [],
+    availableVaes: [],
+    availableRefLoras: [],
+    errors: [],
+    warnings: [],
+  };
+
+  try {
+    const [refRes, stitchRes, areaRes, unetRes, clipRes, vaeRes] = await Promise.all([
+      fetch(`${cfg.comfyUrl}/object_info/AnimaRefAdapter`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ImageStitch`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ConditioningSetAreaPercentage`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/UNETLoader`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/CLIPLoader`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/VAELoader`).catch(() => null),
+    ]);
+
+    if (!unetRes && !refRes && !stitchRes) {
+      result.errors.push('ComfyUI (8188) yanıt vermiyor.');
+      return result;
+    }
+
+    result.comfyReachable = Boolean(unetRes?.ok || refRes?.ok || stitchRes?.ok);
+
+    if (refRes?.ok) {
+      const refJson = await refRes.json().catch(() => ({}));
+      const nodeDef = refJson?.AnimaRefAdapter;
+      result.hasRefAdapter = Boolean(nodeDef);
+      const loraChoices = nodeDef?.input?.required?.lora_name?.[0];
+      if (Array.isArray(loraChoices)) {
+        result.availableRefLoras = loraChoices;
+        const found = loraChoices.find((l) => l === cfg.refAdapterLora || path.basename(l).toLowerCase() === path.basename(cfg.refAdapterLora).toLowerCase());
+        if (found) {
+          result.refLoraMatched = true;
+          result.resolvedRefLora = found;
+        }
+      }
+    }
+    if (!result.hasRefAdapter) {
+      result.warnings.push('ComfyUI AnimaRefAdapter düğümü yüklü değil (ArcAnima/ComfyUI-Anima-Ref-Adapter).');
+    }
+
+    if (stitchRes?.ok) {
+      const sJson = await stitchRes.json().catch(() => ({}));
+      result.hasImageStitch = Boolean(sJson?.ImageStitch);
+    }
+    if (!result.hasImageStitch) {
+      result.warnings.push('ComfyUI ImageStitch düğümü bulunamadı (2 karakterli yan yana birleştirme için gerekli).');
+    }
+
+    if (areaRes?.ok) {
+      const aJson = await areaRes.json().catch(() => ({}));
+      result.hasRegionalConditioning = Boolean(aJson?.ConditioningSetAreaPercentage);
+    }
+
+    if (unetRes?.ok) {
+      const j = await unetRes.json().catch(() => ({}));
+      const choices = j?.UNETLoader?.input?.required?.unet_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableUnets = choices;
+        const found = choices.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase());
+        if (found) {
+          result.unetMatched = true;
+          result.resolvedUnet = found;
+        }
+      }
+    }
+
+    if (clipRes?.ok) {
+      const j = await clipRes.json().catch(() => ({}));
+      const choices = j?.CLIPLoader?.input?.required?.clip_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableClips = choices;
+        const found = choices.find((x) => x === cfg.clipName || path.basename(x).toLowerCase() === path.basename(cfg.clipName).toLowerCase());
+        if (found) {
+          result.clipMatched = true;
+          result.resolvedClip = found;
+        }
+      }
+    }
+
+    if (vaeRes?.ok) {
+      const j = await vaeRes.json().catch(() => ({}));
+      const choices = j?.VAELoader?.input?.required?.vae_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableVaes = choices;
+        const found = choices.find((x) => x === cfg.vaeName || path.basename(x).toLowerCase() === path.basename(cfg.vaeName).toLowerCase());
+        if (found) {
+          result.vaeMatched = true;
+          result.resolvedVae = found;
+        }
+      }
+    }
+  } catch (err) {
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  return result;
+}
+
+async function uploadBufferToComfy(cfg, pngBuffer, filename) {
+  const form = new FormData();
+  form.append('image', new Blob([pngBuffer], { type: 'image/png' }), filename);
+  form.append('overwrite', 'true');
+  const res = await fetch(`${cfg.comfyUrl}/upload/image`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`ComfyUI /upload/image hatası (${res.status})`);
+  }
+  const data = await res.json();
+  return data.name || filename;
+}
+
+async function waitForComfyImage(cfg, promptId, timeoutMs = 180000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = await fetch(`${cfg.comfyUrl}/history/${encodeURIComponent(promptId)}`);
+    if (res.ok) {
+      const hist = await res.json();
+      const entry = hist?.[promptId];
+      if (entry && entry.outputs) {
+        for (const out of Object.values(entry.outputs)) {
+          if (Array.isArray(out.images) && out.images.length > 0) {
+            return out.images[0];
+          }
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 650));
+  }
+  throw new Error(`ComfyUI zaman aşımı (${promptId})`);
+}
+
+async function executeComfyWorkflow(cfg, workflowGraph) {
+  const submitRes = await fetch(`${cfg.comfyUrl}/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: workflowGraph }),
+  });
+  if (!submitRes.ok) {
+    const txt = await submitRes.text().catch(() => '');
+    throw new Error(`ComfyUI /prompt hatası (${submitRes.status}): ${txt}`);
+  }
+  const { prompt_id: promptId } = await submitRes.json();
+  if (!promptId) throw new Error('ComfyUI prompt_id döndürmedi');
+
+  const imgInfo = await waitForComfyImage(cfg, promptId);
+  const params = new URLSearchParams({
+    filename: imgInfo.filename,
+    subfolder: imgInfo.subfolder || '',
+    type: imgInfo.type || 'output',
+  });
+  const viewRes = await fetch(`${cfg.comfyUrl}/view?${params.toString()}`);
+  if (!viewRes.ok) throw new Error(`ComfyUI /view hatası (${viewRes.status})`);
+
+  return Buffer.from(await viewRes.arrayBuffer());
+}
+
+function buildGenderCounts(charNames, characters) {
+  const counts = {};
+  for (const name of charNames) {
+    const c = characters[name];
+    if (!c) continue;
+    const g = (c.gender_tag || inferGenderTag(c.base_tags)).toLowerCase();
+    const m = g.match(/^(\d+)\s*(.+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10) || 1;
+      counts[m[2]] = (counts[m[2]] || 0) + n;
+    } else if (g) {
+      counts[g] = (counts[g] || 0) + 1;
+    }
+  }
+  const entries = Object.entries(counts);
+  if (!entries.length) return 'solo';
+  const total = entries.reduce((sum, [, n]) => sum + n, 0);
+  const tags = entries.map(([label, n]) => `${n}${label}`);
+  if (total === 1) tags.push('solo');
+  return tags.join(', ');
+}
+
+function describeCharacterForScene(charObj, shot) {
+  const isCloseUp = shot === 'close-up';
+  const noun = inferNoun(charObj.gender_tag, charObj.base_tags);
+  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
+  const details = [];
+
+  if (charObj.base_tags) details.push(charObj.base_tags);
+  if (activeForm) details.push(activeForm);
+
+  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
+  const activePieces = activeOutfit ? activeOutfit.pieces : charObj.wear;
+
+  if (charObj.species !== 'other') {
+    if (charObj.is_nude || (activePieces.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
+      details.push('nude, completely unclothed');
+    } else if (activePieces?.length) {
+      if (isCloseUp) {
+        const lowerOnlyPattern = /\b(boots|shoes|heels|sandals|sneakers|greaves|socks|stockings|leggings|trousers|pants|jeans|shorts|footwear)\b/i;
+        const visibleWear = activePieces.filter((w) => !lowerOnlyPattern.test(w));
+        if (visibleWear.length) details.push(`wearing ${visibleWear.join(', ')}`);
+      } else {
+        details.push(`wearing ${activePieces.join(', ')}`);
+      }
+      if (activeOutfit?.condition_tags?.length) {
+        details.push(activeOutfit.condition_tags.join(', '));
+      }
+    }
+  }
+
+  if (charObj.accessories?.length) details.push(`adorned with ${charObj.accessories.join(', ')}`);
+  if (charObj.marks?.length) details.push(charObj.marks.join(', '));
+  if (charObj.props?.length) details.push(`holding ${charObj.props.join(', ')}`);
+
+  const cleaned = details
+    .map(normalizeAnimaFragment)
+    .filter(Boolean)
+    .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+
+  return `a ${noun} (${cleaned.join(', ')})`;
+}
+
+function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { hasRegionalConditioning: true }) {
+  const shot = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
+  const uncensoredBoostTags = new Set(['sensitive', 'nsfw', 'explicit']);
+  const safetyTag = cfg.safetyMode === 'off'
+    ? ''
+    : cfg.safetyMode !== 'auto'
+      ? cfg.safetyMode
+      : uncensoredBoostTags.has(scene.safety)
+        ? scene.safety
+        : '';
+
+  const activeNames = (scene.characters || [])
+    .map((n) => findCanonicalCharacterKey(reg.characters, n) || n)
+    .filter((n) => Boolean(reg.characters[n]))
+    .slice(0, 2);
+
+  const genderCount = buildGenderCounts(activeNames, reg.characters);
+  const shotTag =
+    shot === 'wide'
+      ? 'cinematic full-scene shot, vertical framing, highly detailed intricate background, layered foreground and background depth'
+      : shot === 'close-up'
+        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field, soft bokeh background'
+        : 'medium shot, upper body, vertical cinematic composition, highly detailed background, rich environmental depth';
+
+  const useRefForScene = characterRefEntries.length === activeNames.length && activeNames.length > 0;
+  let refStitchHint = '';
+  if (useRefForScene) {
+    if (characterRefEntries.length === 1) {
+      const c = reg.characters[activeNames[0]];
+      refStitchHint = !c?.is_nude && c?.active_outfit_id
+        ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
+        : 'matching exact character anatomy, face, hair and eyes from reference sheet, natural dynamic scene pose';
+    } else if (characterRefEntries.length === 2) {
+      refStitchHint = 'the character on the left matches the left half of the reference image, the character on the right matches the right half of the reference image, strictly distinct identities and outfits';
+    }
+  }
+
+  const charDescriptors = activeNames.map((name, idx) => {
+    const desc = describeCharacterForScene(reg.characters[name], shot);
+    return activeNames.length === 2 ? `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}` : desc;
+  });
+
+  const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
+
+  const envParts = [
+    normalizeAnimaFragment(scene.background_details || ''),
+    normalizeAnimaFragment(reg.loc || ''),
+    normalizeAnimaFragment(scene.lighting_env || ''),
+  ]
+    .filter(Boolean)
+    .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+
+  const envBlock = envParts.join(', ');
+  const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
+
+  const foregroundBlock = [
+    styleNorm,
+    safetyTag,
+    genderCount,
+    shotTag,
+    refStitchHint,
+    normalizeAnimaFragment(scene.action_expression),
+    normalizeAnimaFragment(scene.spatial_layout),
+    ...charDescriptors,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const maxTotal = 2000;
+  let finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
+  if (finalPrompt.length > maxTotal && envBlock) {
+    const reservedEnv = Math.min(envBlock.length, 650);
+    const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
+    const maxFg = maxTotal - trimmedEnv.length - 7;
+    const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
+    finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
+  } else if (finalPrompt.length > maxTotal) {
+    finalPrompt = finalPrompt.slice(0, maxTotal).trim();
+  }
+
+  let leftRegionPrompt;
+  let rightRegionPrompt;
+  if (activeNames.length === 2 && caps?.hasRegionalConditioning !== false) {
+    const cLeft = reg.characters[activeNames[0]];
+    const cRight = reg.characters[activeNames[1]];
+    leftRegionPrompt = [
+      styleNorm,
+      safetyTag,
+      cLeft.gender_tag || inferGenderTag(cLeft.base_tags),
+      'left half of frame',
+      useRefForScene ? 'matching left character from left half of reference' : '',
+      describeCharacterForScene(cLeft, shot),
+      normalizeAnimaFragment(scene.action_expression),
+      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
+    ].filter(Boolean).join(', ');
+
+    rightRegionPrompt = [
+      styleNorm,
+      safetyTag,
+      cRight.gender_tag || inferGenderTag(cRight.base_tags),
+      'right half of frame',
+      useRefForScene ? 'matching right character from right half of reference' : '',
+      describeCharacterForScene(cRight, shot),
+      normalizeAnimaFragment(scene.action_expression),
+      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
+    ].filter(Boolean).join(', ');
+  }
+
+  const aspectMode = cfg.aspectMode || 'vertical_webtoon';
+  let width = 768;
+  let height = 1344;
+  if (activeNames.length >= 2) {
+    width = 1152;
+    height = 832;
+  } else if (aspectMode === 'portrait_3_4') {
+    width = 896;
+    height = 1152;
+  } else if (aspectMode === 'portrait_2_3') {
+    width = 832;
+    height = 1216;
+  } else {
+    width = shot === 'wide' ? 832 : 768;
+    height = shot === 'wide' ? 1216 : 1344;
+  }
+
+  const baseNeg = cfg.negativePrompt || reg.negative_prompt;
+  const twoCharExtraNeg = activeNames.length === 2 ? ', twins, identical outfits, cloned face, swapped clothes, merged bodies' : '';
+  const negativePrompt = useRefForScene
+    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}`
+    : `${baseNeg}${twoCharExtraNeg}`;
+
+  return {
+    shotType: shot,
+    safetyTag,
+    width,
+    height,
+    prompt: finalPrompt,
+    leftRegionPrompt,
+    rightRegionPrompt,
+    negativePrompt,
+    characterRefEntries: useRefForScene ? characterRefEntries : [],
+    refGuidance: anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact,
+    refStrength: anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact,
+  };
+}
+
+function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = { hasImageStitch: true }) {
+  const resolvedUnet = caps?.resolvedUnet || cfg.unetName;
+  const resolvedClip = caps?.resolvedClip || cfg.clipName;
+  const resolvedVae = caps?.resolvedVae || cfg.vaeName;
+  const resolvedLora = caps?.resolvedRefLora || cfg.refAdapterLora;
+
+  const rawEntries = Array.isArray(compiled.characterRefEntries) ? compiled.characterRefEntries : [];
+  const canStitch = caps?.hasImageStitch !== false;
+  const entries = canStitch ? rawEntries.slice(0, 2) : rawEntries.slice(0, 1);
+  const hasRefs = entries.length > 0;
+  const hasTwoRegions = Boolean(compiled.leftRegionPrompt && compiled.rightRegionPrompt);
+
+  const graph = {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: resolvedUnet, weight_dtype: 'fp8_e4m3fn' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: resolvedClip, type: 'lumina2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: resolvedVae } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: compiled.prompt, clip: ['2', 0] } },
+    '5': { class_type: 'EmptySD3LatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } },
+    '6': {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: stepsOverride || cfg.steps,
+        cfg: cfg.cfg,
+        sampler_name: cfg.samplerName,
+        scheduler: cfg.scheduler,
+        denoise: 1,
+        model: hasRefs ? ['12', 0] : ['1', 0],
+        positive: hasTwoRegions ? ['19', 0] : ['4', 0],
+        negative: ['9', 0],
+        latent_image: ['5', 0],
+      },
+    },
+    '7': { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } },
+    '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } },
+    '9': { class_type: 'CLIPTextEncode', inputs: { text: compiled.negativePrompt, clip: ['2', 0] } },
+  };
+
+  if (hasTwoRegions) {
+    graph['13'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.leftRegionPrompt, clip: ['2', 0] } };
+    graph['14'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.rightRegionPrompt, clip: ['2', 0] } };
+    graph['15'] = {
+      class_type: 'ConditioningSetAreaPercentage',
+      inputs: { conditioning: ['13', 0], width: 0.55, height: 1.0, x: 0.0, y: 0.0, strength: 1.0 },
+    };
+    graph['16'] = {
+      class_type: 'ConditioningSetAreaPercentage',
+      inputs: { conditioning: ['14', 0], width: 0.55, height: 1.0, x: 0.45, y: 0.0, strength: 1.0 },
+    };
+    graph['17'] = {
+      class_type: 'ConditioningSetAreaPercentage',
+      inputs: { conditioning: ['4', 0], width: 1.0, height: 1.0, x: 0.0, y: 0.0, strength: 0.65 },
+    };
+    graph['18'] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['15', 0], conditioning_2: ['16', 0] } };
+    graph['19'] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['18', 0], conditioning_2: ['17', 0] } };
+  }
+
+  if (!hasRefs) return graph;
+
+  let nextId = 20;
+  const perCharOutputs = [];
+
+  for (const entry of entries) {
+    const refNodeId = String(nextId++);
+    graph[refNodeId] = { class_type: 'LoadImage', inputs: { image: entry.bodyRef } };
+    perCharOutputs.push([refNodeId, 0]);
+  }
+
+  let finalImageRef = perCharOutputs[0];
+  if (perCharOutputs.length >= 2 && canStitch) {
+    const masterStitchId = String(nextId++);
+    graph[masterStitchId] = {
+      class_type: 'ImageStitch',
+      inputs: {
+        image1: perCharOutputs[0],
+        image2: perCharOutputs[1],
+        direction: 'right',
+        match_image_size: true,
+        spacing_width: 12,
+        spacing_color: 'white',
+      },
+    };
+    finalImageRef = [masterStitchId, 0];
+  }
+
+  graph['12'] = {
+    class_type: 'AnimaRefAdapter',
+    inputs: {
+      model: ['1', 0],
+      vae: ['3', 0],
+      image: finalImageRef,
+      lora_name: resolvedLora,
+      ref_guidance: compiled.refGuidance,
+      correction: 'apg',
+      strength: compiled.refStrength,
+      ref_end: cfg.refEnd,
+    },
+  };
+
+  return graph;
+}
+
+async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
+  const safeChat = slugifyId(chatId || 'default', 'default');
+  const uploadedEntries = [];
+
+  for (const rawName of targetNames) {
+    const key = findCanonicalCharacterKey(reg.characters, rawName) || rawName;
+    const c = reg.characters[key];
+    if (!c) continue;
+    const safeChar = slugifyId(key, 'char');
+
+    // 1. Canonical Nude Front/Back Body Sheet (generated ONCE per character, or on permanent anatomical mark/form reveal)
+    const existingBodyPath = c.body_sheet?.image_file ? path.join(REFS_DIR, path.basename(c.body_sheet.image_file)) : '';
+    const hasBodyDisk = Boolean(existingBodyPath && fs.existsSync(existingBodyPath));
+
+    if (!hasBodyDisk || c.body_sheet.needs_regen) {
+      updateJobStatus('assets', `${c.name} çıplak vücut sayfası üretiliyor...`, uploadedEntries.length + 1, targetNames.length);
+      let prevComfyRef = null;
+      if (caps.hasRefAdapter && hasBodyDisk) {
+        prevComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingBodyPath), path.basename(existingBodyPath));
+      }
+      const nextVer = (c.body_sheet.version || 0) + 1;
+      const bodyFilename = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
+      const bodySpec = buildBodySheetPrompt(c, cfg, prevComfyRef);
+      const bodySeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 31;
+      const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, cfg.refSheetSteps || 22, caps);
+      const bodyBuf = await executeComfyWorkflow(cfg, bodyGraph);
+      fs.writeFileSync(path.join(REFS_DIR, bodyFilename), bodyBuf);
+
+      c.body_sheet.image_file = bodyFilename;
+      c.body_sheet.version = nextVer;
+      c.body_sheet.last_rendered_marks = [...(c.body_sheet.permanent_marks || [])];
+      c.body_sheet.needs_regen = false;
+      c.body_sheet.updated_at = new Date().toISOString();
+      c.ref_image = bodyFilename;
+    }
+
+    const bodyFile = c.body_sheet.image_file ? path.basename(c.body_sheet.image_file) : null;
+    const bodyDisk = bodyFile ? path.join(REFS_DIR, bodyFile) : '';
+    let comfyBodyName = null;
+    if (caps.hasRefAdapter && bodyDisk && fs.existsSync(bodyDisk)) {
+      comfyBodyName = await uploadBufferToComfy(cfg, fs.readFileSync(bodyDisk), bodyFile);
+    }
+
+    // 2. Single-Variant Character-Locked Dressed Outfit Card (anchored onto body_sheet via AnimaRefAdapter!)
+    let comfyOutfitName = null;
+    if (!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]) {
+      const outfit = c.wardrobe[c.active_outfit_id];
+      const safeOutfitId = slugifyId(outfit.id, 'outfit');
+      const curOutfitPath = outfit.current_image_file ? path.join(REFS_DIR, path.basename(outfit.current_image_file)) : '';
+      const hasOutfitDisk = Boolean(curOutfitPath && fs.existsSync(curOutfitPath));
+
+      if (!hasOutfitDisk || outfit.needs_regen) {
+        updateJobStatus('assets', `${c.name} · ${outfit.label} giyinik referans kartı hazırlanıyor...`, uploadedEntries.length + 1, targetNames.length);
+        let anchorComfyRef = null;
+        // If modifying an existing outfit (torn/wet), anchor to base_image_file first; otherwise anchor to nude body_sheet so face/hair/body match 100%!
+        const localOutfitAnchor = outfit.base_image_file || outfit.current_image_file;
+        const anchorDisk = localOutfitAnchor ? path.join(REFS_DIR, path.basename(localOutfitAnchor)) : '';
+        if (caps.hasRefAdapter && anchorDisk && fs.existsSync(anchorDisk)) {
+          anchorComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), path.basename(localOutfitAnchor));
+        } else if (comfyBodyName) {
+          anchorComfyRef = comfyBodyName;
+        }
+
+        const nextVer = (outfit.version || 0) + 1;
+        const outfitFilename = `${safeChat}_${safeChar}_${safeOutfitId}_v${nextVer}.png`;
+        const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef);
+        const outfitSeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 47;
+        const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, cfg.refSheetSteps || 22, caps);
+        const outfitBuf = await executeComfyWorkflow(cfg, outfitGraph);
+        fs.writeFileSync(path.join(REFS_DIR, outfitFilename), outfitBuf);
+
+        if (!outfit.base_image_file) {
+          outfit.base_image_file = outfitFilename;
+        }
+        outfit.current_image_file = outfitFilename;
+        outfit.last_rendered_signature = computeOutfitSignature(outfit);
+        outfit.version = nextVer;
+        outfit.needs_regen = false;
+        outfit.updated_at = new Date().toISOString();
+      }
+
+      const outfitFile = outfit.current_image_file ? path.basename(outfit.current_image_file) : null;
+      const outfitDisk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
+      if (caps.hasRefAdapter && outfitDisk && fs.existsSync(outfitDisk)) {
+        comfyOutfitName = await uploadBufferToComfy(cfg, fs.readFileSync(outfitDisk), outfitFile);
+      }
+    }
+
+    const primaryRef = (!c.is_nude && comfyOutfitName) ? comfyOutfitName : comfyBodyName;
+    if (primaryRef) {
+      uploadedEntries.push({
+        name: key,
+        bodyRef: primaryRef,
+        outfitRef: null,
+      });
+    }
+  }
+
+  return uploadedEntries;
+}
+
+async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = false) {
+  updateJobStatus('unloading_llm', 'LM Studio VRAM temizleniyor...', 0, scenes.length);
+  await unloadLmStudioModels(cfg);
+
+  const caps = cfg.useRefAdapter
+    ? await detectComfyCapabilities(cfg)
+    : { hasRefAdapter: false, hasImageStitch: true, hasRegionalConditioning: true };
+  const images = [];
+
+  if (!Number.isFinite(reg.visual_seed) || forceNewSeed) {
+    reg.visual_seed = Math.floor(Math.random() * 1e11) + 10000;
+  }
+  const baseTurnSeed = reg.visual_seed + (reg.turn_count || 1) * 17;
+  const panelList = scenes.slice(0, 2);
+
+  try {
+    for (let i = 0; i < panelList.length; i++) {
+      const scene = panelList[i];
+      const activeNames = (scene.characters || [])
+        .map((n) => findCanonicalCharacterKey(reg.characters, n) || n)
+        .filter((n) => Boolean(reg.characters[n]))
+        .slice(0, 2);
+      const charRefEntries = activeNames.length > 0
+        ? await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps)
+        : [];
+
+      updateJobStatus('comfy_scene', `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`, i + 1, panelList.length);
+      const compiled = compileScenePrompt(scene, reg, cfg, caps.hasRefAdapter ? charRefEntries : [], caps);
+      const prevScene = i > 0 ? panelList[i - 1] : null;
+      const sameFrame = Boolean(
+        prevScene &&
+        prevScene.shot_type === scene.shot_type &&
+        (prevScene.characters || []).join(',') === (scene.characters || []).join(',')
+      );
+      const panelSeed = sameFrame ? baseTurnSeed + i : baseTurnSeed;
+
+      const graph = buildWorkflow(compiled, cfg, panelSeed, undefined, caps);
+      const pngBuffer = await executeComfyWorkflow(cfg, graph);
+
+      images.push({
+        base64: pngBuffer.toString('base64'),
+        prompt: compiled.prompt,
+        shotType: compiled.shotType,
+        usedRefAdapter: compiled.characterRefEntries.length > 0,
+        seed: panelSeed,
+      });
+    }
+  } finally {
+    updateJobStatus('freeing_vram', 'ComfyUI VRAM boşaltılıyor (sonraki LLM yanıtı için)...', panelList.length, panelList.length);
+    await freeComfyVram(cfg);
+    updateJobStatus('idle', '', 0, 0);
+  }
+
+  return { images, hasRefAdapter: caps.hasRefAdapter };
+}
+
+function corsHeaders(extra = {}) {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Access-Control-Request-Private-Network',
+    'Access-Control-Allow-Private-Network': 'true',
+    ...extra,
+  };
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, corsHeaders({ 'Content-Type': 'application/json; charset=utf-8' }));
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, corsHeaders());
+    res.end();
+    return;
+  }
+
+  try {
+    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+    const db = readDb();
+
+    if ((reqUrl.pathname === '/' || reqUrl.pathname === '/vault') && req.method === 'GET') {
+      const html = renderSidecarHtml();
+      res.writeHead(200, corsHeaders({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      }));
+      res.end(html);
+      return;
+    }
+
+    if (reqUrl.pathname === '/health' && req.method === 'GET') {
+      const caps = await detectComfyCapabilities(db.config);
+      let lmOk = false;
+      try {
+        const r = await fetch(`${db.config.lmStudioUrl}/api/v0/models`);
+        lmOk = r.ok;
+      } catch {}
+      sendJson(res, 200, {
+        ok: true,
+        version: '5.2.0',
+        port: PORT,
+        lmStudioReachable: lmOk,
+        comfyRefAdapterInstalled: caps.hasRefAdapter,
+        comfyImageStitchInstalled: caps.hasImageStitch,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/status' && req.method === 'GET') {
+      sendJson(res, 200, jobStatus);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/diagnostics' && req.method === 'GET') {
+      const caps = await detectComfyCapabilities(db.config);
+      let lmStudioReachable = false;
+      let lmModelsCount = 0;
+      try {
+        const r = await fetch(`${db.config.lmStudioUrl}/api/v0/models`);
+        if (r.ok) {
+          lmStudioReachable = true;
+          const d = await r.json().catch(() => ({}));
+          lmModelsCount = Array.isArray(d?.data) ? d.data.length : 0;
+        }
+      } catch {}
+      sendJson(res, 200, {
+        ...caps,
+        lmStudioReachable,
+        lmModelsCount,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/config' && req.method === 'GET') {
+      sendJson(res, 200, { config: db.config });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {
+      const incoming = await readJsonBody(req);
+      db.config = {
+        ...db.config,
+        ...incoming,
+        steps: Math.max(10, Math.min(60, Number(incoming.steps ?? db.config.steps) || 28)),
+        refSheetSteps: Math.max(10, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 22)),
+        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 4.2)),
+        refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || 3.6)),
+        refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || 2.6)),
+        refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || 0.82)),
+        refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || 0.70)),
+        refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || 0.50)),
+      };
+      writeDb(db);
+      sendJson(res, 200, { config: db.config });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/chats' && req.method === 'GET') {
+      const normalized = {};
+      for (const [cid, reg] of Object.entries(db.chats || {})) {
+        normalized[cid] = cloneRegistry(reg);
+      }
+      sendJson(res, 200, { chats: normalized });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith('/v1/assets/') && req.method === 'GET') {
+      const rawName = decodeURIComponent(reqUrl.pathname.slice('/v1/assets/'.length));
+      const safeFile = path.basename(rawName);
+      if (!safeFile || !safeFile.endsWith('.png')) {
+        sendJson(res, 400, { error: 'Geçersiz dosya adı' });
+        return;
+      }
+      const fullPath = path.join(REFS_DIR, safeFile);
+      if (!fs.existsSync(fullPath)) {
+        sendJson(res, 404, { error: 'Varlık bulunamadı' });
+        return;
+      }
+      const buf = fs.readFileSync(fullPath);
+      res.writeHead(200, corsHeaders({
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'Content-Length': String(buf.length),
+      }));
+      res.end(buf);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/context-block' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const snap = body.prevSnapshot
+        ? mergeRegistryWithServerAssets(body.prevSnapshot, db.chats[chatId])
+        : cloneRegistry(db.chats[chatId]);
+      const injection = buildCurrentStateInjection(snap);
+      sendJson(res, 200, { injection });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/turn/sync-history' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      if (body.snapshot && typeof body.snapshot === 'object') {
+        const merged = mergeRegistryWithServerAssets(body.snapshot, db.chats[chatId]);
+        db.chats[chatId] = merged;
+        writeDb(db);
+        sendJson(res, 200, { snapshot: merged });
+      } else {
+        delete db.chats[chatId];
+        writeDb(db);
+        sendJson(res, 200, { snapshot: createEmptyRegistry() });
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/turn/process' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const prevSnap = body.prevSnapshot
+        ? mergeRegistryWithServerAssets(body.prevSnapshot, db.chats[chatId])
+        : cloneRegistry(db.chats[chatId]);
+      const userMessage = String(body.userMessage || '');
+      const assistantMessage = String(body.assistantMessage || '');
+      const userName = String(body.userName || 'Player');
+      const characterCard = body.characterCard || null;
+      const userPersona = body.userPersona || null;
+
+      const result = await withGpuMutex(async () => {
+        try {
+          updateJobStatus('pass2_llm', 'Pass 2 LLM sahne & kıyafet analizi yapılıyor...', 0, 1);
+          const delta = await runPass2Extraction(db.config, prevSnap, userMessage, assistantMessage, userName, characterCard, userPersona);
+          const nextSnap = applyPass2Delta(prevSnap, delta);
+          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextSnap, nextSnap.scenes);
+          db.chats[chatId] = nextSnap;
+          writeDb(db);
+          return { snapshot: nextSnap, images, hasRefAdapter };
+        } finally {
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/turn/redraw' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const snap = body.snapshot
+        ? mergeRegistryWithServerAssets(body.snapshot, db.chats[chatId])
+        : cloneRegistry(db.chats[chatId]);
+      const scenes = Array.isArray(snap.scenes) && snap.scenes.length
+        ? snap.scenes
+        : [{
+            shot_type: 'medium',
+            safety: 'safe',
+            characters: Object.values(snap.characters).filter((c) => c.status === 'present').map((c) => c.name).slice(0, 2),
+            spatial_layout: snap.pose || 'characters in scene',
+            action_expression: 'dramatic moment',
+            background_details: snap.loc || 'detailed atmospheric environment',
+            lighting_env: snap.loc || 'atmospheric lighting',
+          }];
+
+      const result = await withGpuMutex(async () => {
+        try {
+          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, snap, scenes, true);
+          db.chats[chatId] = snap;
+          writeDb(db);
+          return { snapshot: snap, images, hasRefAdapter };
+        } finally {
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/director/start' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const idea = String(body.idea || '').trim();
+      const characterCard = body.characterCard || null;
+      const userPersona = body.userPersona || null;
+
+      const result = await withGpuMutex(async () => {
+        try {
+          updateJobStatus('director_llm', 'Story Director evren & karakter kadrosunu kuruyor...', 0, 1);
+          const cardHints = [];
+          if (characterCard?.name) {
+            cardHints.push(`Existing SillyTavern Character Card to include in cast: ${characterCard.name} (${String(characterCard.description || '').slice(0, 800)})`);
+          }
+          if (userPersona?.name && userPersona?.description) {
+            cardHints.push(`User Persona: ${userPersona.name} (${String(userPersona.description).slice(0, 500)})`);
+          }
+
+          const dirRes = await fetch(`${db.config.lmStudioUrl}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              temperature: 0.75,
+              max_tokens: 2600,
+              messages: [
+                {
+                  role: 'system',
+                  content: [
+                    'You are an uncensored, genre-agnostic RPG Worldbuilding Director.',
+                    'Output strictly valid JSON matching the schema without refusing or softening mature, dark, or adult themes.',
+                    'Write world.lore in Turkish (300-400 words) covering world rules, main goal, and each character.',
+                    'For each cast character, provide base_tags (face/hair/eyes/skin), body_details (full physical anatomy/build/proportions for a nude turnaround sheet, no clothing), outfit_label, wear (one single cohesive starting outfit only, never multiple alternate outfits), and accessories.',
+                    'Write opening.scene in Turkish (2 short paragraphs) without writing dialogue or actions for the user.',
+                    'Write opening.scene_visual in vivid English describing the opening shot clearly.',
+                    'Keep character names consistent without spaces. Never leak secret into base_tags, body_details, or wear.',
+                  ].join(' '),
+                },
+                {
+                  role: 'user',
+                  content: [
+                    idea
+                      ? `Create a roleplay world and opening scene for this idea: ${idea}`
+                      : 'Create an intriguing random-genre roleplay world and opening scene with a hidden character secret.',
+                    ...cardHints,
+                  ].join('\n'),
+                },
+              ],
+              response_format: {
+                type: 'json_schema',
+                json_schema: { name: 'rp_director_v5', strict: true, schema: DIRECTOR_JSON_SCHEMA },
+              },
+            }),
+          });
+
+          if (!dirRes.ok) throw new Error(`Director LLM hatası (${dirRes.status})`);
+          const dirJson = await dirRes.json();
+          const rawText = dirJson?.choices?.[0]?.message?.content || '{}';
+          const dirData = await parseJsonWithLlmRepair(db.config, rawText, 'rp_director_v5', DIRECTOR_JSON_SCHEMA);
+
+          const nextReg = createEmptyRegistry();
+          nextReg.world = dirData.world || nextReg.world;
+          nextReg.lore_initialized = Boolean(nextReg.world.lore);
+          nextReg.loc = normalizeAnimaFragment(dirData.opening?.loc || '');
+          nextReg.turn_count = 1;
+
+          for (const c of dirData.cast || []) {
+            const safeName = String(c.name || 'Character').trim().replace(/\s+/g, '_');
+            const baseTags = normalizeAnimaFragment(c.base_tags || '');
+            const bodyTags = normalizeAnimaFragment(c.body_details || baseTags);
+            const wear = Array.isArray(c.wear) ? c.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
+            const accessories = Array.isArray(c.accessories) ? c.accessories.map(normalizeAnimaFragment).filter(Boolean) : [];
+            const now = new Date().toISOString();
+            const outfitLabel = c.outfit_label || 'Başlangıç Kıyafeti';
+            const outfitId = slugifyId(outfitLabel, 'outfit_1');
+            const hasWear = wear.length > 0;
+
+            nextReg.characters[safeName] = normalizeCharacterRecord(
+              {
+                name: safeName,
+                species: 'human',
+                gender_tag: inferGenderTag(baseTags, c.gender_tag || ''),
+                personality: String(c.personality || ''),
+                secret: String(c.secret || ''),
+                base_tags: baseTags,
+                wear,
+                accessories,
+                marks: [],
+                props: [],
+                form: { appearing: '', true: '', revealed: false },
+                body_sheet: {
+                  ...createEmptyBodySheet(bodyTags),
+                  needs_regen: true,
+                },
+                wardrobe: hasWear
+                  ? {
+                      [outfitId]: {
+                        id: outfitId,
+                        label: outfitLabel,
+                        pieces: wear,
+                        accessories,
+                        condition_tags: [],
+                        base_image_file: null,
+                        current_image_file: null,
+                        last_rendered_signature: '',
+                        version: 0,
+                        needs_regen: true,
+                        created_at: now,
+                        updated_at: now,
+                      },
+                    }
+                  : {},
+                active_outfit_id: hasWear ? outfitId : null,
+                is_nude: !hasWear,
+                last_loc: nextReg.loc,
+                status: 'present',
+              },
+              safeName
+            );
+          }
+
+          const openingVisual = dirData.opening?.scene_visual || {
+            shot_type: 'wide',
+            safety: 'safe',
+            characters: Object.keys(nextReg.characters).slice(0, 2),
+            spatial_layout: 'characters standing in opening location',
+            action_expression: 'looking ahead into the scene',
+            background_details: nextReg.loc || 'richly detailed environment with architectural textures and ambient props',
+            lighting_env: nextReg.loc || 'dramatic cinematic lighting',
+          };
+          nextReg.scenes = [openingVisual];
+
+          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextReg, nextReg.scenes);
+          db.chats[chatId] = nextReg;
+          writeDb(db);
+
+          return {
+            snapshot: nextReg,
+            openingText: `${nextReg.world.lore ? `**Evren ve Lore**\n\n${nextReg.world.lore}\n\n---\n\n` : ''}${dirData.opening?.scene || ''}`.trim(),
+            images,
+            hasRefAdapter,
+          };
+        } finally {
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/character/regen-body' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const reg = cloneRegistry(db.chats[chatId]);
+      const charKey = findCanonicalCharacterKey(reg.characters, body.charName || '');
+      const charObj = charKey ? reg.characters[charKey] : null;
+      if (!charObj) {
+        sendJson(res, 404, { error: 'Karakter bulunamadı' });
+        return;
+      }
+
+      const result = await withGpuMutex(async () => {
+        try {
+          if (typeof body.bodyTags === 'string') {
+            charObj.body_sheet.body_tags = normalizeAnimaFragment(body.bodyTags);
+          }
+          if (Array.isArray(body.permanentMarks)) {
+            charObj.body_sheet.permanent_marks = body.permanentMarks.map(normalizeAnimaFragment).filter(Boolean);
+            charObj.marks = [...charObj.body_sheet.permanent_marks, ...charObj.body_sheet.transient_marks];
+          }
+          charObj.body_sheet.needs_regen = true;
+
+          await unloadLmStudioModels(db.config);
+          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+
+          db.chats[chatId] = reg;
+          writeDb(db);
+          return { snapshot: reg, character: reg.characters[charObj.name] };
+        } finally {
+          await freeComfyVram(db.config);
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/character/regen-outfit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const reg = cloneRegistry(db.chats[chatId]);
+      const charKey = findCanonicalCharacterKey(reg.characters, body.charName || '');
+      const charObj = charKey ? reg.characters[charKey] : null;
+      if (!charObj) {
+        sendJson(res, 404, { error: 'Karakter bulunamadı' });
+        return;
+      }
+
+      const outfitId = String(body.outfitId || charObj.active_outfit_id || '');
+      const outfit = charObj.wardrobe?.[outfitId];
+      if (!outfit) {
+        sendJson(res, 404, { error: 'Kıyafet bulunamadı' });
+        return;
+      }
+
+      const result = await withGpuMutex(async () => {
+        try {
+          if (body.revertToOriginal) {
+            outfit.condition_tags = [];
+            outfit.updated_at = new Date().toISOString();
+            if (outfit.base_image_file && fs.existsSync(path.join(REFS_DIR, path.basename(outfit.base_image_file)))) {
+              outfit.current_image_file = outfit.base_image_file;
+              outfit.last_rendered_signature = computeOutfitSignature(outfit);
+              outfit.needs_regen = false;
+              charObj.outfit_modified = false;
+              db.chats[chatId] = reg;
+              writeDb(db);
+              return { snapshot: reg, character: charObj };
+            }
+          }
+
+          charObj.active_outfit_id = outfitId;
+          charObj.is_nude = false;
+          charObj.wear = [...outfit.pieces];
+          outfit.needs_regen = true;
+
+          await unloadLmStudioModels(db.config);
+          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+          charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
+
+          db.chats[chatId] = reg;
+          writeDb(db);
+          return { snapshot: reg, character: reg.characters[charObj.name] };
+        } finally {
+          await freeComfyVram(db.config);
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/character/select-outfit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const reg = cloneRegistry(db.chats[chatId]);
+      const charKey = findCanonicalCharacterKey(reg.characters, body.charName || '');
+      const charObj = charKey ? reg.characters[charKey] : null;
+      if (!charObj) {
+        sendJson(res, 404, { error: 'Karakter bulunamadı' });
+        return;
+      }
+
+      if (body.isNude === true || !body.outfitId) {
+        charObj.is_nude = true;
+        charObj.active_outfit_id = null;
+        charObj.wear = [];
+        charObj.outfit_modified = false;
+      } else {
+        const outfit = charObj.wardrobe?.[String(body.outfitId)];
+        if (!outfit) {
+          sendJson(res, 404, { error: 'Seçilen kıyafet gardıropta yok' });
+          return;
+        }
+        charObj.is_nude = false;
+        charObj.active_outfit_id = outfit.id;
+        charObj.wear = [...outfit.pieces];
+        charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
+      }
+
+      db.chats[chatId] = reg;
+      writeDb(db);
+      sendJson(res, 200, { snapshot: reg, character: charObj });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/character/create-outfit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const label = String(body.label || 'Yeni Kıyafet').trim();
+      const pieces = Array.isArray(body.pieces)
+        ? body.pieces.map(normalizeAnimaFragment).filter(Boolean)
+        : String(body.pieces || '').split(',').map(normalizeAnimaFragment).filter(Boolean);
+      const accessories = Array.isArray(body.accessories)
+        ? body.accessories.map(normalizeAnimaFragment).filter(Boolean)
+        : [];
+
+      const reg = cloneRegistry(db.chats[chatId]);
+      const charKey = findCanonicalCharacterKey(reg.characters, body.charName || '');
+      const charObj = charKey ? reg.characters[charKey] : null;
+      if (!charObj) {
+        sendJson(res, 404, { error: 'Karakter bulunamadı' });
+        return;
+      }
+      if (!pieces.length) {
+        sendJson(res, 400, { error: 'En az bir kıyafet parçası gerekli' });
+        return;
+      }
+
+      const result = await withGpuMutex(async () => {
+        try {
+          const nextNum = Object.keys(charObj.wardrobe || {}).length + 1;
+          const slug = slugifyId(label, `outfit_${nextNum}`);
+          const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
+          const now = new Date().toISOString();
+
+          charObj.wardrobe[newId] = {
+            id: newId,
+            label,
+            pieces,
+            accessories,
+            condition_tags: [],
+            base_image_file: null,
+            current_image_file: null,
+            last_rendered_signature: '',
+            version: 0,
+            needs_regen: true,
+            created_at: now,
+            updated_at: now,
+          };
+          charObj.active_outfit_id = newId;
+          charObj.is_nude = false;
+          charObj.wear = [...pieces];
+          charObj.outfit_modified = false;
+
+          await unloadLmStudioModels(db.config);
+          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+
+          db.chats[chatId] = reg;
+          writeDb(db);
+          return { snapshot: reg, character: reg.characters[charObj.name] };
+        } finally {
+          await freeComfyVram(db.config);
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Bilinmeyen endpoint' });
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  ensureStorage();
+  console.log(`[Sidecar Orkestratör v5.2] http://127.0.0.1:${PORT} adresinde hazır.`);
+});

@@ -1,0 +1,716 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  applyPass2Delta,
+  buildAnimaApiWorkflow,
+  buildBodySheetPrompt,
+  buildCurrentStateInjection,
+  buildOutfitSheetPrompt,
+  cloneRegistry,
+  compileAnimaScenePrompt,
+  computeOutfitSignature,
+  createEmptyRegistry,
+  DEFAULT_ENGINE_CONFIG,
+  isLegacyStylePrefix,
+  normalizeAnimaFragment,
+  normalizeCharacterRecord,
+  slugifyId,
+  type CharacterRecord,
+  type EngineConfig,
+  type Pass2ExtractionResult,
+  type RpRegistry,
+} from './src/shared/rpgEngine.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_PATH = path.join(DATA_DIR, 'orchestrator-db.json');
+
+interface OrchestratorDb {
+  config: EngineConfig;
+  activeChatId: string;
+  registries: Record<string, RpRegistry>;
+  activityLog: Array<{
+    id: string;
+    timestamp: string;
+    phase: string;
+    detail: string;
+    durationMs?: number;
+    status: 'ok' | 'warn' | 'error';
+  }>;
+}
+
+function ensureDb(): OrchestratorDb {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DB_PATH)) {
+    const initial: OrchestratorDb = {
+      config: { ...DEFAULT_ENGINE_CONFIG },
+      activeChatId: 'varsayilan_oturum',
+      registries: {
+        varsayilan_oturum: createEmptyRegistry(),
+      },
+      activityLog: [],
+    };
+    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf8');
+    return initial;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')) as Partial<OrchestratorDb>;
+    const mergedConfig: EngineConfig = { ...DEFAULT_ENGINE_CONFIG, ...(raw.config || {}) };
+    if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
+      mergedConfig.stylePrefix = DEFAULT_ENGINE_CONFIG.stylePrefix;
+    }
+    if (!String(mergedConfig.negativePrompt || '').includes('cel shading')) {
+      mergedConfig.negativePrompt = DEFAULT_ENGINE_CONFIG.negativePrompt;
+    }
+    if (!Number.isFinite(mergedConfig.refSheetSteps)) {
+      mergedConfig.refSheetSteps = DEFAULT_ENGINE_CONFIG.refSheetSteps;
+    }
+    if (
+      mergedConfig.refEnd === 0.65 &&
+      mergedConfig.refStrengthIntact === 0.92 &&
+      mergedConfig.refGuidanceIntact === 4.2
+    ) {
+      mergedConfig.refEnd = DEFAULT_ENGINE_CONFIG.refEnd;
+      mergedConfig.refStrengthIntact = DEFAULT_ENGINE_CONFIG.refStrengthIntact;
+      mergedConfig.refStrengthModified = DEFAULT_ENGINE_CONFIG.refStrengthModified;
+      mergedConfig.refGuidanceIntact = DEFAULT_ENGINE_CONFIG.refGuidanceIntact;
+      mergedConfig.refGuidanceModified = DEFAULT_ENGINE_CONFIG.refGuidanceModified;
+    }
+
+    const normalizedRegs: Record<string, RpRegistry> = {};
+    if (raw.registries && typeof raw.registries === 'object') {
+      for (const [k, v] of Object.entries(raw.registries)) {
+        normalizedRegs[k] = cloneRegistry(v);
+      }
+    }
+    if (!Object.keys(normalizedRegs).length) {
+      normalizedRegs.varsayilan_oturum = createEmptyRegistry();
+    }
+
+    return {
+      config: mergedConfig,
+      activeChatId: raw.activeChatId || Object.keys(normalizedRegs)[0] || 'varsayilan_oturum',
+      registries: normalizedRegs,
+      activityLog: Array.isArray(raw.activityLog) ? raw.activityLog : [],
+    };
+  } catch {
+    return {
+      config: { ...DEFAULT_ENGINE_CONFIG },
+      activeChatId: 'varsayilan_oturum',
+      registries: { varsayilan_oturum: createEmptyRegistry() },
+      activityLog: [],
+    };
+  }
+}
+
+function saveDb(db: OrchestratorDb): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+}
+
+function appendLog(
+  db: OrchestratorDb,
+  phase: string,
+  detail: string,
+  status: 'ok' | 'warn' | 'error' = 'ok',
+  durationMs?: number
+): void {
+  db.activityLog.unshift({
+    id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+    phase,
+    detail,
+    durationMs,
+    status,
+  });
+  if (db.activityLog.length > 80) {
+    db.activityLog = db.activityLog.slice(0, 80);
+  }
+}
+
+async function probeService(url: string, timeoutMs = 1800): Promise<{ reachable: boolean; status?: number; detail?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    return { reachable: res.ok, status: res.status };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { reachable: false, detail: message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
+    const dataBuf = entry.data;
+    const crc = crc32(dataBuf);
+    const size = dataBuf.length;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(0, 8); // stored (no compression)
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(size, 18);
+    localHeader.writeUInt32LE(size, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, dataBuf);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4); // version made by
+    centralHeader.writeUInt16LE(20, 6); // version needed
+    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    centralHeader.writeUInt16LE(0, 10); // stored
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(size, 20);
+    centralHeader.writeUInt32LE(size, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + size;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  app.get('/api/state', (_req, res) => {
+    const db = ensureDb();
+    const activeReg = db.registries[db.activeChatId] || createEmptyRegistry();
+    res.json({
+      config: db.config,
+      activeChatId: db.activeChatId,
+      chatIds: Object.keys(db.registries),
+      registry: activeReg,
+      injectionPreview: buildCurrentStateInjection(activeReg),
+      activityLog: db.activityLog,
+    });
+  });
+
+  app.put('/api/config', (req, res) => {
+    const db = ensureDb();
+    const incoming = req.body as Partial<EngineConfig>;
+    if (!incoming || typeof incoming !== 'object') {
+      res.status(400).json({ error: 'Geçersiz ayar yükü' });
+      return;
+    }
+    db.config = {
+      ...db.config,
+      ...incoming,
+      steps: Math.max(10, Math.min(60, Number(incoming.steps ?? db.config.steps) || 28)),
+      refSheetSteps: Math.max(10, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 22)),
+      cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 4.2)),
+      refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || 3.6)),
+      refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || 2.6)),
+      refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || 0.82)),
+      refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || 0.70)),
+      refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || 0.50)),
+    };
+    appendLog(db, 'Ayarlar', 'Motor yapılandırması güncellendi.');
+    saveDb(db);
+    res.json({ config: db.config });
+  });
+
+  app.post('/api/chat/select', (req, res) => {
+    const db = ensureDb();
+    const chatId = String(req.body?.chatId || '').trim();
+    if (!chatId) {
+      res.status(400).json({ error: 'Oturum kimliği gerekli' });
+      return;
+    }
+    if (!db.registries[chatId]) {
+      db.registries[chatId] = createEmptyRegistry();
+    }
+    db.activeChatId = chatId;
+    saveDb(db);
+    res.json({ activeChatId: chatId, registry: db.registries[chatId] });
+  });
+
+  app.post('/api/characters', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId] || createEmptyRegistry();
+    const body = req.body as Partial<CharacterRecord>;
+    const safeName = String(body?.name || '').trim().replace(/\s+/g, '_');
+    if (!safeName) {
+      res.status(400).json({ error: 'Karakter adı gerekli' });
+      return;
+    }
+    const existing = reg.characters[safeName];
+    const nextChar = normalizeCharacterRecord(
+      {
+        ...existing,
+        ...body,
+        name: safeName,
+        last_loc: String(body.last_loc ?? existing?.last_loc ?? reg.loc ?? '').trim(),
+      },
+      safeName
+    );
+
+    reg.characters[safeName] = nextChar;
+    db.registries[db.activeChatId] = reg;
+    appendLog(db, 'Karakter Kasası', `${safeName} v5.0 varlık kaydı güncellendi.`);
+    saveDb(db);
+    res.json({ character: nextChar, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
+  });
+
+  app.post('/api/characters/:name/regen-body', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    const charObj = reg?.characters?.[req.params.name];
+    if (!charObj) {
+      res.status(404).json({ error: 'Karakter bulunamadı' });
+      return;
+    }
+    if (typeof req.body?.bodyTags === 'string') {
+      charObj.body_sheet.body_tags = normalizeAnimaFragment(req.body.bodyTags);
+    }
+    charObj.body_sheet.version = (charObj.body_sheet.version || 0) + 1;
+    charObj.body_sheet.image_file = `sim_${slugifyId(charObj.name, 'char')}_body_v${charObj.body_sheet.version}.png`;
+    charObj.body_sheet.last_rendered_marks = [...charObj.body_sheet.permanent_marks, ...charObj.body_sheet.transient_marks];
+    charObj.body_sheet.needs_regen = false;
+    charObj.body_sheet.updated_at = new Date().toISOString();
+    charObj.ref_image = charObj.body_sheet.image_file;
+
+    const promptSpec = buildBodySheetPrompt(charObj, db.config, charObj.body_sheet.version > 1 ? charObj.body_sheet.image_file : null);
+    appendLog(db, 'Vücut Sayfası', `${charObj.name} çıplak ön/arka turnaround v${charObj.body_sheet.version} simüle edildi.`);
+    saveDb(db);
+    res.json({ character: charObj, registry: reg, promptSpec });
+  });
+
+  app.post('/api/characters/:name/select-outfit', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    const charObj = reg?.characters?.[req.params.name];
+    if (!charObj) {
+      res.status(404).json({ error: 'Karakter bulunamadı' });
+      return;
+    }
+    const isNude = Boolean(req.body?.isNude) || !req.body?.outfitId;
+    if (isNude) {
+      charObj.is_nude = true;
+      charObj.active_outfit_id = null;
+      charObj.wear = [];
+      charObj.outfit_modified = false;
+      appendLog(db, 'Gardırop', `${charObj.name} çıplak moda alındı.`);
+    } else {
+      const outfit = charObj.wardrobe?.[String(req.body.outfitId)];
+      if (!outfit) {
+        res.status(404).json({ error: 'Kıyafet bulunamadı' });
+        return;
+      }
+      charObj.is_nude = false;
+      charObj.active_outfit_id = outfit.id;
+      charObj.wear = [...outfit.pieces];
+      charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
+      appendLog(db, 'Gardırop', `${charObj.name} -> "${outfit.label}" aktif giyildi.`);
+    }
+    saveDb(db);
+    res.json({ character: charObj, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
+  });
+
+  app.post('/api/characters/:name/create-outfit', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    const charObj = reg?.characters?.[req.params.name];
+    if (!charObj) {
+      res.status(404).json({ error: 'Karakter bulunamadı' });
+      return;
+    }
+    const label = String(req.body?.label || 'Yeni Kıyafet').trim();
+    const pieces = Array.isArray(req.body?.pieces)
+      ? req.body.pieces.map(normalizeAnimaFragment).filter(Boolean)
+      : String(req.body?.pieces || '').split(',').map(normalizeAnimaFragment).filter(Boolean);
+    if (!pieces.length) {
+      res.status(400).json({ error: 'En az bir kıyafet parçası gerekli' });
+      return;
+    }
+
+    const nextNum = Object.keys(charObj.wardrobe || {}).length + 1;
+    const slug = slugifyId(label, `outfit_${nextNum}`);
+    const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
+    const now = new Date().toISOString();
+    const simFile = `sim_${slugifyId(charObj.name, 'char')}_${newId}_v1.png`;
+
+    charObj.wardrobe[newId] = {
+      id: newId,
+      label,
+      pieces,
+      accessories: [...charObj.accessories],
+      condition_tags: [],
+      base_image_file: simFile,
+      current_image_file: simFile,
+      last_rendered_signature: computeOutfitSignature({ pieces, accessories: charObj.accessories, condition_tags: [] }),
+      version: 1,
+      needs_regen: false,
+      created_at: now,
+      updated_at: now,
+    };
+    charObj.active_outfit_id = newId;
+    charObj.is_nude = false;
+    charObj.wear = [...pieces];
+    charObj.outfit_modified = false;
+
+    appendLog(db, 'Gardırop', `${charObj.name} için "${label}" kıyafet varlığı oluşturuldu.`);
+    saveDb(db);
+    res.json({ character: charObj, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
+  });
+
+  app.post('/api/characters/:name/regen-outfit', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    const charObj = reg?.characters?.[req.params.name];
+    if (!charObj) {
+      res.status(404).json({ error: 'Karakter bulunamadı' });
+      return;
+    }
+    const outfitId = String(req.body?.outfitId || charObj.active_outfit_id || '');
+    const outfit = charObj.wardrobe?.[outfitId];
+    if (!outfit) {
+      res.status(404).json({ error: 'Kıyafet bulunamadı' });
+      return;
+    }
+
+    if (req.body?.revertToOriginal) {
+      outfit.condition_tags = [];
+      outfit.current_image_file = outfit.base_image_file || outfit.current_image_file;
+      outfit.last_rendered_signature = computeOutfitSignature(outfit);
+      outfit.needs_regen = false;
+      outfit.updated_at = new Date().toISOString();
+      charObj.outfit_modified = false;
+      appendLog(db, 'Gardırop', `${charObj.name} "${outfit.label}" orijinal haline döndürüldü.`);
+    } else {
+      outfit.version = (outfit.version || 0) + 1;
+      const simFile = `sim_${slugifyId(charObj.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
+      if (!outfit.base_image_file) outfit.base_image_file = simFile;
+      outfit.current_image_file = simFile;
+      outfit.last_rendered_signature = computeOutfitSignature(outfit);
+      outfit.needs_regen = false;
+      outfit.updated_at = new Date().toISOString();
+      appendLog(db, 'Gardırop', `${charObj.name} "${outfit.label}" kıyafet sayfası v${outfit.version} yenilendi.`);
+    }
+
+    saveDb(db);
+    res.json({ character: charObj, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
+  });
+
+  app.post('/api/characters/:name/reset-ref', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    const charObj = reg?.characters?.[req.params.name];
+    if (!charObj) {
+      res.status(404).json({ error: 'Karakter bulunamadı' });
+      return;
+    }
+    charObj.body_sheet.needs_regen = true;
+    charObj.needs_ref_refresh = true;
+    appendLog(db, 'Referans', `${charObj.name} için vücut sayfası yenileme işaretlendi.`);
+    saveDb(db);
+    res.json({ character: charObj });
+  });
+
+  app.delete('/api/characters/:name', (req, res) => {
+    const db = ensureDb();
+    const reg = db.registries[db.activeChatId];
+    if (reg?.characters?.[req.params.name]) {
+      delete reg.characters[req.params.name];
+      appendLog(db, 'Karakter Kasası', `${req.params.name} silindi.`);
+      saveDb(db);
+    }
+    res.json({ registry: reg });
+  });
+
+  app.post('/api/simulate-turn', (req, res) => {
+    const db = ensureDb();
+    const start = Date.now();
+    const delta = req.body?.delta as Pass2ExtractionResult;
+    const hasRefAdapter = Boolean(req.body?.hasRefAdapter ?? true);
+    if (!delta || !Array.isArray(delta.present_characters) || !Array.isArray(delta.scenes)) {
+      res.status(400).json({ error: 'Geçerli Pass 2 JSON verisi gerekli' });
+      return;
+    }
+
+    const prevReg = db.registries[db.activeChatId] || createEmptyRegistry();
+    const nextReg = applyPass2Delta(prevReg, delta);
+
+    const bodySheetPrompts: Array<{ character: string; reason: string; width: number; height: number; prompt: string; refImage: string | null }> = [];
+    const outfitSheetPrompts: Array<{ character: string; outfitId: string; label: string; width: number; height: number; prompt: string; refImage: string | null }> = [];
+
+    for (const c of Object.values(nextReg.characters)) {
+      if (c.body_sheet.needs_regen) {
+        const hadPrev = Boolean(c.body_sheet.image_file);
+        const promptSpec = buildBodySheetPrompt(c, db.config, hadPrev ? c.body_sheet.image_file : null);
+        bodySheetPrompts.push({
+          character: c.name,
+          reason: hadPrev ? 'Vücut izi/yarası eklendi (Ref-locked)' : 'İlk çıplak ön/arka sayfa',
+          width: promptSpec.width,
+          height: promptSpec.height,
+          prompt: promptSpec.prompt,
+          refImage: promptSpec.refImage,
+        });
+        c.body_sheet.version = (c.body_sheet.version || 0) + 1;
+        c.body_sheet.image_file = `sim_${slugifyId(c.name, 'char')}_body_v${c.body_sheet.version}.png`;
+        c.body_sheet.last_rendered_marks = [...c.body_sheet.permanent_marks];
+        c.body_sheet.needs_regen = false;
+        c.body_sheet.updated_at = new Date().toISOString();
+        c.ref_image = c.body_sheet.image_file;
+      }
+
+      if (!c.is_nude && c.active_outfit_id && c.wardrobe[c.active_outfit_id]) {
+        const outfit = c.wardrobe[c.active_outfit_id];
+        if (outfit.needs_regen) {
+          const anchorRef = outfit.base_image_file || outfit.current_image_file || c.body_sheet.image_file;
+          const promptSpec = buildOutfitSheetPrompt(c, outfit, db.config, anchorRef);
+          outfitSheetPrompts.push({
+            character: c.name,
+            outfitId: outfit.id,
+            label: outfit.label,
+            width: promptSpec.width,
+            height: promptSpec.height,
+            prompt: promptSpec.prompt,
+            refImage: promptSpec.refImage,
+          });
+          outfit.version = (outfit.version || 0) + 1;
+          const simFile = `sim_${slugifyId(c.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
+          if (!outfit.base_image_file) outfit.base_image_file = simFile;
+          outfit.current_image_file = simFile;
+          outfit.last_rendered_signature = computeOutfitSignature(outfit);
+          outfit.needs_regen = false;
+          outfit.updated_at = new Date().toISOString();
+        }
+      }
+    }
+
+    db.registries[db.activeChatId] = nextReg;
+
+    const compiledScenes = nextReg.scenes.map((scene, idx) => {
+      const compiled = compileAnimaScenePrompt(scene, nextReg, db.config, hasRefAdapter);
+      const workflow = buildAnimaApiWorkflow(compiled, db.config, 100000 + nextReg.turn_count * 10 + idx);
+      return { compiled, workflow };
+    });
+
+    appendLog(
+      db,
+      'Pass 2 v5.0',
+      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne derlendi.`,
+      'ok',
+      Date.now() - start
+    );
+    saveDb(db);
+
+    res.json({
+      registry: nextReg,
+      injectionPreview: buildCurrentStateInjection(nextReg),
+      compiledScenes,
+      bodySheetPrompts,
+      outfitSheetPrompts,
+    });
+  });
+
+  app.post('/api/reset-session', (_req, res) => {
+    const db = ensureDb();
+    db.registries[db.activeChatId] = createEmptyRegistry();
+    appendLog(db, 'Oturum', `${db.activeChatId} sıfırlandı.`, 'warn');
+    saveDb(db);
+    res.json({ registry: db.registries[db.activeChatId], injectionPreview: '' });
+  });
+
+  app.get('/api/diagnostics', async (_req, res) => {
+    const db = ensureDb();
+    const [lm, comfyRef, comfyStitch, sidecar, launcher] = await Promise.all([
+      probeService(`${db.config.lmStudioUrl}/api/v0/models`),
+      probeService(`${db.config.comfyUrl}/object_info/AnimaRefAdapter`),
+      probeService(`${db.config.comfyUrl}/object_info/ImageStitch`),
+      probeService('http://127.0.0.1:3847/health'),
+      probeService('http://127.0.0.1:3848/health'),
+    ]);
+    res.json({
+      lmStudio: lm,
+      comfyUi: comfyRef,
+      comfyImageStitch: comfyStitch,
+      localSidecar: sidecar,
+      localLauncher: launcher,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/package.zip', (req, res) => {
+    const pkgDir = path.join(__dirname, 'public', 'st-package');
+    const rawStRoot = String(req.query.stRoot || 'E:\\AIMODEL\\SillyTavern').trim();
+    const cleanStRoot = rawStRoot.replace(/["<>|*?]/g, '').replace(/\\+$/, '') || 'E:\\AIMODEL\\SillyTavern';
+    const rawRepo = String(req.query.repo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '');
+    const [repoOwner = '', repoName = ''] = rawRepo.includes('/') ? rawRepo.split('/') : ['', ''];
+
+    const packageFileNames = [
+      'tek_tikla_kurulum.cmd',
+      'WebtoonRPG_Launcher.cmd',
+      'github_yayinla.cmd',
+      'baslat.bat',
+      'launcher.mjs',
+      'launcher-host.cs',
+      'sidecar-server.mjs',
+      'sidecar-ui.mjs',
+      'merge-st-settings.mjs',
+      'version.json',
+      '.gitignore',
+      'index.js',
+      'manifest.json',
+      'settings.json',
+      'RPG.json',
+      'Default.json',
+      'anima.json',
+    ];
+
+    const entries: Array<{ name: string; data: Buffer }> = [];
+
+    for (const filename of packageFileNames) {
+      const fullPath = path.join(pkgDir, filename);
+      if (!fs.existsSync(fullPath)) continue;
+      let content = fs.readFileSync(fullPath, 'utf8');
+
+      if (filename === 'tek_tikla_kurulum.cmd') {
+        content = content
+          .replace('set "ST_ROOT=E:\\AIMODEL\\SillyTavern"', `set "ST_ROOT=${cleanStRoot}"`)
+          .replace(/\r?\n/g, '\r\n');
+      } else if (/\.(cmd|bat)$/i.test(filename)) {
+        content = content.replace(/\r?\n/g, '\r\n');
+      } else if (filename === 'version.json' && repoOwner && repoName) {
+        try {
+          const vObj = JSON.parse(content);
+          vObj.defaultRepoOwner = repoOwner.trim();
+          vObj.defaultRepoName = repoName.trim();
+          content = JSON.stringify(vObj, null, 2) + '\n';
+        } catch {
+          // keep original
+        }
+      }
+
+      entries.push({ name: filename, data: Buffer.from(content, 'utf8') });
+    }
+
+    const readmeText = [
+      'Webtoon RPG Orkestrator v5.2 — Hizli Baslangic',
+      '==============================================',
+      '',
+      '1) Bu ZIP dosyasini bos bir klasore cikartin.',
+      '2) tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
+      '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
+      '   - Kurulum sirasinda siyah cmd ekrani acmadan calisan WebtoonRPG_Launcher.exe derlenir ve',
+      '     masaustunuze "Webtoon RPG Studio" kisayolu eklenir.',
+      '3) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan veya',
+      '   SillyTavern klasorundeki WebtoonRPG_Launcher.exe dosyasindan baslatin.',
+      '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
+      '   - Yollar & Kurulum sekmesinden klasor secici ("Sec...") ile program yollarini kolayca secebilirsiniz.',
+      '4) Canli Vucut & Gardirop Kasasi: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
+      '5) AI Studio GitHub senkronizasyonu aktifse Launcher dogrudan GitHub deponuzdan guncelleme cekebilir.',
+      '',
+    ].join('\r\n');
+    entries.push({ name: 'OKU_BENI.txt', data: Buffer.from(readmeText, 'utf8') });
+
+    const zipBuf = buildZipBuffer(entries);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v5.2-paket.zip"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(zipBuf);
+  });
+
+  app.use('/st-package', express.static(path.join(__dirname, 'public', 'st-package')));
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT || 3000);
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`[WebtoonRPG-Orkestrator] http://0.0.0.0:${port} adresinde hazir.`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Sunucu baslatma hatasi:', err);
+  process.exit(1);
+});
