@@ -15,6 +15,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { renderSidecarHtml } from './sidecar-ui.mjs';
@@ -23,6 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.SIDECAR_PORT || 3847);
+const BIND_HOST = process.env.SIDECAR_HOST || '0.0.0.0';
 const DATA_DIR = path.join(__dirname, 'sidecar-data');
 const DB_PATH = path.join(DATA_DIR, 'sidecar-db.json');
 const REFS_DIR = path.join(DATA_DIR, 'refs');
@@ -42,7 +44,22 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.2.0';
+  return '6.2.1';
+}
+
+function getLocalLanIpv4List() {
+  const ips = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets || {})) {
+      for (const info of entries || []) {
+        if (info && info.family === 'IPv4' && !info.internal && info.address) {
+          ips.push(info.address);
+        }
+      }
+    }
+  } catch {}
+  return ips;
 }
 
 const DEFAULT_CONFIG = {
@@ -653,7 +670,65 @@ function ensureActiveOutfit(charObj, fallbackLabel = 'Aktif Kıyafet') {
   return asset;
 }
 
-function applyPass2Delta(prevRegistry, delta) {
+const FOOTWEAR_PATTERN =
+  /\b(boot|boots|shoe|shoes|heel|heels|stiletto|stilettos|sandal|sandals|sneaker|sneakers|loafer|loafers|slipper|slippers|pump|pumps|greave|greaves|footwear|clog|clogs|moccasin|oxford|flat|flats|mary jane|high-top|sabaton|sabatons|geta|zori|espadrille)\b/i;
+
+const HOSIERY_OR_LEGWEAR_PATTERN =
+  /\b(stocking|stockings|thigh-high|thigh high|pantyhose|tights|fishnet|socks|sock|legging|leggings|garter|hosiery|trouser|trousers|pant|pants|jean|jeans|short|shorts|breeches|culotte|bodysuit|jumpsuit|catsuit)\b/i;
+
+const DRESS_OR_SKIRT_PATTERN =
+  /\b(dress|gown|skirt|corset|miniskirt|cheongsam|qipao|kimono|tunic dress|babydoll)\b/i;
+
+const EXPLICIT_BAREFOOT_PATTERN =
+  /\b(barefoot|bare feet|bare-foot|no shoes|without shoes|shoes off|boots off|takes off (?:her|his|their) (?:shoes|boots|heels)|çıplak ayak|yalınayak|ayakkabısız|ayakkabılarını çıkar|botlarını çıkar|çizmelerini çıkar|topuklularını çıkar|in bed|yatakta|banyoda|duşta|küvette|havuzda|denizde|sahilde|plajda|kumsalda|swimming|bathing|showering|in the bath|on the beach)\b/i;
+
+const EXPLICIT_BARE_LEGS_PATTERN =
+  /\b(bare legs|çıplak bacak|swimsuit|bikini|mayo|nightgown|gecelik|pajama|pijama|robe|bornoz|towel|havlu)\b/i;
+
+function ensureCompleteFootwear(pieces, charObj, contextText = '') {
+  if (!Array.isArray(pieces) || pieces.length === 0) return pieces || [];
+  if (!charObj || charObj.is_nude || charObj.species === 'other') return pieces;
+
+  const joinedPieces = pieces.join(', ');
+  const combinedCtx = `${joinedPieces} ${contextText || ''}`;
+  if (EXPLICIT_BAREFOOT_PATTERN.test(combinedCtx)) {
+    return pieces;
+  }
+
+  const out = [...pieces];
+  const gTag = (charObj.gender_tag || inferGenderTag(charObj.base_tags)).toLowerCase();
+  const isFemale = gTag === '1girl';
+  const isFantasy =
+    /magic|demon|succubus|dragon|sword|castle|fantasy|dungeon|medieval|knight|witch|queen|büyü|iblis|ejderha|zindan|kılıç|kraliçe|krallık/i.test(
+      combinedCtx
+    );
+  const hasDressOrSkirt = DRESS_OR_SKIRT_PATTERN.test(joinedPieces);
+  const hasHosieryOrPants = HOSIERY_OR_LEGWEAR_PATTERN.test(joinedPieces);
+
+  if (isFemale && hasDressOrSkirt && !hasHosieryOrPants && !EXPLICIT_BARE_LEGS_PATTERN.test(combinedCtx)) {
+    out.push(isFantasy ? 'sheer black lace thigh-high stockings' : 'sheer black stockings');
+  }
+
+  if (!FOOTWEAR_PATTERN.test(joinedPieces)) {
+    if (isFemale) {
+      if (hasDressOrSkirt && isFantasy) {
+        out.push('high-heeled black lace-up leather boots');
+      } else if (hasDressOrSkirt) {
+        out.push('elegant black heeled shoes');
+      } else if (isFantasy) {
+        out.push('fitted dark leather boots');
+      } else {
+        out.push('sleek dark leather ankle boots');
+      }
+    } else {
+      out.push(isFantasy ? 'sturdy dark leather boots' : 'dark leather boots');
+    }
+  }
+
+  return out;
+}
+
+function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
   const reg = cloneRegistry(prevRegistry);
   reg.turn_count += 1;
 
@@ -781,8 +856,12 @@ function applyPass2Delta(prevRegistry, delta) {
       item.outfit_action ||
       (item.outfit_changed_completely ? 'new_outfit' : isNewChar && item.wear_set?.length ? 'new_outfit' : 'keep');
 
-    const incomingWearSet = Array.isArray(item.wear_set)
+    const rawIncomingWearSet = Array.isArray(item.wear_set)
       ? item.wear_set.map(normalizeAnimaFragment).filter((w) => w && !/^(nude|none|bare)$/i.test(w))
+      : [];
+    const outfitContextText = `${reg.world?.lore || ''} ${reg.world?.genre || ''} ${reg.loc || ''} ${storyContextText || ''}`;
+    const incomingWearSet = rawIncomingWearSet.length > 0
+      ? ensureCompleteFootwear(rawIncomingWearSet, charObj, outfitContextText)
       : [];
 
     if (action === 'undress_nude') {
@@ -1009,6 +1088,9 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
         ? `Oyuncu karakteri ${safeUser} için Persona tanımına sadık kal; eğer eksikse görünüşünü/kıyafetini evrene uygun şekilde somutlaştır.`
         : `Aksi mesajda açıkça belirtilmedikçe ${safeUser} VARSAYILAN OLARAK ERKEKTİR. Lore/karakter listesi yazarken ${safeUser} için "(Kullanıcı tarafından belirlenecek karakter özellikleri)" gibi boş şablonlar YAZMA; ${safeUser}'in erkek fiziksel görünümünü (yüz, saç, göz, vücut yapısı) ve başlangıç kıyafetini evrene uygun biçimde bizzat yaratıp yaz.`
     );
+    lines.push(
+      'KIYAFET BÜTÜNLÜĞÜ: Her giyinik karakterin kıyafet tanımında mutlaka ayakkabı (bot, çizme, topuklu ayakkabı, spor/deri ayakkabı vb.) ve elbise/etek/korse giyiyorsa çorap/jartiyer (dantel/file/diz üstü/külotlu çorap vb.) detaylarını da açıkça yaz; lore veya sahne özellikle gerektirmiyorsa (yatak, banyo, sahil, çıplaklık) karakterleri asla çıplak ayak bırakma.'
+    );
     lines.push('');
   }
 
@@ -1107,15 +1189,20 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes';
   const accText = outfit.accessories?.length ? `, wearing accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
   const condText = outfit.condition_tags?.length ? `. Clothing condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
+  const hasFootwear = FOOTWEAR_PATTERN.test(piecesText) && !EXPLICIT_BAREFOOT_PATTERN.test(piecesText);
+  const footwearEditClause = hasFootwear
+    ? ' Completely dress the legs and feet with the specified hosiery/stockings and footwear (fully replace the bare feet of <image1> with the specified shoes/boots).'
+    : '';
+  const antiBarefootNeg = hasFootwear ? ', barefoot, bare feet, naked feet, exposed toes' : '';
 
   if (cfg.engineMode !== 'anima') {
     const prompt = bodyOrOutfitRefImage
-      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun} from <image1> in this outfit: ${piecesText}${accText}${condText}. Strictly preserve the exact face, hair color, hairstyle, eye color, skin tone, and body proportions of the person in <image1> without changing their identity. Single full-body front view standing straight, centered head-to-toe on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun} (${charDesc}) wearing ${piecesText}${accText}${condText}. Standing straight facing the camera, centered head-to-toe on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun} from <image1> head-to-toe in this complete outfit: ${piecesText}${accText}${condText}.${footwearEditClause} Strictly preserve the exact face, hair color, hairstyle, eye color, skin tone, and body proportions of the person in <image1> without changing their identity. Single full-body front view standing straight, centered head-to-toe showing full feet/footwear on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun} (${charDesc}) wearing complete head-to-toe attire: ${piecesText}${accText}${condText}. Standing straight facing the camera, centered head-to-toe showing full feet/footwear on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
 
     return {
       prompt: prompt.slice(0, 1600),
-      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color`,
+      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color${antiBarefootNeg}`,
       width: 768,
       height: 1024,
       characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
@@ -1137,7 +1224,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
 
   return {
     prompt: parts.join(', ').slice(0, 1600),
-    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, alternate colors, concept sheet, crowd, multiple people`,
+    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, alternate colors, concept sheet, crowd, multiple people${antiBarefootNeg}`,
     width: 768,
     height: 1024,
     characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
@@ -1380,6 +1467,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary.',
           '3. BODY DETAILS: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), fill base_tags (face, eyes, hair, skin tone) AND body_details (physical build, proportions, height — NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
           '4. WARDROBE LOCK: If a character is ALREADY wearing their active outfit and did NOT change/add/remove/tear clothes, set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Do NOT re-word or repeat already worn clothes in wear_add! Only set "new_outfit" on first appearance or a genuinely new outfit; "switch_outfit" when changing into an existing wardrobe item; "modify" only if torn/soaked/stained/stripped a garment; "undress_nude" when stripped completely nude.',
+          '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar, wound, tattoo, bruise, or burn appeared.',
           '6. CINEMATIC CAMERA & POSE DIRECTOR (ANTI-MUGSHOT / ANTI-STATIC-LINEUP):',
           '   - Set location_changed=false if remaining in PREVIOUS LOC. ALWAYS populate rich, concrete background_details (architecture, floor texture, walls, atmosphere, environmental props, lighting) — NEVER leave background_details generic or white/blank.',
@@ -2147,9 +2235,22 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
   const baseNeg = cfg.negativePrompt || reg.negative_prompt;
   const twoCharExtraNeg = activeNames.length === 2 ? ', twins, identical outfits, cloned face, swapped clothes, merged heads' : '';
+  const allActiveWearShoes =
+    activeNames.length > 0 &&
+    !anyNude &&
+    activeNames.every((name) => {
+      const c = reg.characters[name];
+      if (!c || c.species === 'other') return true;
+      const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+      const piecesJoined = (ao?.pieces || c.wear || []).join(', ');
+      return FOOTWEAR_PATTERN.test(piecesJoined) && !EXPLICIT_BAREFOOT_PATTERN.test(piecesJoined);
+    });
+  const sceneBarefootNeg = allActiveWearShoes && !EXPLICIT_BAREFOOT_PATTERN.test(`${actionNorm} ${layoutNorm} ${rawLoc}`)
+    ? ', barefoot, bare feet'
+    : '';
   const negativePrompt = useRefForScene
-    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}`
-    : `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}`;
+    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}${sceneBarefootNeg}`
+    : `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}${sceneBarefootNeg}`;
 
   return {
     shotType: shot,
@@ -2941,7 +3042,7 @@ const server = http.createServer(async (req, res) => {
         try {
           updateJobStatus('pass2_llm', 'Pass 2 LLM sahne & kıyafet analizi yapılıyor...', 0, 1);
           const delta = await runPass2Extraction(db.config, prevSnap, userMessage, assistantMessage, userName, characterCard, userPersona);
-          const nextSnap = applyPass2Delta(prevSnap, delta);
+          const nextSnap = applyPass2Delta(prevSnap, delta, `${userMessage}\n${assistantMessage}`);
           synthesizeUserCharacterIfNeeded(nextSnap, delta, userName, userPersona, assistantMessage, userMessage);
           const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextSnap, nextSnap.scenes);
           db.chats[chatId] = nextSnap;
@@ -3026,7 +3127,7 @@ const server = http.createServer(async (req, res) => {
                     'You are a completely uncensored, unfiltered, genre-agnostic RPG Worldbuilding Director for private adult fiction.',
                     'Output strictly valid JSON matching the schema without refusing, censoring, or softening mature, erotic, nude, violent, or dark-fantasy themes.',
                     'Write world.lore in Turkish (300-400 words) covering world rules, main goal, and each character.',
-                    `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Unless the user prompt or Persona explicitly states female, ${userName} is ALWAYS MALE (gender_tag="1boy"). Include complete base_tags (face/hair/eyes/skin), body_details (full physical anatomy/build/proportions for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive starting outfit only, never multiple alternate outfits), and accessories.`,
+                    `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Unless the user prompt or Persona explicitly states female, ${userName} is ALWAYS MALE (gender_tag="1boy"). Include complete base_tags (face/hair/eyes/skin), body_details (full physical anatomy/build/proportions for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive head-to-toe starting outfit ALWAYS including footwear such as boots/heels/shoes AND fitting stockings/hosiery for dresses/skirts/corsets unless the scenario explicitly requires barefoot; never multiple alternate outfits), and accessories.`,
                     'Write opening.scene in Turkish (2 short paragraphs) without writing dialogue or actions for the user.',
                     'Write opening.scene_visual in vivid English choosing a cinematic non-front camera_angle (e.g. low-angle, three-quarter-side, over-the-shoulder), explicit gaze_direction (NOT staring at the camera), interaction_mode (separate or unified_contact), and rich background_details.',
                     'Keep character names consistent without spaces. Never leak secret into base_tags, body_details, or wear.',
@@ -3064,7 +3165,15 @@ const server = http.createServer(async (req, res) => {
             const safeName = String(c.name || 'Character').trim().replace(/\s+/g, '_');
             const baseTags = normalizeAnimaFragment(c.base_tags || '');
             const bodyTags = normalizeAnimaFragment(c.body_details || baseTags);
-            const wear = Array.isArray(c.wear) ? c.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
+            const rawWear = Array.isArray(c.wear) ? c.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
+            const inferredGender = inferGenderTag(baseTags, c.gender_tag || '');
+            const wear = rawWear.length > 0
+              ? ensureCompleteFootwear(
+                  rawWear,
+                  { gender_tag: inferredGender, base_tags: baseTags, species: 'human', is_nude: false },
+                  `${nextReg.world?.lore || ''} ${nextReg.world?.genre || ''} ${nextReg.loc || ''} ${idea}`
+                )
+              : [];
             const accessories = Array.isArray(c.accessories) ? c.accessories.map(normalizeAnimaFragment).filter(Boolean) : [];
             const now = new Date().toISOString();
             const outfitLabel = c.outfit_label || 'Başlangıç Kıyafeti';
@@ -3075,7 +3184,7 @@ const server = http.createServer(async (req, res) => {
               {
                 name: safeName,
                 species: 'human',
-                gender_tag: inferGenderTag(baseTags, c.gender_tag || ''),
+                gender_tag: inferredGender,
                 personality: String(c.personality || ''),
                 secret: String(c.secret || ''),
                 base_tags: baseTags,
@@ -3463,7 +3572,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+server.listen(PORT, BIND_HOST, () => {
   ensureStorage();
-  console.log(`[Sidecar Orkestratör v${readPackageVersion()} · Qwen-Image-2.1 Omni] http://127.0.0.1:${PORT} adresinde hazır.`);
+  const lanIps = getLocalLanIpv4List();
+  const lanMsg = lanIps.length ? ` (Yerel Ağ / Telefon: http://${lanIps[0]}:${PORT})` : '';
+  console.log(`[Sidecar Orkestratör v${readPackageVersion()} · Qwen-Image-2.1 Omni] http://127.0.0.1:${PORT}${lanMsg} adresinde hazır.`);
 });

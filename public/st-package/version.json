@@ -1,8 +1,8 @@
 {
-  "version": "6.2.0",
+  "version": "6.2.1",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.0: SillyTavern prompt enjeksiyon zamanlama ve swipe senkron hatasi giderildi; negatif promptu tam acan Standart 35 adim / CFG 5.0 kalite modu varsayilan yapildi; akilli LM Studio VRAM bosaltma ve 60sn ComfyUI yetenek onbellegi eklendi; GitHub guncellemesi sonrasi Launcher otomatik yeniden baslatma ve eski v5.2 etiket temizligi yapildi."
+  "notes": "v6.2.1: Yerel agdaki telefondan/tabletten baglaninca gorsel uretimi duzeltildi (Sidecar & Launcher 0.0.0.0 LAN yayini + eklentide dinamik host tespiti + 3847 guvenlik duvari kurali); lore ve Pass 2 kiyafet olusturmada ayakkabi/bot/topuklu ve kadin corabi detaylari zorunlu kilindi (lore gerektirmiyorsa ciplak ayak onleyici kilit eklendi)."
 }

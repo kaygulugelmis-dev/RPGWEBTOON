@@ -43,6 +43,9 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
    - Varsayılan Qwen-Image-2.1 modu: **Standart 35 adım / Ref 30 adım / CFG 5.0 (`useTurboLora: false`)** — böylece negatif prompt tam çalışır; tek seferlik DB migrasyonları diske kalıcı yazılır.
    - `unloadLmStudioModels` önce hızlı HTTP kontrolü/boşaltma yapar, yalnızca başarısızlık/kalıntıda `lms` CLI çalıştırır; `detectComfyCapabilities` 60sn TTL önbellekli çalışır (`/v1/diagnostics` her zaman canlı tarar).
    - `index.js` prompt enjeksiyonunu `GENERATE_BEFORE_COMBINE_PROMPTS` + `GENERATION_STARTED` üzerinde `await` eder, swipe sırasında hedef mesaj öncesindeki kesin snapshot'ı okur (`allowMetadataFallback: false`).
+7. **Yerel Ağ (Telefon) Erişimi & Ayakkabı/Çorap Bütünlüğü (v6.2.1+)**:
+   - `sidecar-server.mjs` (:3847) ve `launcher.mjs` (:3848) varsayılan olarak `0.0.0.0` üzerinde dinler; `index.js` ise `SIDECAR_URL` adresini `window.location.hostname` üzerinden dinamik çözer (telefondan `http://192.168.x.x:8000` ile girildiğinde Sidecar `http://192.168.x.x:3847` olarak hedeflenir).
+   - `RPG.json`, `buildCurrentStateInjection`, Pass 2, Director, `ensureCompleteFootwear`, `buildOutfitSheetPrompt` ve `compileScenePrompt` tüm giyinik karakterlerde ayakkabı ve uygun çorap/jartiyer detaylarını korur/tamamlar; lore veya sahne açıkça çıplak ayak (banyo/yatak/sahil/ayakkabı çıkarma) gerektirmediği sürece çıplak ayak çizilmesini engeller.
 
 ---
 

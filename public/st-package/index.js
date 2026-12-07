@@ -9,10 +9,27 @@ import {
 const EXT_ID = 'rp_state_injector';
 const SNAP_KEY = 'rp_state';
 const PROMPT_TAG = 'RP_CURRENT_STATE_INJECT';
-const SIDECAR_URL = 'http://127.0.0.1:3847';
+
+function resolveSidecarUrl() {
+  try {
+    const custom = typeof window !== 'undefined' && window.localStorage
+      ? String(window.localStorage.getItem('webtoon_rpg_sidecar_url') || '').trim().replace(/\/+$/, '')
+      : '';
+    if (custom) return custom;
+    const host = (typeof window !== 'undefined' && window.location?.hostname)
+      ? window.location.hostname
+      : '127.0.0.1';
+    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    return `http://${formattedHost}:3847`;
+  } catch {
+    return 'http://127.0.0.1:3847';
+  }
+}
+
+const SIDECAR_URL = resolveSidecarUrl();
 
 const inFlightMessages = new Set();
-let sidecarVersion = '6.2.0';
+let sidecarVersion = '6.2.1';
 let contextSyncSeq = 0;
 let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
@@ -370,8 +387,12 @@ async function processAssistantMessageAt(messageId) {
   } catch (err) {
     console.error(`[${EXT_ID}] Tur işleme hatası:`, err);
     if (typeof window.toastr?.warning === 'function') {
+      const isLanHost = !/^(127\.0\.0\.1|localhost)$/i.test(window.location?.hostname || '');
+      const lanHint = isLanHost
+        ? ` Telefondan bağlanıyorsanız PC'de Sidecar (${SIDECAR_URL}) açık ve Windows Güvenlik Duvarı 3847 portuna izinli olmalı.`
+        : ' WebtoonRPG_Launcher çalışıyor mu?';
       window.toastr.warning(
-        `Sidecar bağlantısı veya görsel üretimi başarısız: ${err?.message || err}. WebtoonRPG_Launcher.cmd çalışıyor mu?`,
+        `Sidecar bağlantısı veya görsel üretimi başarısız: ${err?.message || err}.${lanHint}`,
         'Webtoon RPG Orkestratör'
       );
     }

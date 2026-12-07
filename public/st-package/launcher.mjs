@@ -39,7 +39,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.2.0',
+      version: '6.2.1',
       releasedAt: '2026-12-07',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -47,6 +47,21 @@ function readVersionMeta() {
       notes: '',
     };
   }
+}
+
+function getLocalLanIpv4List() {
+  const ips = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets || {})) {
+      for (const info of entries || []) {
+        if (info && info.family === 'IPv4' && !info.internal && info.address) {
+          ips.push(info.address);
+        }
+      }
+    }
+  } catch {}
+  return ips;
 }
 
 function execAsync(cmd, args, opts = {}) {
@@ -923,12 +938,14 @@ async function runFullDiagnostics() {
   // 4. Sidecar live check
   const sidecarHealth = await fetchJsonSafe(`${cfg.sidecarUrl}/health`, 1500);
   const sidecarDiag = sidecarHealth.ok ? await fetchJsonSafe(`${cfg.sidecarUrl}/v1/diagnostics`, 2500) : { ok: false, data: null };
+  const lanIps = getLocalLanIpv4List();
+  const lanHint = lanIps.length ? ` · Telefon/Yerel Ağ: http://${lanIps[0]}:3847` : '';
   checks.push({
     id: 'sidecar',
     title: 'Yerel Sidecar Servisi (:3847)',
     status: sidecarHealth.ok ? 'ok' : 'warn',
     detail: sidecarHealth.ok
-      ? `Aktif (v${sidecarHealth.data.version || ver.version})`
+      ? `Aktif (v${sidecarHealth.data.version || ver.version}${lanHint})`
       : 'Kapalı — Başlatıcı sekmesinden veya Tüm Sistemi Başlat ile açılabilir',
     fixAction: sidecarHealth.ok ? null : 'start_sidecar',
     fixLabel: 'Sidecar’ı Başlat',
@@ -2384,7 +2401,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(LAUNCHER_PORT, '127.0.0.1', () => {
+const LAUNCHER_BIND_HOST = process.env.LAUNCHER_HOST || '0.0.0.0';
+server.listen(LAUNCHER_PORT, LAUNCHER_BIND_HOST, () => {
   readLauncherConfig();
-  console.log(`[Webtoon RPG Studio Launcher v${readVersionMeta().version}] http://127.0.0.1:${LAUNCHER_PORT} adresinde hazır.`);
+  const lanIps = getLocalLanIpv4List();
+  const lanMsg = lanIps.length ? ` (Yerel Ağ: http://${lanIps[0]}:${LAUNCHER_PORT})` : '';
+  console.log(`[Webtoon RPG Studio Launcher v${readVersionMeta().version}] http://127.0.0.1:${LAUNCHER_PORT}${lanMsg} adresinde hazır.`);
 });

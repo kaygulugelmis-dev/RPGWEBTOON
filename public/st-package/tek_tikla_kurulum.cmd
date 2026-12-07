@@ -110,6 +110,11 @@ if errorlevel 1 (
   node "%ST_ROOT%\sidecar\merge-st-settings.mjs" --stRoot "%ST_ROOT%" --srcDir "%SRC_DIR%" --backupDir "%BACKUP_DIR%"
 )
 
+netsh advfirewall firewall show rule name="Webtoon RPG Sidecar 3847" >nul 2>&1
+if errorlevel 1 (
+  netsh advfirewall firewall add rule name="Webtoon RPG Sidecar 3847" dir=in action=allow protocol=TCP localport=3847 profile=private >nul 2>&1
+)
+
 echo.
 echo ============================================================
 echo Kurulan dosya: !COPIED! ^| Atlanan: !MISSING! ^| Hata: !FAILED!
