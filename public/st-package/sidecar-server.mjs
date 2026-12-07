@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.2.5';
+  return '6.2.6';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -340,19 +340,40 @@ function slugifyId(raw, fallback = 'outfit') {
 }
 
 const TRANSIENT_MARK_PATTERN =
-  /\b(blush|blushing|flushed|flush|sweat|sweaty|sweating|perspir\w*|wet|damp|soaked|tears|tearful|crying|saliva|drool|aroused|panting|trembling|shiver\w*|messy hair|disheveled|smudge\w*|warm skin|goosebumps)\b/i;
+  /\b(blush|blushing|flushed|flush|sweat|sweaty|sweating|perspir\w*|wet|damp|soaked|tears|tearful|crying|saliva|drool|aroused|panting|trembling|shiver\w*|messy hair|disheveled|smudge\w*|warm skin|goosebumps|glow\w*|spark\w*|magic\w*|residue|breath\w*|chest|eye\w*|fear\w*|terrif\w*|shock\w*|exhaust\w*|tired|pale|dust\w*|mud\w*|dirt\w*|blood spatter|stain\w*)\b/i;
+
+const PERMANENT_ANATOMICAL_MARK_PATTERN =
+  /\b(scar|scars|tattoo|tattoos|brand|branded|burn scar|amputat\w*|missing (?:arm|leg|eye|hand|finger)|prosthetic|birthmark|piercing|stitched wound|deep gash)\b/i;
 
 const TRANSIENT_CONDITION_NOISE = new Set([
   'wrinkled', 'slightly wrinkled', 'creased', 'neat', 'tidy', 'clean', 'fresh', 'warm', 'normal', 'intact',
+  'sweaty', 'sweat-soaked', 'sweat-soaked skin', 'disheveled', 'disheveled hair', 'messy hair', 'damp', 'dusty', 'slightly dirty',
 ]);
+
+const VALID_STRUCTURAL_GARMENT_CONDITION_RE =
+  /\b(torn|ripped|shredded|tattered|unbuttoned|unzipped|unfastened|pulled down|open chest|exposed|half-off|displaced|burned|scorched|blood-stained|bloodied|drenched|soaked through)\b/i;
+
+const INVALID_GARMENT_CONDITION_BODY_NOISE_RE =
+  /\b(skin|hair|eyes|face|breath|sweat|perspir\w*|trembl\w*|glow\w*|spark\w*|magic\w*|wrinkl\w*|creas\w*|neat|clean|intact|normal|fear|shock)\b/i;
+
+function isValidStructuralGarmentCondition(cond) {
+  const c = normalizeAnimaFragment(cond).toLowerCase();
+  if (!c || TRANSIENT_CONDITION_NOISE.has(c)) return false;
+  if (INVALID_GARMENT_CONDITION_BODY_NOISE_RE.test(c)) return false;
+  return VALID_STRUCTURAL_GARMENT_CONDITION_RE.test(c);
+}
 
 const GARMENT_FILLER_WORDS = new Set([
   'a', 'an', 'the', 'fitted', 'loose', 'tailored', 'sleek', 'simple', 'stylish', 'ornate',
   'elegant', 'casual', 'formal', 'light', 'heavy', 'soft', 'fine', 'detailed', 'slightly',
+  'very', 'deep', 'short', 'long', 'pieces', 'fabric', 'cloth', 'wearing',
 ]);
 
 function isTransientBodyMark(mark) {
-  return TRANSIENT_MARK_PATTERN.test(normalizeAnimaFragment(mark));
+  const clean = normalizeAnimaFragment(mark);
+  if (!clean) return true;
+  if (TRANSIENT_MARK_PATTERN.test(clean)) return true;
+  return !PERMANENT_ANATOMICAL_MARK_PATTERN.test(clean);
 }
 
 function normalizeMarkSignature(marks) {
@@ -381,7 +402,7 @@ function areGarmentPhrasesEquivalent(a, b) {
   let inter = 0;
   for (const w of ta) if (tb.has(w)) inter++;
   const union = new Set([...ta, ...tb]).size;
-  return inter / union >= 0.65 || (inter >= 2 && (inter === ta.size || inter === tb.size));
+  return inter / union >= 0.55 || (inter >= 2 && (inter === ta.size || inter === tb.size)) || (inter >= 1 && Math.min(ta.size, tb.size) <= 2);
 }
 
 function findCanonicalCharacterKey(characters, rawName) {
@@ -407,7 +428,7 @@ function computeOutfitSignature(outfit) {
   const p = [...(outfit.pieces || [])].map((s) => normalizeAnimaFragment(s).toLowerCase()).filter(Boolean).sort().join('|');
   const c = [...(outfit.condition_tags || [])]
     .map((s) => normalizeAnimaFragment(s).toLowerCase())
-    .filter((s) => s && !TRANSIENT_CONDITION_NOISE.has(s))
+    .filter((s) => isValidStructuralGarmentCondition(s))
     .sort()
     .join('|');
   return `${p}::${c}`;
@@ -870,12 +891,21 @@ function extractTurkishOrEnglishHairFromContext(charName, storyText) {
     const re = new RegExp(`(?:^|\\n|\\b)${escaped}[^\\n]{0,240}`, 'i');
     const m = text.match(re);
     if (m) {
-      snippet = m[0];
-      // Prefer stopping at the first sentence boundary if that sentence already mentions hair
-      const firstSentence = snippet.split(/(?<=[.!?])\s+/)[0] || snippet;
-      if (/sa[çc]|hair|sar[ıi][şs][ıi]n|kumral|blonde|brunette/i.test(firstSentence)) {
-        snippet = firstSentence;
+      const rawSnippet = m[0];
+      const sentences = rawSnippet.split(/(?<=[.!?])\s+/);
+      let charScoped = sentences[0] || rawSnippet;
+      for (let si = 1; si < sentences.length; si++) {
+        const s = sentences[si].trim();
+        if (
+          /^(?:o|onun|sa[çc](?:lar[ıi]|[ıi])?|g[öo]zleri|boyu|bedeni|v[üu]cudu|she|he|her|his|their)\b/i.test(s) ||
+          new RegExp(`^${escaped}\\b`, 'i').test(s)
+        ) {
+          charScoped += ' ' + s;
+        } else {
+          break;
+        }
       }
+      snippet = charScoped;
     }
   }
   if (!snippet) return '';
@@ -899,11 +929,11 @@ function extractTurkishOrEnglishHairFromContext(charName, storyText) {
   if (!bestRule) return '';
 
   const localWin = snippet.slice(Math.max(0, bestIdx - 32), Math.min(snippet.length, bestIdx + bestMatchLen + 14));
-  const lengthCue = /(?:bel(?:ine|e)\s*kadar|uzun)(?![a-zçğıöşü])/i.test(localWin)
+  const lengthCue = /(?:bel(?:ine|e)\s*kadar|uzun)(?!\s*boy)(?![a-zçğıöşü])/i.test(localWin)
     ? 'long '
     : /(?:omuz\s*hizas[ıi]|orta\s*uzunluk)/i.test(localWin)
       ? 'shoulder-length '
-      : /(?:^|[\s,.;:()-])k[ıi]sa(?![a-zçğıöşü])/i.test(localWin)
+      : /(?:^|[\s,.;:()-])k[ıi]sa(?!\s*boy)(?![a-zçğıöşü])/i.test(localWin)
         ? 'short '
         : '';
   const textureCue = /dalgal[ıi](?![a-zçğıöşü])/i.test(localWin)
@@ -934,6 +964,221 @@ function enrichBaseTagsWithContextHair(baseTags, charName, storyContextText) {
   return clean;
 }
 
+const DISTINCT_FEMALE_HAIR_FALLBACKS = [
+  'chestnut brown hair',
+  'silver-white hair',
+  'dark auburn hair',
+  'jet black hair',
+  'golden blonde hair',
+  'rose pink hair',
+];
+
+const DISTINCT_MALE_HAIR_FALLBACKS = [
+  'short dark brown hair',
+  'jet black hair',
+  'silver-grey hair',
+  'warm auburn hair',
+  'ash blonde hair',
+];
+
+function ensureDistinctHairColorForCharacter(baseTags, genderTag, existingCharacters = {}, selfName = '') {
+  const clean = normalizeAnimaFragment(baseTags || '');
+  if (extractHairPhrase(clean)) return clean;
+
+  const isFemale = String(genderTag || '').toLowerCase().includes('girl');
+  const pool = isFemale ? DISTINCT_FEMALE_HAIR_FALLBACKS : DISTINCT_MALE_HAIR_FALLBACKS;
+  const usedColors = Object.entries(existingCharacters || {})
+    .filter(([k]) => k !== selfName)
+    .map(([, c]) => extractHairPhrase(c?.base_tags || '').toLowerCase())
+    .filter(Boolean);
+
+  const chosen =
+    pool.find((candidate) => {
+      const coreWord = candidate.replace(/\s+hair$/i, '').split(/\s+/).pop() || candidate;
+      return !usedColors.some((u) => u.includes(coreWord));
+    }) || pool[0];
+
+  return clean ? `${chosen}, ${clean}` : chosen;
+}
+
+function parseExplicitHeightCmFromSnippet(snippet) {
+  const s = String(snippet || '');
+  if (!s) return null;
+  const cmMatch = s.match(/(?:^|[\s,.;:()-])(1[2-9]\d|2[0-3]\d)\s*(?:cm|santim|santimetre)(?![a-zçğıöşü])/i);
+  if (cmMatch) {
+    return parseInt(cmMatch[1], 10);
+  }
+  const mMatch = s.match(/(?:^|[\s,.;:()-])([12])[.,](\d{2})\s*(?:m|metre|boy|boyunda|boylar[ıi]nda)(?![a-zçğıöşü])/i);
+  if (mMatch) {
+    const val = parseInt(mMatch[1], 10) * 100 + parseInt(mMatch[2], 10);
+    if (val >= 120 && val <= 235) return val;
+  }
+  const ftMatch = s.match(/\b([4-7])\s*['’]\s*(\d{1,2})\s*(?:["”]|ft|feet)?/i);
+  if (ftMatch) {
+    const feet = parseInt(ftMatch[1], 10);
+    const inches = parseInt(ftMatch[2], 10);
+    if (inches <= 11) {
+      const val = Math.round((feet * 12 + inches) * 2.54);
+      if (val >= 120 && val <= 235) return val;
+    }
+  }
+  return null;
+}
+
+function extractHeightDescriptorFromContext(charName, storyText) {
+  const text = String(storyText || '');
+  if (!text) return '';
+  const cleanName = String(charName || '').replace(/_/g, ' ').trim();
+  let snippet = '';
+  if (cleanName) {
+    const escaped = cleanName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const re = new RegExp(`(?:^|\\n|\\b)${escaped}[^\\n]{0,300}`, 'i');
+    const m = text.match(re);
+    if (m) {
+      const rawSnippet = m[0];
+      const sentences = rawSnippet.split(/(?<=[.!?])\s+/);
+      let charScoped = sentences[0] || rawSnippet;
+      for (let si = 1; si < sentences.length; si++) {
+        const s = sentences[si].trim();
+        if (
+          /^(?:o|onun|sa[çc](?:lar[ıi]|[ıi])?|g[öo]zleri|boyu|bedeni|v[üu]cudu|she|he|her|his|their)\b/i.test(s) ||
+          new RegExp(`^${escaped}\\b`, 'i').test(s)
+        ) {
+          charScoped += ' ' + s;
+        } else {
+          break;
+        }
+      }
+      snippet = charScoped;
+    }
+  }
+  if (!snippet) return '';
+
+  const cm = parseExplicitHeightCmFromSnippet(snippet);
+  if (cm) {
+    if (cm >= 188) return `very tall ${cm}cm towering stature, large imposing frame`;
+    if (cm >= 180) return `tall ${cm}cm stature, long-legged proportions`;
+    if (cm <= 154) return `petite ${cm}cm short stature, small compact delicate frame`;
+    if (cm <= 161) return `short ${cm}cm compact stature`;
+    return `${cm}cm medium stature`;
+  }
+
+  if (/(?:devasa|dev\s*gibi|[çc]ok\s*uzun\s*boylu|heybetli|iri\s*yar[ıi]|towering|hulking|giant\s*stature|massive\s*frame)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'very tall 192cm towering stature, large imposing frame';
+  }
+  if (/(?:uzun\s*boylu|uzun\s*ve\s*yap[ıi]l[ıi]|tall\s*stature|very\s*tall|statuesque|long-legged)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'tall 186cm stature, long-legged proportions';
+  }
+  if (/(?:minyon|ufak\s*tefek|k[üu][çc][üu]k\s*yap[ıi]l[ıi]|[çc]ok\s*k[ıi]sa|k[ıi]sa\s*boylu|minik\s*beden|k[üu][çc][üu]k\s*beden|petite|tiny\s*stature|very\s*short|short\s*stature|small\s*childlike|compact\s*small\s*frame)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'petite 148cm short stature, small compact delicate frame';
+  }
+  if (/(?:k[ıi]sa\s*boy|short\s*build|short\s*girl|short\s*woman|short\s*man)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'short 156cm compact stature';
+  }
+  return '';
+}
+
+function enrichBodyTagsWithContextHeight(bodyTags, baseTags, charName, storyContextText) {
+  const cleanBody = normalizeAnimaFragment(bodyTags || '');
+  const cleanBase = normalizeAnimaFragment(baseTags || '');
+  const combined = `${cleanBody} ${cleanBase}`;
+  if (/\b(1[2-9]\d|2[0-3]\d)\s*cm\b/i.test(combined)) {
+    return cleanBody || cleanBase;
+  }
+  const directCm = parseExplicitHeightCmFromSnippet(combined);
+  if (directCm) {
+    const tag = directCm >= 186
+      ? `tall ${directCm}cm stature`
+      : directCm <= 155
+        ? `petite ${directCm}cm short stature`
+        : `${directCm}cm stature`;
+    return cleanBody ? `${tag}, ${cleanBody}` : tag;
+  }
+  const ctxHeight = extractHeightDescriptorFromContext(charName, storyContextText);
+  if (ctxHeight) {
+    return cleanBody ? `${ctxHeight}, ${cleanBody}` : ctxHeight;
+  }
+  return cleanBody || cleanBase;
+}
+
+function getCharacterHeightProfile(charObj) {
+  const combined = `${charObj?.body_sheet?.body_tags || ''} ${charObj?.base_tags || ''}`;
+  const explicitCm = parseExplicitHeightCmFromSnippet(combined);
+  const gTag = (charObj?.gender_tag || inferGenderTag(charObj?.base_tags || '')).toLowerCase();
+  const isMale = gTag.includes('boy') || gTag.includes('man') || gTag.includes('male');
+
+  let cm = explicitCm;
+  if (!cm) {
+    if (/\b(towering|hulking|giant|massive frame|very tall|heybetli|devasa)\b/i.test(combined)) {
+      cm = 192;
+    } else if (/\b(tall|long-legged|statuesque|broad shoulders|muscular build|uzun boylu)\b/i.test(combined)) {
+      cm = isMale ? 186 : 176;
+    } else if (/\b(petite|tiny|short stature|very short|small compact|small frame|delicate small|childlike|minyon|ufak tefek|young girl|little girl|tail tucked|white socks)\b/i.test(combined)) {
+      cm = 148;
+    } else if (/\b(short|compact build|kısa boylu)\b/i.test(combined)) {
+      cm = 156;
+    } else {
+      cm = isMale ? 182 : 165;
+    }
+  }
+
+  if (cm >= 188) {
+    return {
+      cm,
+      tier: 'towering',
+      shortLabel: `very tall ${cm}cm towering muscular frame`,
+      refFramingHint: `tall imposing ${cm}cm full-body studio portrait nearly filling the vertical frame with long 8-head heroic proportions`,
+    };
+  }
+  if (cm >= 178) {
+    return {
+      cm,
+      tier: 'tall',
+      shortLabel: `tall ${cm}cm broad-shouldered frame`,
+      refFramingHint: `tall ${cm}cm full-body studio portrait with long-limbed 8-head proportions`,
+    };
+  }
+  if (cm <= 154) {
+    return {
+      cm,
+      tier: 'petite',
+      shortLabel: `petite ${cm}cm short small-bodied frame`,
+      refFramingHint: `petite short-stature ${cm}cm full-body studio portrait with smaller compact 6-head proportions and generous empty studio headroom above the head to reflect short height`,
+    };
+  }
+  if (cm <= 161) {
+    return {
+      cm,
+      tier: 'short',
+      shortLabel: `short ${cm}cm compact frame`,
+      refFramingHint: `short-stature ${cm}cm full-body studio portrait with compact proportions and visible empty studio headroom above the head`,
+    };
+  }
+  return {
+    cm,
+    tier: 'average',
+    shortLabel: `${cm}cm medium-height frame`,
+    refFramingHint: `balanced ${cm}cm full-body studio portrait centered head-to-toe`,
+  };
+}
+
+function cleanLocationTitle(rawLoc) {
+  const norm = normalizeAnimaFragment(rawLoc || '');
+  if (!norm) return '';
+  // Strip verbose paragraph explanations after ' - ' or ' — ' so location title stays concise
+  const splitDash = norm.split(/\s+[-–—]\s+/);
+  if (splitDash[0] && splitDash[0].length >= 3 && splitDash[0].length <= 65) {
+    return splitDash[0].trim();
+  }
+  return norm.length > 70 ? norm.slice(0, 70).trim() : norm;
+}
+
+const STORY_EXPLICIT_OUTFIT_CHANGE_RE =
+  /(?:giy(?:di|indi|iyor|ecek|ip)|üzerine\s*(?:geçir|al)|k[ıi]yafet(?:ini|lerini)?\s*(?:de[ğg]i[şs]tir|giy|[çc][ıi]kar)|elbise(?:sini)?\s*(?:de[ğg]i[şs]tir|giy|[çc][ıi]kar)|z[ıi]rh(?:[ıi]n[ıi])?\s*(?:ku[şs]an|giy|[çc][ıi]kar)|soyun(?:du|uyor|up)|[çc][ıi]plak\s*kal|changed?\s+into|put\s+on|dressed\s+in|switched?\s+outfit|took\s+off\s+(?:her|his|their)\s+(?:clothes|dress|armor|shirt|top|skirt|trousers|pants)|stripped|undressed)/i;
+
+const STORY_EXPLICIT_OUTFIT_DAMAGE_RE =
+  /(?:y[ıi]rt(?:[ıi]ld[ıi]|[ıi]lm[ıi][şs]|t[ıi])|par[çc]ala(?:nd[ıi]|d[ıi]|nm[ıi][şs])|s[öo]k[üu]l|d[üu]ğme(?:leri|sini)?\s*(?:a[çc]|kop)|fermuar(?:[ıi]n[ıi])?\s*(?:a[çc]|indir)|s[ıi]y[ıi]r|indir(?:di|ip)|[çc][ıi]kar(?:d[ıi]|[ıi]p)|torn|ripped|shredded|tattered|unbuttoned|unzipped|pulled\s+down|pushed\s+aside|half[-\s]*off)/i;
+
 function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
   const reg = cloneRegistry(prevRegistry);
   reg.turn_count += 1;
@@ -945,9 +1190,9 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
     }
   }
 
-  const incomingLoc = normalizeAnimaFragment(delta.loc || '');
+  const incomingLoc = cleanLocationTitle(delta.loc || '');
   if (incomingLoc) {
-    if (!reg.loc || delta.location_changed === true || incomingLoc.length >= reg.loc.length + 25) {
+    if (!reg.loc || delta.location_changed === true) {
       reg.loc = incomingLoc;
     }
   }
@@ -972,8 +1217,10 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
     const hairContext = `${reg.world?.lore || ''}\n${storyContextText || ''}`;
 
     if (!charObj) {
-      const baseTags = enrichBaseTagsWithContextHair(item.base_tags || '', safeName, hairContext);
-      const bodyTags = normalizeAnimaFragment(item.body_details || baseTags);
+      const inferredGTag = inferGenderTag(item.base_tags || '', item.gender_tag || '');
+      const baseWithContextHair = enrichBaseTagsWithContextHair(item.base_tags || '', safeName, hairContext);
+      const baseTags = ensureDistinctHairColorForCharacter(baseWithContextHair, inferredGTag, reg.characters, safeName);
+      const bodyTags = enrichBodyTagsWithContextHeight(item.body_details || '', baseTags, safeName, hairContext);
       charObj = normalizeCharacterRecord(
         {
           name: safeName,
@@ -1002,13 +1249,16 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
         charObj.base_tags = enrichBaseTagsWithContextHair(item.base_tags, safeName, hairContext);
       } else if (charObj.base_tags && !extractHairPhrase(charObj.base_tags)) {
         const enriched = enrichBaseTagsWithContextHair(charObj.base_tags, safeName, `${item.base_tags || ''}\n${hairContext}`);
-        if (enriched !== charObj.base_tags) {
-          charObj.base_tags = enriched;
+        const withDistinct = ensureDistinctHairColorForCharacter(enriched, charObj.gender_tag, reg.characters, safeName);
+        if (withDistinct !== charObj.base_tags) {
+          charObj.base_tags = withDistinct;
           if (!charObj.body_sheet.image_file) charObj.body_sheet.needs_regen = true;
         }
       }
       if (!charObj.body_sheet.body_tags && (item.body_details || item.base_tags)) {
-        charObj.body_sheet.body_tags = normalizeAnimaFragment(item.body_details || item.base_tags || '');
+        charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(item.body_details || '', charObj.base_tags || item.base_tags || '', safeName, hairContext);
+      } else {
+        charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(charObj.body_sheet.body_tags, charObj.base_tags, safeName, hairContext);
       }
       if (!charObj.gender_tag || charObj.gender_tag === '1other') {
         charObj.gender_tag = inferGenderTag(charObj.base_tags || item.base_tags || '', item.gender_tag || '');
@@ -1018,42 +1268,33 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
     charObj.status = 'present';
     if (reg.loc) charObj.last_loc = reg.loc;
 
-    // 1. Body marks & injuries: split transient skin effects (blush/sweat/wet/tears) vs permanent anatomical marks
+    // 1. Body marks & injuries: split transient skin effects vs permanent anatomical marks
     const incomingBodyMarksAdd = [...(item.body_marks_add || []), ...(item.marks_add || [])];
     const incomingBodyMarksRem = [...(item.body_marks_remove || []), ...(item.marks_remove || [])];
     if (incomingBodyMarksRem.length) {
       charObj.body_sheet.permanent_marks = mergeRemoveList(charObj.body_sheet.permanent_marks, incomingBodyMarksRem);
-      charObj.body_sheet.transient_marks = mergeRemoveList(charObj.body_sheet.transient_marks, incomingBodyMarksRem);
     }
+    const turnTransAdds = [];
     if (incomingBodyMarksAdd.length) {
       const permAdds = [];
-      const transAdds = [];
       for (const mk of incomingBodyMarksAdd) {
         const cleanMk = normalizeAnimaFragment(mk);
         if (!cleanMk) continue;
-        if (isTransientBodyMark(cleanMk)) transAdds.push(cleanMk);
+        if (isTransientBodyMark(cleanMk)) turnTransAdds.push(cleanMk);
         else permAdds.push(cleanMk);
       }
       if (permAdds.length) {
         charObj.body_sheet.permanent_marks = mergeAddList(charObj.body_sheet.permanent_marks, permAdds);
       }
-      if (transAdds.length) {
-        charObj.body_sheet.transient_marks = mergeAddList(charObj.body_sheet.transient_marks, transAdds);
-      }
     }
-    charObj.marks = mergeAddList([], [...charObj.body_sheet.permanent_marks, ...charObj.body_sheet.transient_marks]);
+    // Replace transient_marks per turn so old sweat/sparks from previous turns never stick forever!
+    charObj.body_sheet.transient_marks = turnTransAdds;
+    charObj.marks = mergeAddList([], [...charObj.body_sheet.permanent_marks]);
 
-    const curPermSig = normalizeMarkSignature(charObj.body_sheet.permanent_marks).join('|');
-    const lastPermSig = normalizeMarkSignature(charObj.body_sheet.last_rendered_marks || []).join('|');
+    // CRITICAL LOCK: Once a character's body_sheet.image_file exists on disk, NEVER automatically re-generate it on regular turns
+    // unless their true monster/supernatural form is newly revealed (or user clicks manual regen in UI).
     if (!charObj.body_sheet.image_file) {
       charObj.body_sheet.needs_regen = true;
-    } else if (curPermSig !== lastPermSig) {
-      const curList = normalizeMarkSignature(charObj.body_sheet.permanent_marks);
-      const lastList = normalizeMarkSignature(charObj.body_sheet.last_rendered_marks || []);
-      const hadAll = curList.every((m) => lastList.some((lm) => areGarmentPhrasesEquivalent(m, lm)));
-      if (!hadAll || curList.length !== lastList.length) {
-        charObj.body_sheet.needs_regen = true;
-      }
     }
 
     // 2. Accessories (tracked cleanly without triggering full outfit image regeneration)
@@ -1064,8 +1305,8 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
       charObj.accessories = mergeAddList(charObj.accessories, item.accessories_add);
     }
 
-    // 3. Wardrobe & Outfit Action handling
-    const action =
+    // 3. Wardrobe & Outfit Action handling (with strict anti-redundant-regen lock for existing characters)
+    let action =
       item.outfit_action ||
       (item.outfit_changed_completely ? 'new_outfit' : isNewChar && item.wear_set?.length ? 'new_outfit' : 'keep');
 
@@ -1076,6 +1317,23 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
     const incomingWearSet = rawIncomingWearSet.length > 0
       ? ensureCompleteFootwear(rawIncomingWearSet, charObj, outfitContextText)
       : [];
+
+    const hasExistingWardrobe = !isNewChar && Object.keys(charObj.wardrobe || {}).length > 0;
+    if (hasExistingWardrobe && (action === 'new_outfit' || action === 'switch_outfit')) {
+      const matchedExistingId = findMatchingOutfitId(charObj, item.outfit_label, incomingWearSet);
+      if (matchedExistingId && charObj.wardrobe[matchedExistingId]) {
+        charObj.active_outfit_id = matchedExistingId;
+        charObj.is_nude = false;
+        charObj.wear = [...charObj.wardrobe[matchedExistingId].pieces];
+        action = 'keep';
+      } else if (!STORY_EXPLICIT_OUTFIT_CHANGE_RE.test(storyContextText || '') && !charObj.is_nude && charObj.active_outfit_id) {
+        // LLM re-summarized the current outfit as "new_outfit" even though no clothing change occurred in the story! Lock to current outfit.
+        action = 'keep';
+      }
+    }
+    if (hasExistingWardrobe && action === 'modify' && !STORY_EXPLICIT_OUTFIT_DAMAGE_RE.test(storyContextText || '') && !STORY_EXPLICIT_OUTFIT_CHANGE_RE.test(storyContextText || '')) {
+      action = 'keep';
+    }
 
     if (action === 'undress_nude') {
       charObj.is_nude = true;
@@ -1173,22 +1431,29 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
       }
     }
 
-    // Apply piece edits ONLY when outfit_action is not 'keep' (prevents false regeneration on unchanged outfits!)
-    const allowPieceEdits = action === 'modify' || action === 'new_outfit' || action === 'switch_outfit';
+    // Apply piece and structural condition deltas ONLY when action === 'modify' (never when action === 'keep'!)
+    const allowPieceEdits = action === 'modify';
     const hasPieceDelta = allowPieceEdits && (
       (Array.isArray(item.wear_remove) && item.wear_remove.length > 0) ||
       (Array.isArray(item.wear_add) && item.wear_add.length > 0)
     );
-    const condAddsClean = (item.outfit_condition_add || [])
-      .map(normalizeAnimaFragment)
-      .filter((s) => s && !TRANSIENT_CONDITION_NOISE.has(s.toLowerCase()));
+    const condAddsClean = allowPieceEdits
+      ? (item.outfit_condition_add || [])
+          .map(normalizeAnimaFragment)
+          .filter((s) => isValidStructuralGarmentCondition(s))
+      : [];
     const hasCondDelta =
-      condAddsClean.length > 0 ||
-      (Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length > 0);
+      allowPieceEdits && (
+        condAddsClean.length > 0 ||
+        (Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length > 0)
+      );
 
     if (!charObj.is_nude && charObj.species !== 'other' && (hasPieceDelta || hasCondDelta || charObj.active_outfit_id)) {
       if (charObj.active_outfit_id || hasPieceDelta || hasCondDelta) {
         const activeOutfit = ensureActiveOutfit(charObj, item.outfit_label || 'Aktif Kıyafet');
+        // Clean out any legacy body/sweat/hair noise from condition_tags without triggering a regen
+        activeOutfit.condition_tags = (activeOutfit.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
+
         if (allowPieceEdits && Array.isArray(item.wear_remove) && item.wear_remove.length) {
           activeOutfit.pieces = mergeRemoveList(activeOutfit.pieces, item.wear_remove);
         }
@@ -1196,7 +1461,7 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
           const cleanAdds = item.wear_add.filter((w) => !/^(nude|none|bare)$/i.test(w));
           activeOutfit.pieces = mergeAddList(activeOutfit.pieces, cleanAdds);
         }
-        if (Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length) {
+        if (allowPieceEdits && Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length) {
           activeOutfit.condition_tags = mergeRemoveList(activeOutfit.condition_tags, item.outfit_condition_remove);
         }
         if (condAddsClean.length) {
@@ -1212,7 +1477,9 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
         } else {
           charObj.wear = [...activeOutfit.pieces];
           const sig = computeOutfitSignature(activeOutfit);
-          if (!activeOutfit.current_image_file || (activeOutfit.last_rendered_signature && sig !== activeOutfit.last_rendered_signature)) {
+          if (!activeOutfit.current_image_file) {
+            activeOutfit.needs_regen = true;
+          } else if ((hasPieceDelta || hasCondDelta) && activeOutfit.last_rendered_signature && sig !== activeOutfit.last_rendered_signature) {
             activeOutfit.needs_regen = true;
           }
         }
@@ -1343,6 +1610,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
   const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
     .map(normalizeAnimaFragment)
     .filter(Boolean);
+  const heightProfile = getCharacterHeightProfile(charObj);
   const fallbackNounDesc = noun === 'woman'
     ? 'young adult woman, defined facial features, chestnut brown hair, expressive eyes, natural fair skin, balanced proportional female build'
     : noun === 'man'
@@ -1360,8 +1628,8 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
     const prompt = existingRefImage
-      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference of one ${noun}${hairLead}. Keep the exact same ${noun} from <image1> with identical face, ${hairPhrase ? `exact ${hairPhrase}` : 'hair color, hairstyle'}, eyes, skin tone, and body proportions. Appearance: ${faceDesc}.${hairEmphasis} Single full-body front studio portrait, standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned, completely nude and unclothed bare skin without underwear or censoring, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference. Single full-body front studio reference portrait of one ${noun}${hairLead} (${faceDesc}).${hairEmphasis} Standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed bare skin, visible anatomically accurate nudity without any underwear or censoring. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference of one ${noun}${hairLead} (${heightProfile.shortLabel}). Keep the exact same ${noun} from <image1> with identical face, ${hairPhrase ? `exact ${hairPhrase}` : 'hair color, hairstyle'}, eyes, skin tone, and ${heightProfile.shortLabel}. Appearance: ${faceDesc}.${hairEmphasis} ${heightProfile.refFramingHint}, standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned, completely nude and unclothed bare skin without underwear or censoring, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference. ${heightProfile.refFramingHint} of one ${noun}${hairLead} (${faceDesc}).${hairEmphasis} Standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed bare skin, visible anatomically accurate nudity without any underwear or censoring. Stature & body build: ${heightProfile.shortLabel}, ${bodyDesc}.${marksSentence}${formSentence} Single figure only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
@@ -1381,7 +1649,8 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     gTag,
     'solo',
     hairPhrase,
-    'single character only, single full-body front studio reference portrait, standing naturally facing viewer, centered head-to-toe',
+    heightProfile.shortLabel,
+    `single character only, ${heightProfile.refFramingHint}, standing naturally facing viewer`,
     'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even studio lighting',
     `a ${noun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
@@ -1404,6 +1673,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
   const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
+  const heightProfile = getCharacterHeightProfile(charObj);
   const charDesc = normalizeAnimaFragment(charObj.base_tags || charObj.body_sheet?.body_tags || '');
   const hairPhrase = extractHairPhrase(charDesc);
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
@@ -1420,8 +1690,8 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
 
   if (cfg.engineMode !== 'anima') {
     const prompt = bodyOrOutfitRefImage
-      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun}${hairPhrase ? ` with ${hairPhrase}` : ''} from <image1> head-to-toe in this complete outfit: ${piecesText}${accText}${condText}.${footwearEditClause} Strictly preserve the exact face, ${hairLockPhrase}, eye color, skin tone, and body proportions of the person in <image1> without changing their identity or darkening their hair. Single full-body front view standing straight with natural human anatomy (two arms, two legs), centered head-to-toe showing full feet/footwear on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun}${hairPhrase ? ` with distinct ${hairPhrase}` : ''} (${charDesc}) wearing complete head-to-toe attire: ${piecesText}${accText}${condText}. Standing straight facing the camera with natural human anatomy, centered head-to-toe showing full feet/footwear on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun}${hairPhrase ? ` with ${hairPhrase}` : ''} (${heightProfile.shortLabel}) from <image1> head-to-toe in this complete outfit: ${piecesText}${accText}${condText}.${footwearEditClause} Strictly preserve the exact face, ${hairLockPhrase}, eye color, skin tone, and ${heightProfile.shortLabel} of the person in <image1> without changing their identity or darkening their hair. ${heightProfile.refFramingHint}, standing straight with natural human anatomy (two arms, two legs) showing full feet/footwear on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. ${heightProfile.refFramingHint} of one ${noun}${hairPhrase ? ` with distinct ${hairPhrase}` : ''} (${heightProfile.shortLabel}, ${charDesc}) wearing complete head-to-toe attire: ${piecesText}${accText}${condText}. Standing straight facing the camera with natural human anatomy, showing full feet/footwear on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
@@ -1441,7 +1711,8 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     gTag,
     'solo',
     hairPhrase,
-    'single character only, single full-body front view standing straight, centered composition, plain solid light grey studio background, clean even lighting, full head-to-toe portrait',
+    heightProfile.shortLabel,
+    `single character only, ${heightProfile.refFramingHint}, plain solid light grey studio background, clean even lighting`,
     bodyOrOutfitRefImage ? `matching exact face, ${hairLockPhrase}, eyes and body proportions from reference image wearing one exact outfit` : '',
     `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${piecesText}${accText}${condText})`,
   ].filter(Boolean);
@@ -1525,7 +1796,7 @@ const PASS2_EXTRACTION_SCHEMA = {
           interaction_mode: { type: 'string', enum: ['separate', 'unified_contact'] },
           gaze_direction: { type: 'string' },
           safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
-          characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2 },
+          characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 4 },
           spatial_layout: { type: 'string' },
           action_expression: { type: 'string' },
           background_details: { type: 'string' },
@@ -1594,7 +1865,7 @@ const DIRECTOR_JSON_SCHEMA = {
             interaction_mode: { type: 'string', enum: ['separate', 'unified_contact'] },
             gaze_direction: { type: 'string' },
             safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
-            characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2 },
+            characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 4 },
             spatial_layout: { type: 'string' },
             action_expression: { type: 'string' },
             background_details: { type: 'string' },
@@ -1660,7 +1931,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
   const knownSummary = Object.values(prevReg.characters || {})
     .map((c) => {
       const wardLabels = Object.values(c.wardrobe || {}).map((w) => `${w.label} (${w.pieces.join(', ')})`).join('; ');
-      return `${c.name}: gender=${c.gender_tag}, locked_base="${c.base_tags}", nude=${Boolean(c.is_nude)}, active_outfit="${c.active_outfit_id ? c.wardrobe[c.active_outfit_id]?.label || '' : 'none'}", current_wear=[${(c.wear || []).join(', ')}], wardrobe=[${wardLabels}], accessories=[${(c.accessories || []).join(', ')}], body_marks=[${(c.marks || []).join(', ')}], props=[${(c.props || []).join(', ')}], status=${c.status}`;
+      return `${c.name}: gender=${c.gender_tag}, locked_base="${c.base_tags}", body="${c.body_sheet?.body_tags || ''}", nude=${Boolean(c.is_nude)}, active_outfit="${c.active_outfit_id ? c.wardrobe[c.active_outfit_id]?.label || '' : 'none'}", current_wear=[${(c.wear || []).join(', ')}], wardrobe=[${wardLabels}], accessories=[${(c.accessories || []).join(', ')}], body_marks=[${(c.marks || []).join(', ')}], props=[${(c.props || []).join(', ')}], status=${c.status}`;
     })
     .join('\n');
 
@@ -1688,21 +1959,21 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           'All visual text fields inside JSON MUST be in rich, vivid, concrete, literal English (world_lore_summary, outfit_label, and episode_fact may be in Turkish or English).',
           'Strict Stability Rules (CRITICAL — DO NOT BREAK):',
           '1. EXACT CHARACTER NAMES: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename e.g. Selin_Yilmaz -> Selin).',
-          '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary.',
-          '3. BODY DETAILS & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — NEVER default to black/dark hair when another color is given!), followed by exact eye color, facial features, and skin tone. Fill body_details with physical build/proportions/height (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
-          '4. WARDROBE LOCK: If a character is ALREADY wearing their active outfit and did NOT change/add/remove/tear clothes, set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Do NOT re-word or repeat already worn clothes in wear_add! Only set "new_outfit" on first appearance or a genuinely new outfit; "switch_outfit" when changing into an existing wardrobe item; "modify" only if torn/soaked/stained/stripped a garment; "undress_nude" when stripped completely nude.',
+          '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (e.g. "Berk\'s Private Room" — do NOT append long explanations to loc).',
+          '3. BODY DETAILS, HEIGHT/STATURE & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, species traits (e.g. animal ears/tail), and skin tone. In body_details, ALWAYS include explicit height/stature (e.g. "tall 190cm towering muscular build" or "average 165cm slim curvy build" or "petite 148cm short small-framed build") and physical proportions (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
+          '4. STRICT WARDROBE LOCK (NO REDUNDANT REGENERATION): If a known character is ALREADY wearing their active outfit and did NOT explicitly put on new clothes, take off clothes, or have their clothes torn/ripped in this turn, you MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL COMPLETELY EMPTY! NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
           '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
-          '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar, wound, tattoo, bruise, or burn appeared.',
-          '6. ANATOMICALLY COHERENT CAMERA & POSE DIRECTOR (NATURAL HUMAN GEOMETRY FIRST):',
-          '   - Set location_changed=false if remaining in PREVIOUS LOC. ALWAYS populate rich, concrete background_details (architecture, floor texture, walls, atmosphere, environmental props, lighting) — NEVER leave background_details generic or white/blank.',
-          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder.',
-          '   - STRICT GEOMETRY FORBIDDEN RULES: NEVER choose "from-behind" if characters\' faces, expressions, smiles, smirks, kissing, or eye contact are described (prevents 180-degree backwards twisted necks and backwards arms!). NEVER choose "over-the-shoulder" for a solo character. NEVER choose "top-down", "dutch-tilt", or "over-the-shoulder" for carries, hugs, grappling, or sexual/intimate positions!',
-          '   - SINGLE FROZEN INSTANT & ZERO MULTI-POSE CONTRADICTION (ANTI-DOUBLE-TORSO RULE): A scene image is ONE single 1/1000s freeze-frame photograph. NEVER write two different postures for the same character (FORBIDDEN: writing "lying on the sacks/bed" in spatial_layout and "sitting up / upright" in action_expression, or writing "lying down, sitting up" — that causes the diffusion model to draw two heads and two torsos of the same character!). Put EACH character\'s ONE single final body posture and room placement ONLY in spatial_layout (choose EITHER lying down OR sitting up OR kneeling OR standing — never both). Put ONLY facial expressions, eye state (eyes closed/open), hand placement, and emotional cues in action_expression WITHOUT repeating or changing body posture!',
-          '   - NATURAL HUMAN ANATOMY & SPATIAL SEPARATION: Every character has strictly 1 head, 1 torso, 2 arms, 2 hands, and 2 legs. When interaction_mode="separate", keep the two characters in clearly distinct left/right zones so their legs and boots NEVER cross over or intersect in the middle.',
+          '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
+          '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), ANTI-CLONE & CONCISE POSE DIRECTOR:',
+          '   - EXACT SCENE CHARACTER SYNC: List EVERY character visible in the scene inside scene.characters (1 to 4 characters). EVERY character named in spatial_layout, action_expression, or gaze_direction MUST be listed in scene.characters — neither more nor fewer!',
+          '   - CONCISE NON-REDUNDANT SCENE TEXT: Because character reference images already carry clothing and hair, keep spatial_layout (1-2 short sentences describing where each character is positioned, their ONE frozen posture, and relative height/size difference) and action_expression (1-2 short sentences describing facial expressions, eye state, and hand actions) concise and direct.',
+          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, prefer shot_type="wide" or "medium".',
+          '   - STRICT GEOMETRY FORBIDDEN RULES: NEVER choose "from-behind" if characters\' faces, expressions, smiles, smirks, kissing, or eye contact are described. NEVER choose "over-the-shoulder" for a solo character or 3+ characters. NEVER choose "top-down", "dutch-tilt", or "over-the-shoulder" for carries, hugs, grappling, or sexual/intimate positions!',
+          '   - SINGLE FROZEN INSTANT & ZERO MULTI-POSE CONTRADICTION (ANTI-DOUBLE-TORSO RULE): A scene image is ONE single 1/1000s freeze-frame photograph. NEVER write two different postures for the same character (FORBIDDEN: writing "lying on the sacks/bed" in spatial_layout and "sitting up / upright" in action_expression). Put EACH character\'s ONE single final body posture and room placement ONLY in spatial_layout. Put ONLY facial expressions, eye state, hand placement, and emotional cues in action_expression WITHOUT repeating or changing body posture!',
           '   - PHYSICAL INTERACTIONS & CARRIES: Whenever characters touch, hug, carry in arms (princess/bridal carry), ride on shoulders, piggyback, pin against a wall, grapple, kiss, or perform explicit/intimate physical contact, set interaction_mode="unified_contact" and describe clean, physically plausible interlocking body mechanics in spatial_layout & action_expression.',
-          '7. MANDATORY USER CHARACTER VISUALS & DEFAULT MALE GENDER: Whenever USER CHARACTER NAME appears in the cast, lore, user action, or story scene and is NOT yet in KNOWN CHARACTERS, NEVER omit them and NEVER leave their base_tags/body_details/wear_set empty — even if the story says "(Kullanıcı tarafından belirlenecek karakter özellikleri)", "(Kullanıcı tarafından belirlenecek detaylar için boş bırakıldı.)", "(Senin seçimin)", or "(Oyuncunun kontrol ettiği karakter)"! Extract from USER PERSONA or story text if present; otherwise invent a concrete, vivid, genre-appropriate appearance (gender_tag, base_tags, body_details) and ONE cohesive starting outfit (outfit_label + wear_set with 3-4 garments) fitting the world lore so they receive a Body Reference Sheet and Wardrobe Card just like NPCs.',
-          '8. DEFAULT PROTAGONIST GENDER = MALE (1boy): Unless USER PERSONA, USER ACTION, or the user character\'s own profile explicitly states USER CHARACTER NAME is female/woman/girl (kadın/kız/bayan/woman/girl/female), ALWAYS set USER CHARACTER NAME\'s gender_tag="1boy" and describe male appearance & male clothing (NEVER guess 1girl or 1other from female companions).',
-          '9. ZERO CENSORSHIP & CLEAN EXPLICIT SEXUAL CHOREOGRAPHY: Never soften, omit, or hide nudity, erotic tension, sexual acts, penetration, oral sex, cleavage, body exposure, violence, or mature dark themes. Whenever a sexual/intimate act occurs: (a) name ONE clear classic position (e.g., missionary on bed, cowgirl straddling facing partner, doggy style on hands and knees, standing against wall, kneeling oral sex), (b) specify exact pelvis/hip alignment, leg positions, and where BOTH hands of EACH partner rest, (c) set interaction_mode="unified_contact", shot_type="medium" or "wide", camera_angle="three-quarter-side" or "eye-level-profile" (or "high-angle" for bed missionary/cowgirl) so both bodies are cleanly separated and anatomically coherent, (d) set safety="explicit" and outfit_action="undress_nude" when clothes are removed.',
+          '7. MANDATORY USER CHARACTER VISUALS & DEFAULT MALE GENDER: Whenever USER CHARACTER NAME appears in the cast, lore, user action, or story scene and is NOT yet in KNOWN CHARACTERS, NEVER omit them and NEVER leave their base_tags/body_details/wear_set empty — even if the story says "(Kullanıcı tarafından belirlenecek karakter özellikleri)"! Extract from USER PERSONA or story text if present; otherwise invent a concrete, vivid, genre-appropriate appearance (gender_tag, base_tags, body_details with tall/athletic stature) and ONE cohesive starting outfit (outfit_label + wear_set with 3-4 garments) fitting the world lore.',
+          '8. DEFAULT PROTAGONIST GENDER = MALE (1boy): Unless USER PERSONA, USER ACTION, or the user character\'s own profile explicitly states USER CHARACTER NAME is female/woman/girl (kadın/kız/bayan/woman/girl/female), ALWAYS set USER CHARACTER NAME\'s gender_tag="1boy" and describe male appearance & male clothing.',
+          '9. ZERO CENSORSHIP & CLEAN EXPLICIT SEXUAL CHOREOGRAPHY: Never soften, omit, or hide nudity, erotic tension, sexual acts, penetration, oral sex, cleavage, body exposure, violence, or mature dark themes. Whenever a sexual/intimate act occurs: (a) name ONE clear classic position (e.g., missionary on bed, cowgirl straddling facing partner, doggy style on hands and knees, standing against wall, kneeling oral sex), (b) specify exact pelvis/hip alignment, leg positions, and where BOTH hands of EACH partner rest, (c) set interaction_mode="unified_contact", shot_type="medium" or "wide", camera_angle="three-quarter-side" or "eye-level-profile" (or "high-angle" for bed missionary/cowgirl), (d) set safety="explicit" and outfit_action="undress_nude" when clothes are removed.',
         ].join('\n'),
       },
       {
@@ -2204,17 +2475,69 @@ function buildGenderCounts(charNames, characters) {
   const entries = Object.entries(counts);
   if (!entries.length) return 'solo';
   const total = entries.reduce((sum, [, n]) => sum + n, 0);
-  const tags = entries.map(([label, n]) => `${n}${label}`);
+  const tags = entries.map(([label, n]) => `${n}${label}${n > 1 && !label.endsWith('s') ? 's' : ''}`);
   if (total === 1) tags.push('solo');
   return tags.join(', ');
+}
+
+function resolveSceneActiveCharacters(scene, reg, maxChars = 4) {
+  const characters = reg?.characters || {};
+  const allKeys = Object.keys(characters);
+  if (!allKeys.length) return [];
+
+  const result = [];
+  const seen = new Set();
+
+  for (const rawName of scene?.characters || []) {
+    const key = findCanonicalCharacterKey(characters, rawName) || rawName;
+    if (characters[key] && !seen.has(key)) {
+      seen.add(key);
+      result.push(key);
+    }
+  }
+
+  // Auto-recover any known character from reg.characters whose name is explicitly written in spatial_layout, action_expression, or gaze_direction!
+  // This prevents the bug where the LLM mentions a 3rd/4th character (e.g. Mina) in the pose text but omits them from scene.characters.
+  const combinedSceneText = `${scene?.spatial_layout || ''} ${scene?.action_expression || ''} ${scene?.gaze_direction || ''}`;
+  if (combinedSceneText.trim()) {
+    const mentionedExtras = [];
+    for (const key of allKeys) {
+      if (seen.has(key)) continue;
+      const cleanName = normalizeAnimaFragment(key);
+      const firstWord = cleanName.split(/\s+/)[0] || cleanName;
+      if (!firstWord || firstWord.length < 2) continue;
+      const escapedFull = cleanName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+      const escapedFirst = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+      const pattern = escapedFull !== escapedFirst ? `(?:${escapedFull}|${escapedFirst})` : escapedFirst;
+      const re = new RegExp(`(?:^|[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ])(${pattern})(?![a-zA-Z0-9çğıöşüÇĞİÖŞÜ])`, 'i');
+      const m = combinedSceneText.match(re);
+      if (m && typeof m.index === 'number') {
+        mentionedExtras.push({ key, idx: m.index });
+      }
+    }
+    mentionedExtras
+      .sort((a, b) => a.idx - b.idx)
+      .forEach((item) => {
+        if (!seen.has(item.key)) {
+          seen.add(item.key);
+          result.push(item.key);
+        }
+      });
+  }
+
+  return result.slice(0, maxChars);
 }
 
 function describeCharacterTraitsOnly(charObj, shot) {
   const isCloseUp = shot === 'close-up';
   const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
-  const details = [];
+  const heightProfile = getCharacterHeightProfile(charObj);
+  const details = [heightProfile.shortLabel];
 
   if (charObj.base_tags) details.push(charObj.base_tags);
+  if (charObj.body_sheet?.body_tags && charObj.body_sheet.body_tags !== charObj.base_tags) {
+    details.push(charObj.body_sheet.body_tags);
+  }
   if (activeForm) details.push(activeForm);
 
   const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
@@ -2231,14 +2554,16 @@ function describeCharacterTraitsOnly(charObj, shot) {
       } else {
         details.push(`wearing ${activePieces.join(', ')}`);
       }
-      if (activeOutfit?.condition_tags?.length) {
-        details.push(activeOutfit.condition_tags.join(', '));
+      const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
+      if (validConds.length) {
+        details.push(validConds.join(', '));
       }
     }
   }
 
   if (charObj.accessories?.length) details.push(`adorned with ${charObj.accessories.join(', ')}`);
-  if (charObj.marks?.length) details.push(charObj.marks.join(', '));
+  const permMarks = (charObj.body_sheet?.permanent_marks || charObj.marks || []).filter((m) => !isTransientBodyMark(m));
+  if (permMarks.length) details.push(permMarks.join(', '));
   if (charObj.props?.length) details.push(`holding ${charObj.props.join(', ')}`);
 
   return details
@@ -2246,6 +2571,95 @@ function describeCharacterTraitsOnly(charObj, shot) {
     .filter(Boolean)
     .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
     .join(', ');
+}
+
+function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false) {
+  if (!hasRefImage) {
+    return describeCharacterTraitsOnly(charObj, shot);
+  }
+  const isCloseUp = shot === 'close-up';
+  const heightProfile = getCharacterHeightProfile(charObj);
+  const baseAndBody = `${charObj.base_tags || ''}, ${charObj.body_sheet?.body_tags || ''}`;
+  const hairPhrase = extractHairPhrase(baseAndBody);
+  const eyeMatch = baseAndBody.match(/\b((?:amber|golden|emerald\s+green|green|blue|sapphire|crimson|red|violet|purple|hazel|brown|dark|grey|silver|heterochromia)\s+eyes)\b/i);
+  const speciesMatch = baseAndBody.match(/\b((?:cat|fox|wolf|dog|animal|elf|demon|dragon|fluffy|pointed)\s+(?:ears|tail|horns|wings)(?:\s+and\s+[a-z\s]+(?:tail|ears|horns|wings))?|\btail\b)/i);
+  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
+
+  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
+  const activePieces = activeOutfit ? activeOutfit.pieces : charObj.wear;
+  let outfitSummary = '';
+  if (charObj.species !== 'other') {
+    if (charObj.is_nude || (activePieces?.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
+      outfitSummary = 'completely nude';
+    } else if (activePieces?.length) {
+      const piecesToUse = (isCloseUp
+        ? activePieces.filter((w) => !/\b(boots|shoes|heels|sandals|sneakers|greaves|socks|stockings|footwear)\b/i.test(w))
+        : activePieces).slice(0, 2);
+      if (piecesToUse.length) {
+        outfitSummary = `wearing ${piecesToUse.join(', ')}`;
+      }
+      const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
+      if (validConds.length) {
+        outfitSummary += ` (${validConds.join(', ')})`;
+      }
+    }
+  }
+
+  return [
+    heightProfile.shortLabel,
+    hairPhrase,
+    eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '',
+    speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '',
+    activeForm ? normalizeAnimaFragment(activeForm) : '',
+    outfitSummary,
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+function buildRelativeHeightClause(activeNames = [], characters = {}) {
+  if (activeNames.length < 2) return '';
+  const profiles = activeNames
+    .map((name) => {
+      const c = characters[name];
+      if (!c) return null;
+      return { name, ...getCharacterHeightProfile(c) };
+    })
+    .filter(Boolean);
+  if (profiles.length < 2) return '';
+
+  const sorted = [...profiles].sort((a, b) => b.cm - a.cm);
+  const tallest = sorted[0];
+  const shortest = sorted[sorted.length - 1];
+  const diff = tallest.cm - shortest.cm;
+  if (diff < 8) return '';
+
+  if (sorted.length === 2) {
+    const landmark = diff >= 24
+      ? `; ${shortest.name} has a much smaller body scale (head reaches only to ${tallest.name}'s chest/shoulder level when standing)`
+      : diff >= 12
+        ? `; ${shortest.name} is about a head shorter with a smaller frame than ${tallest.name}`
+        : '';
+    return `Height & Body Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier} frame) is visibly taller and larger-proportioned than ${shortest.name} (${shortest.cm}cm ${shortest.tier} frame)${landmark}.`;
+  }
+
+  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm ${p.tier})`).join(' > ');
+  return `Height & Body Scale Hierarchy: Strictly enforce relative body sizes (${hierarchy}) — ${tallest.name} (${tallest.cm}cm) has the tallest and largest frame, while ${shortest.name} (${shortest.cm}cm) is the shortest and smallest with a compact head-and-torso scale.`;
+}
+
+function buildDistinctIdentityClause(activeNames = [], characters = {}) {
+  if (activeNames.length < 2) return '';
+  const items = activeNames
+    .map((name) => {
+      const c = characters[name];
+      if (!c) return '';
+      const hp = extractHairPhrase(c.base_tags || '') || 'distinct hair';
+      const prof = getCharacterHeightProfile(c);
+      return `${name} has ${hp} (${prof.cm}cm)`;
+    })
+    .filter(Boolean);
+  if (items.length < 2) return '';
+  return `Anti-Clone Identity Lock: ${items.join(' vs. ')} — never copy one character's hair color, face, or outfit onto another character.`;
 }
 
 function describeCharacterForScene(charObj, shot) {
@@ -2273,7 +2687,6 @@ function detectClausePostureCategory(clause) {
 function neutralizeConflictingPosturesInClause(clause, dominantCat) {
   let out = String(clause || '');
   if (!out || !dominantCat) return out;
-  // Strip sequential multi-pose transitions first
   out = out
     .replace(/\b(?:and\s+then|then)\s+(?:sits|sitting|sat|stands|standing|stood)\s+up\b/gi, 'and resting')
     .replace(/\bhalf[-\s]*sitting,?\s*half[-\s]*lying\b/gi, 'reclining')
@@ -2428,16 +2841,16 @@ function reconcileSingleFramePose(layoutRaw, actionRaw, activeNames = [], charac
 function buildSceneCountNegativeTags(activeNames = [], characters = {}, isContact = false) {
   let femaleCount = 0;
   let maleCount = 0;
-  const femaleHairs = [];
+  const allHairs = [];
 
   for (const name of activeNames) {
     const c = characters[name];
     if (!c) continue;
     const g = (c.gender_tag || inferGenderTag(c.base_tags || '')).toLowerCase();
+    const hp = extractHairPhrase(c.base_tags || '').toLowerCase();
+    if (hp) allHairs.push(hp);
     if (g.includes('girl') || g.includes('woman') || g.includes('female')) {
       femaleCount++;
-      const hp = extractHairPhrase(c.base_tags || '').toLowerCase();
-      if (hp) femaleHairs.push(hp);
     } else if (g.includes('boy') || g.includes('man') || g.includes('male')) {
       maleCount++;
     }
@@ -2466,9 +2879,10 @@ function buildSceneCountNegativeTags(activeNames = [], characters = {}, isContac
     'twisted neck',
   ];
 
-  if (activeNames.length <= 1) {
+  const totalCount = activeNames.length;
+  if (totalCount <= 1) {
     tags.push('2people', '3people', 'multiple people', 'two people', 'second person', 'duo', 'couple', 'crowd');
-  } else if (activeNames.length === 2) {
+  } else if (totalCount === 2) {
     tags.push(
       '3people',
       '4people',
@@ -2479,34 +2893,92 @@ function buildSceneCountNegativeTags(activeNames = [], characters = {}, isContac
       'twins',
       'identical outfits',
       'cloned face',
+      'cloned hair',
       'swapped clothes',
       'merged heads',
       'fused bodies',
       'fused limbs',
-      'tangled limbs'
+      'tangled limbs',
+      'same height'
     );
     if (!isContact) {
       tags.push('overlapping legs', 'tangled legs', 'intersecting limbs', 'merged legs');
     }
-  }
-
-  if (femaleCount === 1) {
-    tags.push('2girls', '3girls', 'multiple girls', 'two women', 'two females', 'duplicate woman', 'cloned woman');
-    if (femaleHairs[0] && /blonde|blond|golden/i.test(femaleHairs[0])) {
-      tags.push('two blondes', 'two blonde women');
-    } else if (femaleHairs[0] && /red|crimson|scarlet|ginger|copper/i.test(femaleHairs[0])) {
-      tags.push('two redheads', 'two red-haired women');
-    } else if (femaleHairs[0] && /silver|white/i.test(femaleHairs[0])) {
-      tags.push('two silver-haired women', 'two white-haired women');
+  } else if (totalCount === 3) {
+    tags.push(
+      '2people',
+      '4people',
+      '5people',
+      'four people',
+      'fourth person',
+      'extra person',
+      'only two people',
+      'missing character',
+      'crowd',
+      'twins',
+      'cloned character',
+      'cloned face',
+      'cloned hair',
+      'identical faces',
+      'identical outfits',
+      'same height',
+      'merged heads',
+      'fused bodies',
+      'fused limbs'
+    );
+    if (!isContact) {
+      tags.push('overlapping legs', 'tangled legs', 'intersecting limbs');
     }
-  } else if (femaleCount === 0 && activeNames.length > 0) {
-    tags.push('1girl', '2girls', 'woman', 'female');
+  } else if (totalCount >= 4) {
+    tags.push(
+      '5people',
+      '6people',
+      'five people',
+      'extra person',
+      'crowd',
+      'twins',
+      'cloned character',
+      'cloned face',
+      'cloned hair',
+      'identical faces',
+      'identical outfits',
+      'same height',
+      'fused bodies'
+    );
   }
 
-  if (maleCount === 1) {
-    tags.push('2boys', '3boys', 'multiple boys', 'two men', 'two males', 'duplicate man', 'cloned man');
-  } else if (maleCount === 0 && activeNames.length > 0) {
+  if (femaleCount === 0 && totalCount > 0) {
+    tags.push('1girl', '2girls', 'woman', 'female');
+  } else if (femaleCount === 1) {
+    tags.push('2girls', '3girls', 'multiple girls', 'two women', 'two females', 'duplicate woman', 'cloned woman');
+  } else if (femaleCount === 2) {
+    tags.push('3girls', '4girls', 'three girls', 'three women', 'duplicate woman', 'cloned woman', 'identical girls', 'twin girls');
+  } else if (femaleCount === 3) {
+    tags.push('4girls', '5girls', 'four girls', 'four women', 'duplicate woman', 'cloned woman', 'identical girls');
+  }
+
+  if (maleCount === 0 && totalCount > 0) {
     tags.push('1boy', '2boys', 'man', 'male');
+  } else if (maleCount === 1) {
+    tags.push('2boys', '3boys', 'multiple boys', 'two men', 'two males', 'duplicate man', 'cloned man');
+  } else if (maleCount === 2) {
+    tags.push('3boys', '4boys', 'three boys', 'three men', 'duplicate man', 'cloned man', 'identical men');
+  }
+
+  // Anti-clone hair color locks: if only 1 active character has blonde/red/silver hair in a multi-character scene, forbid 2 blondes/redheads/silvers!
+  if (totalCount >= 2) {
+    const blondeCount = allHairs.filter((h) => /blonde|blond|golden|platinum/i.test(h)).length;
+    const redCount = allHairs.filter((h) => /red|crimson|scarlet|ginger|copper/i.test(h)).length;
+    const silverCount = allHairs.filter((h) => /silver|white/i.test(h)).length;
+    if (blondeCount === 1) {
+      tags.push('two blondes', 'two blonde women', 'two blonde girls', 'cloned blonde hair', 'matching blonde hair');
+    }
+    if (redCount === 1) {
+      tags.push('two redheads', 'two red-haired women', 'cloned red hair');
+    }
+    if (silverCount === 1) {
+      tags.push('two silver-haired women', 'two white-haired women', 'cloned white hair');
+    }
   }
 
   return `, ${tags.join(', ')}`;
@@ -2555,14 +3027,12 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
   const combined = `${scene?.spatial_layout || ''} ${scene?.action_expression || ''} ${scene?.gaze_direction || ''}`.toLowerCase();
   const describesFacesOrFront = /\b(smirk|smile|smiling|eyes|gaze|looking at (?:each other|him|her)|eye contact|kiss|kissing|face|facial|lips|blush|whisper|talking|facing each other|chest pressed|embrac|carry|carrying)\b/i.test(combined);
 
-  // 1. Explicit sexual/intimate scenes require crystal-clear readable side / 3/4 / gentle high-angle geometry
   if (isExplicitIntimate) {
     if (raw === 'eye-level-profile' || raw === 'three-quarter-side') return raw;
     if (raw === 'high-angle' && /\b(bed|lying|missionary|cowgirl|floor|couch|sofa)\b/i.test(combined)) return 'high-angle';
     return /\b(doggy|hands and knees|oral|kneeling|standing)\b/i.test(combined) ? 'eye-level-profile' : 'three-quarter-side';
   }
 
-  // 2. Unified physical contact (carries, hugs, kissing, grappling) breaks with from-behind / top-down / dutch-tilt / over-the-shoulder
   if (isContact) {
     if (raw === 'three-quarter-side' || raw === 'eye-level-profile' || raw === 'low-angle' || raw === 'high-angle') {
       return raw;
@@ -2570,40 +3040,41 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
     return 'three-quarter-side';
   }
 
-  // 3. Solo character: never over-the-shoulder (prevents phantom second shoulder/arm)
-  if (activeNames.length <= 1 && raw === 'over-the-shoulder') {
+  if ((activeNames.length <= 1 || activeNames.length >= 3) && raw === 'over-the-shoulder') {
     return 'three-quarter-side';
   }
 
-  // 4. Prevent 180-degree owl-head / backwards-arm contradiction when from-behind conflicts with facial expressions/front interaction
   if (raw === 'from-behind' && describesFacesOrFront) {
     return 'three-quarter-side';
   }
 
-  // 5. Avoid top-down on standing/close-up dialogue scenes where it contorts limbs
   if (raw === 'top-down' && (scene?.shot_type === 'close-up' || describesFacesOrFront)) {
     return 'high-angle';
   }
 
   if (CAMERA_ANGLE_DESCRIPTORS[raw]) return raw;
-  const safePool = activeNames.length <= 1
+  const safePool = (activeNames.length <= 1 || activeNames.length >= 3)
     ? CAMERA_ANGLE_ROTATION.filter((a) => a !== 'over-the-shoulder')
     : CAMERA_ANGLE_ROTATION;
   const idx = (Number(reg?.turn_count) || 0) % safePool.length;
   return safePool[idx];
 }
 
+function getPlacementZoneLabel(idx, total, isContact) {
+  if (total <= 1) return 'solo subject';
+  if (isContact) return `Character ${idx + 1}`;
+  if (total === 2) return idx === 0 ? 'on the left' : 'on the right';
+  if (total === 3) return idx === 0 ? 'on the left' : idx === 1 ? 'in the center' : 'on the right';
+  return idx === 0 ? 'far left' : idx === 1 ? 'center-left' : idx === 2 ? 'center-right' : 'far right';
+}
+
 function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
-  const activeNames = (scene.characters || [])
-    .map((n) => findCanonicalCharacterKey(reg.characters, n) || n)
-    .filter((n) => Boolean(reg.characters[n]))
-    .slice(0, 2);
+  const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
 
   const isExplicitIntimate = isExplicitIntimateScene(scene, reg, activeNames);
   const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene);
-  // Prevent tight close-up cropping on full-body sexual positions so body alignment remains readable
   const rawShot = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
-  const shot = isExplicitIntimate && rawShot === 'close-up' ? 'medium' : rawShot;
+  const shot = (isExplicitIntimate || activeNames.length >= 3) && rawShot === 'close-up' ? 'medium' : rawShot;
   const cameraAngleKey = resolveSceneCameraAngle(scene, reg, activeNames, isContact, isExplicitIntimate);
   const cameraAngleDesc = CAMERA_ANGLE_DESCRIPTORS[cameraAngleKey];
   const isQwenOmni = cfg.engineMode !== 'anima';
@@ -2622,31 +3093,31 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
   const genderCount = buildGenderCounts(activeNames, reg.characters);
   const shotTag =
-    shot === 'wide'
-      ? 'cinematic wide environmental shot showing full bodies and deep atmospheric surroundings'
+    shot === 'wide' || activeNames.length >= 3
+      ? 'cinematic wide environmental shot showing full bodies, relative heights, and deep atmospheric surroundings'
       : shot === 'close-up'
         ? 'intimate close-up framing on upper bodies and expressive faces, shallow cinematic depth of field'
         : isExplicitIntimate
-          ? 'clear cinematic medium-wide shot framing both complete bodies, hip/pelvis alignment, and natural limb placement within the environment'
+          ? 'clear cinematic medium-wide shot framing complete bodies, hip/pelvis alignment, and natural limb placement within the environment'
           : 'dynamic medium shot framing active body language and interaction within deep surroundings';
 
   const useRefForScene = characterRefEntries.length > 0 && activeNames.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
 
   const rawBg = normalizeAnimaFragment(scene.background_details || '');
-  const rawLoc = normalizeAnimaFragment(reg.loc || '');
+  const cleanLoc = cleanLocationTitle(reg.loc || '');
   const rawLight = normalizeAnimaFragment(scene.lighting_env || '');
-  const richFallbackBg = rawLoc
-    ? `detailed textured interior/exterior architecture of ${rawLoc}, grounded floor surface, layered foreground and deep background props, volumetric atmospheric depth`
-    : 'richly detailed fantasy stone architecture, textured damp floor, carved pillars, atmospheric haze, deep background';
+  const richFallbackBg = cleanLoc
+    ? `detailed architecture and grounded floor surface of ${cleanLoc}, layered foreground and deep background props`
+    : 'richly detailed fantasy stone architecture, textured damp floor, carved pillars, deep background';
 
+  const bgMain = rawBg && rawBg.length >= 16 ? rawBg : richFallbackBg;
+  const includeLocPrefix = cleanLoc && !bgMain.toLowerCase().includes(cleanLoc.toLowerCase());
   const envParts = [
-    rawBg && rawBg.length >= 16 ? rawBg : richFallbackBg,
-    rawLoc,
+    includeLocPrefix ? cleanLoc : '',
+    bgMain,
     rawLight || 'dramatic directional cinematic lighting with deep shadows and rim highlights',
-  ]
-    .filter(Boolean)
-    .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+  ].filter(Boolean);
 
   const envBlock = envParts.join(', ');
   const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
@@ -2666,6 +3137,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     activeHairPhrases.length === activeNames.length &&
     activeHairPhrases.every((hp) => !DARK_OR_BLACK_HAIR_REGEX.test(hp));
 
+  const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
+  const distinctIdentityClause = buildDistinctIdentityClause(activeNames, reg.characters);
+
   let finalPrompt = '';
 
   if (isQwenOmni) {
@@ -2675,58 +3149,49 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       const noun = inferNoun(c.gender_tag, c.base_tags);
       const refIdx = characterRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const traitsOnly = describeCharacterTraitsOnly(c, shot);
-      const charHair = extractHairPhrase(c.base_tags || '');
-      const hairNote = charHair ? `exact ${charHair}` : 'hair';
-      const placementZone = activeNames.length === 2
-        ? (isContact ? `Character ${idx + 1}` : (idx === 0 ? ' strictly on the left side' : ' strictly on the right side'))
-        : 'solo subject';
+      const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag));
+      const zone = getPlacementZoneLabel(idx, activeNames.length, isContact);
       if (imgTag) {
-        const isNudeRef = Boolean(c.is_nude || (isExplicitIntimate && characterRefEntries[refIdx]?.isBodyRef));
-        const refRole = isNudeRef
-          ? (cameraAngleKey === 'from-behind'
-            ? `using ONLY ${hairNote} and bare anatomy from ${imgTag}`
-            : `using ONLY facial identity, ${hairNote}, eyes, and bare anatomy from ${imgTag}`)
-          : (cameraAngleKey === 'from-behind'
-            ? `using ONLY ${hairNote} and clothing design from ${imgTag}`
-            : `using ONLY facial identity, ${hairNote}, eyes, and clothing design from ${imgTag}`);
         refIntroLines.push(
-          `${name} (${placementZone}, strictly ONE single ${noun} with ONE head and ONE torso, ${refRole} while discarding ${imgTag}'s upright standing pose; traits: ${traitsOnly})`
+          `${idx + 1}. ${name} (${zone}, single ${noun} matching identity & outfit of ${imgTag}: ${compactAnchor})`
         );
       } else {
-        refIntroLines.push(`${name} (${placementZone}, strictly ONE single ${noun} with ONE head and ONE torso: ${traitsOnly})`);
+        refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
       }
     });
 
-    const castLockHeader = activeNames.length === 2
-      ? `Cast Count Lock (STRICTLY 2 PEOPLE IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso per character in a single frozen moment): ${refIntroLines.join('; ')}.`
-      : activeNames.length === 1
-        ? `Cast Count Lock (SOLO — STRICTLY 1 PERSON IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso in a single frozen moment): ${refIntroLines[0]}.`
+    const totalNum = activeNames.length;
+    const castLockHeader = totalNum >= 2
+      ? `Cast Count Lock (STRICTLY ${totalNum} PEOPLE IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso per character with zero clones and zero extra people): ${refIntroLines.join('; ')}.`
+      : totalNum === 1
+        ? `Cast Count Lock (SOLO — STRICTLY 1 PERSON IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso): ${refIntroLines[0]}.`
         : '';
 
     const anatomyRule = isExplicitIntimate
-      ? 'Render two distinct, anatomically accurate human bodies with clear pelvis/hip alignment, strictly one head, one torso, two arms, and two legs per person, natural spine and neck alignment, and clean limb separation.'
-      : 'Render natural human anatomy with strictly ONE head, ONE torso, two arms, two hands, and two legs per person, with naturally aligned necks and heads matching torso direction.';
+      ? 'Render anatomically accurate human bodies with clear pelvis/hip alignment, strictly one head, one torso, two arms, and two legs per person, natural spine alignment, and clean limb separation.'
+      : 'Render natural human anatomy with strictly ONE head, ONE torso, two arms, two hands, and two legs per person, with naturally aligned necks and heads.';
 
     const criticalOverrideTail = useRefForScene
-      ? `CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and original reference poses of the reference images; render each character strictly once in their single frozen scene posture below. ${anatomyRule}`
+      ? `CRITICAL OVERRIDE: Replace the plain studio backgrounds and standing poses of the reference images with each character's single frozen scene posture above. ${anatomyRule}`
       : `ANATOMY RULE: ${anatomyRule}`;
 
-    const poseClause = isContact && activeNames.length === 2
-      ? `${isExplicitIntimate ? 'Explicit Intimate Position & Single Frozen Pose' : 'Unified Physical Interaction & Single Frozen Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'not looking at camera'].filter(Boolean).join('. ')}.`
-      : `Single Frozen Pose & Expression${activeNames.length === 2 ? ' (clear spatial gap between left and right characters, zero overlapping or crossing legs)' : ''}: ${[layoutNorm, actionNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : 'characters engaged in the scene rather than staring at the camera')].filter(Boolean).join('. ')}.`;
+    const poseClause = isContact && activeNames.length >= 2
+      ? `${isExplicitIntimate ? 'Explicit Intimate Position & Single Frozen Pose' : 'Unified Physical Interaction & Single Frozen Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : ''].filter(Boolean).join('. ')}.`
+      : `Single Frozen Pose & Expression: ${[layoutNorm, actionNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : '')].filter(Boolean).join('. ')}.`;
 
     const mainBody = [
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       castLockHeader,
+      distinctIdentityClause,
+      relativeHeightClause,
       `Camera & Framing: ${cameraAngleDesc}, ${shotTag}.`,
-      `Full Environment & Lighting (MUST fill the entire background cleanly with zero plain grey/white studio wall): ${envBlock}.`,
       poseClause,
+      `Full Environment & Lighting (fill background completely, zero grey studio wall): ${envBlock}.`,
     ]
       .filter(Boolean)
       .join(' ');
-    const maxQwenPrompt = 4500;
+    const maxQwenPrompt = 3600;
     const budgetForBody = Math.max(800, maxQwenPrompt - criticalOverrideTail.length - 1);
     finalPrompt = `${trimPromptCleanly(mainBody, budgetForBody)} ${criticalOverrideTail}`.trim();
   } else {
@@ -2737,17 +3202,17 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
         refStitchHint = !c?.is_nude && c?.active_outfit_id
           ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle, strictly one single body and one head'
           : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle, strictly one single body and one head';
-      } else if (characterRefEntries.length === 2) {
+      } else if (characterRefEntries.length >= 2) {
         refStitchHint = isContact
-          ? 'matching identities and outfits from reference images in anatomically accurate unified physical pose, strictly two people total, one head and one torso per person, distinct faces and outfits'
-          : 'matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly two people total, one head and one torso per person, clear spatial separation';
+          ? `matching identities and outfits from reference images in anatomically accurate unified physical pose, strictly ${activeNames.length} people total, one head and one torso per person, distinct faces and outfits`
+          : `matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly ${activeNames.length} people total, one head and one torso per person, clear spatial separation`;
       }
     }
 
     const charDescriptors = activeNames.map((name, idx) => {
       const desc = describeCharacterForScene(reg.characters[name], shot);
-      if (activeNames.length === 2 && !isContact) {
-        return `${idx === 0 ? 'subject A on left' : 'subject B on right'}: ${desc}`;
+      if (activeNames.length >= 2 && !isContact) {
+        return `subject ${idx + 1} (${getPlacementZoneLabel(idx, activeNames.length, false)}): ${desc}`;
       }
       return desc;
     });
@@ -2759,6 +3224,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       cameraAngleDesc,
       shotTag,
       refStitchHint,
+      relativeHeightClause,
       layoutNorm,
       actionNorm,
       gazeNorm || 'not looking at viewer',
@@ -2781,9 +3247,10 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   }
 
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
-  const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${rawLoc}`);
+  const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
   const verticalDynamicScene =
     !isHorizontalIntimate &&
+    activeNames.length <= 2 &&
     (
       shot === 'close-up' ||
       cameraAngleKey === 'low-angle' ||
@@ -2792,7 +3259,10 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
   let width = 768;
   let height = isQwenOmni ? 1152 : 1344;
-  if (activeNames.length >= 2) {
+  if (activeNames.length >= 3) {
+    width = 1216;
+    height = 832;
+  } else if (activeNames.length === 2) {
     if (isHorizontalIntimate) {
       width = 1152;
       height = 896;
@@ -2985,7 +3455,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         prompt: compiled.prompt,
         vae: ['3', 0],
       };
-      loadedImageRefs.slice(0, 3).forEach((refSock, idx) => {
+      loadedImageRefs.slice(0, 4).forEach((refSock, idx) => {
         editInputs[`image${idx + 1}`] = refSock;
       });
       graph['4'] = { class_type: 'TextEncodeQwenImageEditPlus', inputs: editInputs };
@@ -3240,10 +3710,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
 
     for (let i = 0; i < panelList.length; i++) {
       const scene = panelList[i];
-      const activeNames = (scene.characters || [])
-        .map((n) => findCanonicalCharacterKey(reg.characters, n) || n)
-        .filter((n) => Boolean(reg.characters[n]))
-        .slice(0, 2);
+      const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
       const explicitScene = isExplicitIntimateScene(scene, reg, activeNames);
       const charRefEntries = activeNames.length > 0
         ? await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene })
@@ -3675,7 +4142,7 @@ const server = http.createServer(async (req, res) => {
             interaction_mode: 'separate',
             gaze_direction: 'characters looking intently at each other in the scene',
             safety: 'safe',
-            characters: Object.keys(snap.characters).filter((k) => snap.characters[k]?.status === 'present').slice(0, 2),
+            characters: Object.keys(snap.characters).filter((k) => snap.characters[k]?.status === 'present').slice(0, 4),
             spatial_layout: snap.pose || 'dynamic three-quarter diagonal composition inside the environment',
             action_expression: 'dramatic moment with active body language',
             background_details: snap.loc || 'detailed atmospheric stone environment with layered props and shadows',
@@ -3767,10 +4234,12 @@ const server = http.createServer(async (req, res) => {
 
           for (const c of dirData.cast || []) {
             const safeName = String(c.name || 'Character').trim().replace(/\s+/g, '_');
-            const baseTags = normalizeAnimaFragment(c.base_tags || '');
-            const bodyTags = normalizeAnimaFragment(c.body_details || baseTags);
+            const dirContext = `${nextReg.world?.lore || ''}\n${dirData.opening?.scene || ''}\n${idea}`;
+            const rawBase = enrichBaseTagsWithContextHair(c.base_tags || '', safeName, dirContext);
+            const inferredGender = inferGenderTag(rawBase, c.gender_tag || '');
+            const baseTags = ensureDistinctHairColorForCharacter(rawBase, inferredGender, nextReg.characters, safeName);
+            const bodyTags = enrichBodyTagsWithContextHeight(c.body_details || baseTags, baseTags, safeName, dirContext);
             const rawWear = Array.isArray(c.wear) ? c.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
-            const inferredGender = inferGenderTag(baseTags, c.gender_tag || '');
             const wear = rawWear.length > 0
               ? ensureCompleteFootwear(
                   rawWear,
@@ -3836,7 +4305,7 @@ const server = http.createServer(async (req, res) => {
             interaction_mode: 'separate',
             gaze_direction: 'characters looking toward the shadowed entrance and at each other',
             safety: 'safe',
-            characters: Object.keys(nextReg.characters).slice(0, 2),
+            characters: Object.keys(nextReg.characters).slice(0, 4),
             spatial_layout: 'asymmetrical three-quarter depth framing inside the opening location',
             action_expression: 'alert dynamic stance ready to move forward',
             background_details: nextReg.loc || 'richly detailed environment with architectural textures, floor stone, and ambient props',

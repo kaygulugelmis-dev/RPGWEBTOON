@@ -1,8 +1,8 @@
 {
-  "version": "6.2.5",
+  "version": "6.2.6",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.5: Ayni karakterin hem oturur hem yatar sekilde cift govdeli/cift basli (siyam ikizi) cizilmesini onleyen Tek-Kare Poz Birlestirici (reconcileSingleFramePose), Qwen-Image-2.1 dikey referans hayaletini engelleyen Cast Count Lock baglantisi ve dinamik karakter sayisi negatifleri (2girls, two women, two blondes, 3people, double torso, two heads, three legs, conjoined twins) eklendi."
+  "notes": "v6.2.6: 3-4 karakterli sahnelerde karakter sayisi senkronu (resolveSceneActiveCharacters) ve Anti-Clone kimlik kilidi (<image1>..<image4>), gecici durumlarda (terleme, daginik sac, buyu kivilcimi) govde ve kiyafet referanslarinin gereksiz yeniden cizilmesini engelleyen siki referans kilidi, karakter boy orani hiyerarsisi (Height & Body Scale Hierarchy) ve sadeleştirilmiş Qwen-Image-2.1 prompt derleyicisi."
 }
