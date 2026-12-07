@@ -1,8 +1,8 @@
 {
-  "version": "6.2.4",
+  "version": "6.2.5",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.4: Lore sac rengi kilidi (Turkce/Ingilizce sac rengi cikarimi, govde/kiyafet/sahnede karsi siyah-sac negatifi ve Kasa guncellemesinde temiz yeniden uretim), anatomi uyumlu kamera-poz denetleyicisi (ters donen kafa, ekstra kol/uzuv ve cakisan from-behind/over-the-shoulder acilarinin engellenmesi) ve cinsel iliski sahneleri icin yatay 1152x896 kadraj + net koreografi + ciplak govde referansi secimi eklendi."
+  "notes": "v6.2.5: Ayni karakterin hem oturur hem yatar sekilde cift govdeli/cift basli (siyam ikizi) cizilmesini onleyen Tek-Kare Poz Birlestirici (reconcileSingleFramePose), Qwen-Image-2.1 dikey referans hayaletini engelleyen Cast Count Lock baglantisi ve dinamik karakter sayisi negatifleri (2girls, two women, two blondes, 3people, double torso, two heads, three legs, conjoined twins) eklendi."
 }

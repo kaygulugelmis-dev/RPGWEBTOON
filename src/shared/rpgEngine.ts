@@ -185,10 +185,10 @@ export const DEFAULT_STYLE_PREFIX =
   'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
 
 export const DEFAULT_NEGATIVE_PROMPT =
-  'deformed anatomy, extra arms, extra legs, extra limbs, three arms, extra hands, extra fingers, missing fingers, bad hands, mutated limbs, fused limbs, twisted neck, backwards head, backwards torso, contorted spine, dislocated shoulders, impossible pose, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
+  'deformed anatomy, double torso, two torsos, two heads, extra head, conjoined twins, siamese twins, multiple poses of same character, extra arms, extra legs, three legs, extra limbs, three arms, extra hands, extra fingers, missing fingers, bad hands, mutated limbs, fused limbs, twisted neck, backwards head, backwards torso, contorted spine, dislocated shoulders, impossible pose, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
 
 export const SCENE_POSE_BLEED_NEGATIVE_TAGS =
-  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, blank white wall, seamless studio backdrop, mugshot, staring at camera, symmetrical lineup, backwards head, twisted neck, extra arms, extra legs, three arms, contorted anatomy';
+  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, blank white wall, seamless studio backdrop, mugshot, staring at camera, symmetrical lineup, double torso, two torsos, split torso, two heads, extra head, second head, conjoined twins, siamese twins, multiple poses of same character, ghosting, upper body growing from lower body, three legs, four legs on one person, extra arms, extra legs, extra limbs, three arms, backwards head, twisted neck, impossible pose, contorted anatomy';
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   engineMode: 'qwen21_omni',
@@ -1306,9 +1306,8 @@ function buildGenderCounts(charNames: string[], characters: Record<string, Chara
   return tags.join(', ');
 }
 
-function describeCharacterForScene(charObj: CharacterRecord, shot: ShotType): string {
+function describeCharacterTraitsOnly(charObj: CharacterRecord, shot: ShotType): string {
   const isCloseUp = shot === 'close-up';
-  const noun = inferNoun(charObj.gender_tag, charObj.base_tags);
   const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
   const details: string[] = [];
 
@@ -1347,12 +1346,286 @@ function describeCharacterForScene(charObj: CharacterRecord, shot: ShotType): st
     details.push(`holding ${charObj.props.join(', ')}`);
   }
 
-  const cleaned = details
+  return details
     .map(normalizeAnimaFragment)
     .filter(Boolean)
-    .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+    .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
+    .join(', ');
+}
 
-  return `a ${noun} (${cleaned.join(', ')})`;
+function describeCharacterForScene(charObj: CharacterRecord, shot: ShotType): string {
+  const noun = inferNoun(charObj.gender_tag, charObj.base_tags);
+  const cleaned = describeCharacterTraitsOnly(charObj, shot);
+  return `a ${noun} (${cleaned})`;
+}
+
+const POSTURE_LYING_RE = /\b(lying(?:\s+down|\s+flat|\s+back|\s+on|\s+across|\s+still)?|lies(?:\s+down|\s+flat|\s+back|\s+on|\s+still)?|lay(?:\s+down|\s+flat|\s+on)?|sprawled(?:\s+out)?|sleeping(?:\s+flat|\s+on)?)\b/i;
+const POSTURE_SITTING_RE = /\b(sitting(?:\s+up|\s+upright|\s+down|\s+back|\s+on)?|sits(?:\s+up|\s+upright|\s+down|\s+back|\s+on)?|sat(?:\s+up|\s+down)?|seated(?:\s+upright)?)\b/i;
+const POSTURE_KNEELING_RE = /\b(kneeling|kneels|knelt|crouching|crouches|crouched|squatting|squats)\b/i;
+const POSTURE_STANDING_RE = /\b(standing(?:\s+up|\s+upright|\s+tall|\s+straight)?|stands(?:\s+up|\s+upright|\s+tall)?|stood(?:\s+up)?|walking|walks)\b/i;
+
+function detectClausePostureCategory(clause: string): string {
+  const s = String(clause || '');
+  const hits = [
+    { cat: 'lying', idx: s.search(POSTURE_LYING_RE) },
+    { cat: 'sitting', idx: s.search(POSTURE_SITTING_RE) },
+    { cat: 'kneeling', idx: s.search(POSTURE_KNEELING_RE) },
+    { cat: 'standing', idx: s.search(POSTURE_STANDING_RE) },
+  ]
+    .filter((h) => h.idx >= 0)
+    .sort((a, b) => a.idx - b.idx);
+  return hits.length ? hits[0].cat : '';
+}
+
+function neutralizeConflictingPosturesInClause(clause: string, dominantCat: string): string {
+  let out = String(clause || '');
+  if (!out || !dominantCat) return out;
+  out = out
+    .replace(/\b(?:and\s+then|then)\s+(?:sits|sitting|sat|stands|standing|stood)\s+up\b/gi, 'and resting')
+    .replace(/\bhalf[-\s]*sitting,?\s*half[-\s]*lying\b/gi, 'reclining')
+    .replace(/\bfrom\s+a?\s*lying\s+position\b/gi, '');
+
+  if (dominantCat === 'lying') {
+    out = out
+      .replace(/\b(?:sitting|sits|sat)\s+(?:up|upright|back|down|slightly)\b/gi, 'resting')
+      .replace(/\b(?:sitting|sits|sat)\b/gi, 'resting')
+      .replace(/\bseated(?:\s+upright)?\b/gi, 'resting')
+      .replace(/\b(?:standing|stands|stood)(?:\s+up|\s+upright|\s+tall)?\b/gi, 'positioned')
+      .replace(/\bpropped\s+upright\b/gi, 'resting her head')
+      .replace(/\bupright\b/gi, 'horizontally');
+  } else if (dominantCat === 'sitting') {
+    out = out
+      .replace(/\b(?:lying|lies|lay)(?:\s+down|\s+flat|\s+back|\s+horizontally|\s+still)?\b/gi, 'seated')
+      .replace(/\bsprawled(?:\s+out)?\b/gi, 'seated')
+      .replace(/\b(?:standing|stands|stood)(?:\s+up|\s+upright|\s+tall)?\b/gi, 'seated');
+  } else if (dominantCat === 'kneeling') {
+    out = out
+      .replace(/\b(?:lying|lies|lay)(?:\s+down|\s+flat|\s+back|\s+horizontally)?\b/gi, 'kneeling')
+      .replace(/\b(?:standing|stands|stood)(?:\s+up|\s+upright|\s+tall)?\b/gi, 'kneeling');
+  } else if (dominantCat === 'standing') {
+    out = out
+      .replace(/\b(?:lying|lies|lay)(?:\s+down|\s+flat|\s+back|\s+horizontally)?\b/gi, 'standing')
+      .replace(/\b(?:sitting|sits|sat)(?:\s+up|\s+upright|\s+down)?\b/gi, 'standing');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+const POSTURE_VERB_GLOBAL_RE =
+  /\b(half[-\s]*sitting,?\s*half[-\s]*lying|lying(?:\s+down|\s+flat|\s+back|\s+still|\s+horizontally)?|lies(?:\s+down|\s+flat|\s+back|\s+still)?|lay(?:\s+down|\s+flat)?|sprawled(?:\s+out)?|sleeping(?:\s+flat)?|sitting(?:\s+up|\s+upright|\s+down|\s+back|\s+slightly)?|sits(?:\s+up|\s+upright|\s+down|\s+back|\s+slightly)?|sat(?:\s+up|\s+down|\s+upright)?|seated(?:\s+upright)?|propped\s+upright|kneeling|kneels|knelt|crouching|crouches|crouched|squatting|squats|standing(?:\s+up|\s+upright|\s+tall|\s+straight)?|stands(?:\s+up|\s+upright|\s+tall)?|stood(?:\s+up)?)\b/gi;
+
+export function reconcileSingleFramePose(
+  layoutRaw: string,
+  actionRaw: string,
+  activeNames: string[] = [],
+  characters: Record<string, CharacterRecord> = {}
+): { layoutClean: string; actionClean: string; layout: string; action: string } {
+  const layoutStr = normalizeAnimaFragment(layoutRaw || '');
+  const actionStr = normalizeAnimaFragment(actionRaw || '');
+  if (!layoutStr && !actionStr) return { layoutClean: '', actionClean: '', layout: '', action: '' };
+
+  const femaleNames = activeNames.filter((n) => {
+    const g = (characters[n]?.gender_tag || inferGenderTag(characters[n]?.base_tags || '')).toLowerCase();
+    return g.includes('girl') || g.includes('woman') || g.includes('female');
+  });
+  const maleNames = activeNames.filter((n) => {
+    const g = (characters[n]?.gender_tag || inferGenderTag(characters[n]?.base_tags || '')).toLowerCase();
+    return g.includes('boy') || g.includes('man') || g.includes('male');
+  });
+
+  const charMatchers = activeNames.map((name) => {
+    const clean = String(name).replace(/_/g, ' ').trim();
+    const first = clean.split(/\s+/)[0] || clean;
+    const escapedFirst = first.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const subjectTokens = [escapedFirst];
+    const fallbackTokens = [escapedFirst];
+    if (femaleNames.length === 1 && femaleNames[0] === name) {
+      subjectTokens.push('she', 'woman', 'girl', 'lady', 'maiden', 'female');
+      fallbackTokens.push('she', 'her', 'woman', 'girl', 'lady', 'maiden', 'female');
+    } else if (maleNames.length === 1 && maleNames[0] === name) {
+      subjectTokens.push('he', 'man', 'boy', 'guy', 'male');
+      fallbackTokens.push('he', 'his', 'him', 'man', 'boy', 'guy', 'male');
+    }
+    return {
+      name,
+      subjectRe: new RegExp(`\\b(?:${subjectTokens.join('|')})\\b`, 'gi'),
+      fallbackRe: new RegExp(`\\b(?:${fallbackTokens.join('|')})\\b`, 'gi'),
+    };
+  });
+
+  const findOwnerAtOffset = (text: string, offset: number): string => {
+    if (activeNames.length === 1) return activeNames[0];
+    const prefix = text.slice(0, offset);
+    const lastSentenceBreak = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf(';'), prefix.lastIndexOf('!'));
+    const localPrefix = lastSentenceBreak >= 0 ? prefix.slice(lastSentenceBreak + 1) : prefix;
+
+    const findLastIdx = (str: string, re: RegExp): number => {
+      re.lastIndex = 0;
+      let last = -1;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(str)) !== null) {
+        last = m.index + m[0].length;
+      }
+      return last;
+    };
+
+    let bestName = '';
+    let bestPos = -1;
+    for (const cm of charMatchers) {
+      const pos = findLastIdx(localPrefix, cm.subjectRe);
+      if (pos > bestPos) {
+        bestPos = pos;
+        bestName = cm.name;
+      }
+    }
+    if (bestName) return bestName;
+
+    for (const cm of charMatchers) {
+      const pos = findLastIdx(localPrefix, cm.fallbackRe);
+      if (pos > bestPos) {
+        bestPos = pos;
+        bestName = cm.name;
+      }
+    }
+    if (bestName) return bestName;
+
+    for (const cm of charMatchers) {
+      const pos = findLastIdx(prefix, cm.subjectRe);
+      if (pos > bestPos) {
+        bestPos = pos;
+        bestName = cm.name;
+      }
+    }
+    return bestName;
+  };
+
+  const dominantByChar: Record<string, string> = {};
+
+  const sanitizeText = (rawText: string): string => {
+    if (!rawText) return '';
+    const preCleaned = String(rawText)
+      .replace(/\b(?:and\s+then|then)\s+(?:sits|sitting|sat|stands|standing|stood)\s+up\b/gi, 'and resting')
+      .replace(/\bhalf[-\s]*sitting,?\s*half[-\s]*lying\b/gi, 'reclining')
+      .replace(/\bfrom\s+a?\s*lying\s+position\b/gi, '');
+
+    const defaultSingleOwner = activeNames.length === 1 ? activeNames[0] : '';
+
+    return preCleaned
+      .replace(POSTURE_VERB_GLOBAL_RE, (matchedPhrase, _g1, offset) => {
+        const cat = detectClausePostureCategory(matchedPhrase);
+        if (!cat) return matchedPhrase;
+        const owner = findOwnerAtOffset(preCleaned, Number(offset)) || defaultSingleOwner || '__anon__';
+        if (!dominantByChar[owner]) {
+          dominantByChar[owner] = cat;
+          return matchedPhrase;
+        }
+        if (dominantByChar[owner] === cat) {
+          return matchedPhrase;
+        }
+        return neutralizeConflictingPosturesInClause(matchedPhrase, dominantByChar[owner]);
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const cleanLayout = sanitizeText(layoutStr);
+  const cleanAction = sanitizeText(actionStr);
+  return {
+    layoutClean: cleanLayout,
+    actionClean: cleanAction,
+    layout: cleanLayout,
+    action: cleanAction,
+  };
+}
+
+export function buildSceneCountNegativeTags(
+  activeNames: string[] = [],
+  characters: Record<string, CharacterRecord> = {},
+  isContact = false
+): string {
+  let femaleCount = 0;
+  let maleCount = 0;
+  const femaleHairs: string[] = [];
+
+  for (const name of activeNames) {
+    const c = characters[name];
+    if (!c) continue;
+    const g = (c.gender_tag || inferGenderTag(c.base_tags || '')).toLowerCase();
+    if (g.includes('girl') || g.includes('woman') || g.includes('female')) {
+      femaleCount++;
+      const hp = extractHairPhrase(c.base_tags || '').toLowerCase();
+      if (hp) femaleHairs.push(hp);
+    } else if (g.includes('boy') || g.includes('man') || g.includes('male')) {
+      maleCount++;
+    }
+  }
+
+  const tags: string[] = [
+    'double torso',
+    'two torsos',
+    'split torso',
+    'two heads',
+    'extra head',
+    'second head',
+    'duplicate head',
+    'conjoined twins',
+    'siamese twins',
+    'duplicate body',
+    'multiple poses of same character',
+    'ghosting',
+    'upper body growing from lower body',
+    'three legs',
+    'four legs on one person',
+    'extra arms',
+    'extra legs',
+    'three arms',
+    'backwards head',
+    'twisted neck',
+  ];
+
+  if (activeNames.length <= 1) {
+    tags.push('2people', '3people', 'multiple people', 'two people', 'second person', 'duo', 'couple', 'crowd');
+  } else if (activeNames.length === 2) {
+    tags.push(
+      '3people',
+      '4people',
+      'three people',
+      'third person',
+      'extra person',
+      'crowd',
+      'twins',
+      'identical outfits',
+      'cloned face',
+      'swapped clothes',
+      'merged heads',
+      'fused bodies',
+      'fused limbs',
+      'tangled limbs'
+    );
+    if (!isContact) {
+      tags.push('overlapping legs', 'tangled legs', 'intersecting limbs', 'merged legs');
+    }
+  }
+
+  if (femaleCount === 1) {
+    tags.push('2girls', '3girls', 'multiple girls', 'two women', 'two females', 'duplicate woman', 'cloned woman');
+    if (femaleHairs[0] && /blonde|blond|golden/i.test(femaleHairs[0])) {
+      tags.push('two blondes', 'two blonde women');
+    } else if (femaleHairs[0] && /red|crimson|scarlet|ginger|copper/i.test(femaleHairs[0])) {
+      tags.push('two redheads', 'two red-haired women');
+    } else if (femaleHairs[0] && /silver|white/i.test(femaleHairs[0])) {
+      tags.push('two silver-haired women', 'two white-haired women');
+    }
+  } else if (femaleCount === 0 && activeNames.length > 0) {
+    tags.push('1girl', '2girls', 'woman', 'female');
+  }
+
+  if (maleCount === 1) {
+    tags.push('2boys', '3boys', 'multiple boys', 'two men', 'two males', 'duplicate man', 'cloned man');
+  } else if (maleCount === 0 && activeNames.length > 0) {
+    tags.push('1boy', '2boys', 'man', 'male');
+  }
+
+  return `, ${tags.join(', ')}`;
 }
 
 export interface CharacterRefEntry {
@@ -1540,8 +1813,12 @@ export function compileAnimaScenePrompt(
   const envBlock = envParts.join(', ');
   const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
   const gazeNorm = normalizeAnimaFragment(scene.gaze_direction || '');
-  const actionNorm = normalizeAnimaFragment(scene.action_expression || '');
-  const layoutNorm = normalizeAnimaFragment(scene.spatial_layout || '');
+  const { layoutClean: layoutNorm, actionClean: actionNorm } = reconcileSingleFramePose(
+    scene.spatial_layout || '',
+    scene.action_expression || '',
+    activeNames,
+    reg.characters
+  );
 
   const activeHairPhrases = activeNames
     .map((n) => extractHairPhrase(reg.characters[n]?.base_tags || ''))
@@ -1557,47 +1834,57 @@ export function compileAnimaScenePrompt(
     const refIntroLines: string[] = [];
     activeNames.forEach((name, idx) => {
       const c = reg.characters[name];
+      const noun = inferNoun(c.gender_tag, c.base_tags);
       const refIdx = charRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const desc = describeCharacterForScene(c, shot);
+      const traitsOnly = describeCharacterTraitsOnly(c, shot);
       const charHair = extractHairPhrase(c.base_tags || '');
       const hairNote = charHair ? `exact ${charHair}` : 'hair';
-      const placementHint = activeNames.length === 2
-        ? (isContact ? `Character ${idx + 1} (${name})` : `${idx === 0 ? 'foreground/left-of-center' : 'partner/right-of-center'} (${name})`)
-        : `${name}`;
+      const placementZone = activeNames.length === 2
+        ? (isContact ? `Character ${idx + 1}` : (idx === 0 ? 'strictly on the left side' : 'strictly on the right side'))
+        : 'solo subject';
       if (imgTag) {
-        const refRole = (c.is_nude || isExplicitIntimate)
+        const isNudeRef = Boolean(c.is_nude || isExplicitIntimate);
+        const refRole = isNudeRef
           ? (cameraAngleKey === 'from-behind'
-            ? `uncensored nude identity matching ${hairNote} and bare anatomy of ${imgTag}`
-            : `uncensored nude identity matching face, ${hairNote}, eyes, and bare anatomy of ${imgTag}`)
+            ? `using ONLY ${hairNote} and bare anatomy from ${imgTag}`
+            : `using ONLY facial identity, ${hairNote}, eyes, and bare anatomy from ${imgTag}`)
           : (cameraAngleKey === 'from-behind'
-            ? `identity and outfit matching ${hairNote}, body proportions, and clothing design of ${imgTag}`
-            : `identity and outfit matching face, ${hairNote}, eyes, body proportions, and clothing design of ${imgTag}`);
-        refIntroLines.push(`${placementHint}: ${refRole}, ${desc}`);
+            ? `using ONLY ${hairNote} and clothing design from ${imgTag}`
+            : `using ONLY facial identity, ${hairNote}, eyes, and clothing design from ${imgTag}`);
+        refIntroLines.push(
+          `${name} (${placementZone}, strictly ONE single ${noun} with ONE head and ONE torso, ${refRole} while discarding ${imgTag}'s upright standing pose; traits: ${traitsOnly})`
+        );
       } else {
-        refIntroLines.push(`${placementHint}: ${desc}`);
+        refIntroLines.push(`${name} (${placementZone}, strictly ONE single ${noun} with ONE head and ONE torso: ${traitsOnly})`);
       }
     });
 
+    const castLockHeader = activeNames.length === 2
+      ? `Cast Count Lock (STRICTLY 2 PEOPLE IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso per character in a single frozen moment): ${refIntroLines.join('; ')}.`
+      : activeNames.length === 1
+        ? `Cast Count Lock (SOLO — STRICTLY 1 PERSON IN TOTAL — ${genderCount}; render ONLY ONE single body, ONE head, and ONE torso in a single frozen moment): ${refIntroLines[0]}.`
+        : '';
+
     const anatomyRule = isExplicitIntimate
-      ? 'Render two distinct, anatomically accurate human bodies with clear pelvis/hip alignment, exactly two arms and two legs per person, natural spine and neck alignment, and zero fused limbs or extra hands.'
-      : 'Render natural human anatomy with strictly two arms, two hands, and two legs per person, and naturally aligned necks/heads matching torso direction (never twist a head 180 degrees backward or add extra arms).';
+      ? 'Render two distinct, anatomically accurate human bodies with clear pelvis/hip alignment, strictly one head, one torso, two arms, and two legs per person, natural spine and neck alignment, and clean limb separation.'
+      : 'Render natural human anatomy with strictly ONE head, ONE torso, two arms, two hands, and two legs per person, with naturally aligned necks and heads matching torso direction.';
 
     const criticalOverrideTail = useRefForScene
-      ? `CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and neutral front-standing poses of the reference images; render full environmental depth behind them with natural fabric draping. ${anatomyRule}`
+      ? `CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and original reference poses of the reference images; render each character strictly once in their single frozen scene posture below. ${anatomyRule}`
       : `ANATOMY RULE: ${anatomyRule}`;
 
     const poseClause = isContact && activeNames.length === 2
-      ? `${isExplicitIntimate ? 'Explicit Intimate Position & Anatomy' : 'Unified Physical Interaction & Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'not looking at camera'].filter(Boolean).join(', ')}.`
-      : `Dynamic Action & Gaze: ${[actionNorm, layoutNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : 'characters engaged in the scene rather than staring at the camera')].filter(Boolean).join(', ')}.`;
+      ? `${isExplicitIntimate ? 'Explicit Intimate Position & Single Frozen Pose' : 'Unified Physical Interaction & Single Frozen Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'not looking at camera'].filter(Boolean).join('. ')}.`
+      : `Single Frozen Pose & Expression${activeNames.length === 2 ? ' (clear spatial gap between left and right characters, zero overlapping or crossing legs)' : ''}: ${[layoutNorm, actionNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : 'characters engaged in the scene rather than staring at the camera')].filter(Boolean).join('. ')}.`;
 
     const mainBody = [
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
+      castLockHeader,
       `Camera & Framing: ${cameraAngleDesc}, ${shotTag}.`,
       `Full Environment & Lighting (MUST fill the entire background cleanly with zero plain grey/white studio wall): ${envBlock}.`,
       poseClause,
-      refIntroLines.length ? `Characters: ${refIntroLines.join('; ')}.` : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -1610,12 +1897,12 @@ export function compileAnimaScenePrompt(
       if (charRefEntries.length === 1) {
         const c = reg.characters[activeNames[0]];
         refStitchHint = !c?.is_nude && c?.active_outfit_id
-          ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle'
-          : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle';
+          ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle, strictly one single body and one head'
+          : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle, strictly one single body and one head';
       } else if (charRefEntries.length === 2) {
         refStitchHint = isContact
-          ? 'matching identities and outfits from reference images in anatomically accurate unified physical pose, two distinct bodies, strictly distinct faces and outfits'
-          : 'matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly distinct identities and outfits';
+          ? 'matching identities and outfits from reference images in anatomically accurate unified physical pose, strictly two people total, one head and one torso per person, distinct faces and outfits'
+          : 'matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly two people total, one head and one torso per person, clear spatial separation';
       }
     }
 
@@ -1623,7 +1910,7 @@ export function compileAnimaScenePrompt(
       const c = reg.characters[name];
       const desc = describeCharacterForScene(c, shot);
       if (activeNames.length === 2 && !isContact) {
-        return `${idx === 0 ? 'subject A' : 'subject B'}: ${desc}`;
+        return `${idx === 0 ? 'subject A on left' : 'subject B on right'}: ${desc}`;
       }
       return desc;
     });
@@ -1635,8 +1922,8 @@ export function compileAnimaScenePrompt(
       cameraAngleDesc,
       shotTag,
       refStitchHint,
-      actionNorm,
       layoutNorm,
+      actionNorm,
       gazeNorm || 'not looking at viewer',
       ...charDescriptors,
     ]
@@ -1697,13 +1984,11 @@ export function compileAnimaScenePrompt(
 
   const flatRefs = charRefEntries.map((e) => e.bodyRef);
   const baseNeg = cfg.negativePrompt || reg.negative_prompt;
-  const twoCharExtraNeg = activeNames.length === 2
-    ? ', twins, identical outfits, cloned face, swapped clothes, merged heads, fused bodies, fused limbs, extra arms, extra legs, three arms, tangled limbs, backwards head, twisted neck'
-    : ', extra arms, extra legs, three arms, backwards head, twisted neck';
+  const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
   const sceneHairNeg = allNonBlackHair ? ', black hair, jet black hair' : '';
   const negativePrompt = useRefForScene
-    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${twoCharExtraNeg}${sceneHairNeg}`
-    : `${baseNeg}${twoCharExtraNeg}${sceneHairNeg}`;
+    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneHairNeg}`
+    : `${baseNeg}${countAndAnatomyNeg}${sceneHairNeg}`;
 
   return {
     shotType: shot,
