@@ -39,7 +39,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.0.5',
+      version: '6.2.0',
       releasedAt: '2026-12-07',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -928,7 +928,7 @@ async function runFullDiagnostics() {
     title: 'Yerel Sidecar Servisi (:3847)',
     status: sidecarHealth.ok ? 'ok' : 'warn',
     detail: sidecarHealth.ok
-      ? `Aktif (v${sidecarHealth.data.version || '5.2.0'})`
+      ? `Aktif (v${sidecarHealth.data.version || ver.version})`
       : 'Kapalı — Başlatıcı sekmesinden veya Tüm Sistemi Başlat ile açılabilir',
     fixAction: sidecarHealth.ok ? null : 'start_sidecar',
     fixLabel: 'Sidecar’ı Başlat',
@@ -1494,7 +1494,65 @@ async function applyGithubUpdate() {
     backupDir,
     stPatchResult,
     exeRebuildResult,
+    restarting: true,
   };
+}
+
+let restartScheduled = false;
+function scheduleSelfRestart(delayMs = 550) {
+  if (restartScheduled) return;
+  restartScheduled = true;
+
+  const helperCode = [
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "const { spawn } = require('node:child_process');",
+    'const oldPid = Number(process.argv[1]);',
+    'const entryFile = process.argv[2];',
+    'const workDir = process.argv[3];',
+    'const deadline = Date.now() + 6000;',
+    'function waitAndLaunch() {',
+    '  let alive = false;',
+    '  if (oldPid > 0) { try { process.kill(oldPid, 0); alive = true; } catch { alive = false; } }',
+    '  if (alive && Date.now() < deadline) { setTimeout(waitAndLaunch, 180); return; }',
+    "  const pendingExe = path.join(workDir, 'WebtoonRPG_Launcher.new.exe');",
+    "  const targetExe = path.join(workDir, 'WebtoonRPG_Launcher.exe');",
+    '  if (fs.existsSync(pendingExe)) {',
+    '    try { fs.copyFileSync(pendingExe, targetExe); fs.rmSync(pendingExe, { force: true }); } catch {}',
+    '  }',
+    '  const child = spawn(process.execPath, [entryFile], {',
+    '    cwd: workDir,',
+    '    detached: true,',
+    "    stdio: 'ignore',",
+    '    windowsHide: true,',
+    '    env: process.env,',
+    '  });',
+    '  child.unref();',
+    '  process.exit(0);',
+    '}',
+    'setTimeout(waitAndLaunch, 260);',
+  ].join('\n');
+
+  setTimeout(() => {
+    try {
+      const helper = spawn(process.execPath, ['-e', helperCode, String(process.pid), __filename, __dirname], {
+        cwd: __dirname,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env, LAUNCHER_PORT: String(LAUNCHER_PORT) },
+      });
+      helper.unref();
+    } catch {
+      // Ignore helper spawn failure
+    }
+    try {
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 1200).unref();
+  }, delayMs);
 }
 
 function readJsonBody(req) {
@@ -2087,12 +2145,39 @@ function renderLauncherHtml() {
           '</div>' +
         '</div>';
         document.getElementById('apply-gh-btn')?.addEventListener('click', async () => {
+          const btn = document.getElementById('apply-gh-btn');
+          if (btn) btn.disabled = true;
           try {
+            const beforeHealth = await api('/health').catch(() => ({}));
+            const oldPid = beforeHealth?.pid || 0;
             notify('GitHub güncellemesi indiriliyor ve uygulanıyor...', 'ok');
             const up = await api('/api/github/update', 'POST', {});
-            notify('Güncelleme tamamlandı (v' + up.version + ' · yöntem: ' + up.method + '). Yeni Launcher özellikleri için başlatıcıyı yeniden açabilirsiniz.', 'ok');
-            document.getElementById('check-gh-btn').click();
+            if (up.restarting) {
+              notify('Güncelleme tamamlandı (v' + up.version + '). Başlatıcı yeni sürümle otomatik yeniden başlatılıyor, sayfa yeniden bağlanacak...', 'ok');
+              const deadline = Date.now() + 25000;
+              const waitReload = async () => {
+                while (Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 650));
+                  try {
+                    const h = await fetch('/health?t=' + Date.now(), { cache: 'no-store' });
+                    if (h.ok) {
+                      const hd = await h.json().catch(() => ({}));
+                      if (hd?.ok && (!oldPid || hd.pid !== oldPid || hd.version === up.version)) {
+                        window.location.reload();
+                        return;
+                      }
+                    }
+                  } catch {}
+                }
+                notify('Başlatıcı yeniden başladı ancak tarayıcı yenilenemedi — sayfayı F5 ile yenileyebilirsiniz.', 'warn');
+              };
+              waitReload();
+            } else {
+              notify('Güncelleme tamamlandı (v' + up.version + ' · yöntem: ' + up.method + ').', 'ok');
+              document.getElementById('check-gh-btn').click();
+            }
           } catch (e) {
+            if (btn) btn.disabled = false;
             notify(e.message, 'err');
           }
         });
@@ -2134,7 +2219,7 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/health' && req.method === 'GET') {
       const ver = readVersionMeta();
-      sendJson(res, 200, { ok: true, version: ver.version, port: LAUNCHER_PORT });
+      sendJson(res, 200, { ok: true, version: ver.version, port: LAUNCHER_PORT, pid: process.pid });
       return;
     }
 
@@ -2279,7 +2364,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === '/api/github/update' && req.method === 'POST') {
-      sendJson(res, 200, await applyGithubUpdate());
+      const result = await applyGithubUpdate();
+      sendJson(res, 200, result);
+      if (result?.restarting) {
+        scheduleSelfRestart(550);
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/launcher/restart' && req.method === 'POST') {
+      sendJson(res, 200, { ok: true, restarting: true, pid: process.pid });
+      scheduleSelfRestart(450);
       return;
     }
 

@@ -384,7 +384,7 @@ export function renderSidecarHtml() {
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);padding-top:18px;cursor:pointer;">
             <input type="checkbox" name="useTurboLora" />
-            <span>8-Step Turbo LoRA Aktif (8 adım / CFG 1.0)</span>
+            <span>8-Step Turbo LoRA (Hız modu · Negatif prompt kapalı)</span>
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Sahne Steps
@@ -395,7 +395,7 @@ export function renderSidecarHtml() {
             <input type="number" name="refSheetSteps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            CFG (Turbo: 1.0 · Standart: 4.5)
+            CFG (Standart: 5.0 · Turbo: 1.0)
             <input type="number" step="0.1" name="cfg" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
@@ -774,6 +774,19 @@ export function renderSidecarHtml() {
           showToast('Motor şablonu dolduruldu — "Ayarları Kaydet" butonuna basın');
         });
       });
+
+      const turboCheckbox = document.querySelector('#settings-form input[name="useTurboLora"]');
+      if (turboCheckbox) {
+        turboCheckbox.addEventListener('change', () => {
+          const form = document.getElementById('settings-form');
+          if (!form || form.elements.engineMode.value === 'anima') return;
+          const on = Boolean(turboCheckbox.checked);
+          form.elements.steps.value = on ? 8 : 35;
+          form.elements.refSheetSteps.value = on ? 8 : 30;
+          form.elements.cfg.value = on ? 1.0 : 5.0;
+          showToast(on ? 'Turbo 8 adım / CFG 1.0 seçildi — Kaydetmeyi unutmayın' : 'Standart 35 adım / CFG 5.0 (negatif prompt aktif) seçildi — Kaydetmeyi unutmayın');
+        });
+      }
 
       document.getElementById('settings-form').addEventListener('submit', async (e) => {
         e.preventDefault();

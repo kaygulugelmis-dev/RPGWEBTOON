@@ -119,7 +119,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.1.0 (ComfyUI Doğrudan Python Başlatma & GitHub Commit SHA + Semver Güncelleyici · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.2.0 (ComfyUI Doğrudan Python Başlatma & GitHub Güncelleme Sonrası Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.1.0 (Sinematik Kamera Yönetmeni, Maksimum Poz Özgürlüğü, Temas/Taşıma Kadrajı & Tam Sansürsüz Akış · :3847)',
+    role: 'Yerel Sidecar v6.2.0 (Standart 35 Adım/CFG 5.0, Akıllı VRAM Boşaltma, 60sn ComfyUI Önbelleği & Sinematik Yönetmen · :3847)',
     changed: true,
   },
   {
@@ -159,15 +159,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'github_yayinla.cmd',
     url: '/st-package/github_yayinla.cmd',
     targetRelative: 'sidecar\\github_yayinla.cmd',
-    role: 'Kendi GitHub Depona Tek Adımda Yayınla',
-    changed: false,
+    role: 'Kendi GitHub Depona Dinamik Sürümlü Tek Adımda Yayınla',
+    changed: true,
   },
   {
     id: 'version',
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.1.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +191,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.1.0 (/vault Çekmecesi, Tur-1 Kuralları, Swipe & Persona)',
+    role: 'SillyTavern Eklentisi v6.2.0 (Beklemeli Prompt Enjeksiyonu, İzole Swipe Senkronu & /vault)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.1.0',
+    role: 'Eklenti Bildirimi v6.2.0',
     changed: true,
   },
   {
@@ -2060,9 +2060,9 @@ export default function App() {
                           setConfig({
                             ...config,
                             useTurboLora: on,
-                            steps: on ? 8 : 30,
-                            refSheetSteps: on ? 8 : 28,
-                            cfg: on ? 1.0 : 4.5,
+                            steps: on ? 8 : 35,
+                            refSheetSteps: on ? 8 : 30,
+                            cfg: on ? 1.0 : 5.0,
                           });
                         }}
                       />
@@ -2079,7 +2079,7 @@ export default function App() {
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
                     <p className="text-[11px] text-slate-500">
-                      LoRA diskte yoksa yerel Sidecar otomatik olarak 30 adım / CFG 4.5 standart kaliteye geçer.
+                      Varsayılan mod Standart 35 adım / CFG 5.0 (negatif prompt tam aktif). Hız için 8-Adım Turbo LoRA açılabilir.
                     </p>
                   </div>
 

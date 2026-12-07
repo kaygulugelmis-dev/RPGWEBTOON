@@ -38,6 +38,11 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
 5. **Windows ComfyUI & Paket Yolu**:
    - Varsayılan ComfyUI: `E:\AIMODEL\ComfyUI_windows_portable` · `advanced\run_nvidia_gpu_fast_fp16_accumulation.bat`.
    - Launcher `.bat` içindeki Python komutunu doğrudan çalıştırır; `cmd.exe` yedeğinde `windowsVerbatimArguments: true` kullanılır.
+   - GitHub güncellemesi sonrası `launcher.mjs` (`scheduleSelfRestart`) kendini detached yardımcı süreçle yeniler ve arayüz `/health` PID değişimini izleyip otomatik bağlanır.
+6. **Kalite, Hız & Prompt Zamanlama (v6.2.0+)**:
+   - Varsayılan Qwen-Image-2.1 modu: **Standart 35 adım / Ref 30 adım / CFG 5.0 (`useTurboLora: false`)** — böylece negatif prompt tam çalışır; tek seferlik DB migrasyonları diske kalıcı yazılır.
+   - `unloadLmStudioModels` önce hızlı HTTP kontrolü/boşaltma yapar, yalnızca başarısızlık/kalıntıda `lms` CLI çalıştırır; `detectComfyCapabilities` 60sn TTL önbellekli çalışır (`/v1/diagnostics` her zaman canlı tarar).
+   - `index.js` prompt enjeksiyonunu `GENERATE_BEFORE_COMBINE_PROMPTS` + `GENERATION_STARTED` üzerinde `await` eder, swipe sırasında hedef mesaj öncesindeki kesin snapshot'ı okur (`allowMetadataFallback: false`).
 
 ---
 

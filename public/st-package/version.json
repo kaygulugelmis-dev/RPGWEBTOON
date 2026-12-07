@@ -1,8 +1,8 @@
 {
-  "version": "6.1.0",
+  "version": "6.2.0",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.1.0: Tam otomatik Sinematik Kamera ve Poz Yonetmeni (her tur farkli aci, bakis yonu, kucaga alma/omuzda tasima gibi birlesik temas pozlari), studiyo beyaz/gri duvar sizintisini onleyen mekan kilidi, maksimum poz ozgurlugu, metin+gorsel tam sansursuzluk ve GitHub commit SHA/surum senkronizasyonu."
+  "notes": "v6.2.0: SillyTavern prompt enjeksiyon zamanlama ve swipe senkron hatasi giderildi; negatif promptu tam acan Standart 35 adim / CFG 5.0 kalite modu varsayilan yapildi; akilli LM Studio VRAM bosaltma ve 60sn ComfyUI yetenek onbellegi eklendi; GitHub guncellemesi sonrasi Launcher otomatik yeniden baslatma ve eski v5.2 etiket temizligi yapildi."
 }

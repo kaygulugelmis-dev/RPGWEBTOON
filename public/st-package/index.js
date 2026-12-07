@@ -12,6 +12,10 @@ const PROMPT_TAG = 'RP_CURRENT_STATE_INJECT';
 const SIDECAR_URL = 'http://127.0.0.1:3847';
 
 const inFlightMessages = new Set();
+let sidecarVersion = '6.2.0';
+let contextSyncSeq = 0;
+let lastSyncedContextKey = '';
+let lastSyncedContextAt = 0;
 
 function getContextSafe() {
   if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
@@ -63,17 +67,21 @@ function getUserPersonaContext(ctx) {
   }
 }
 
-function getPreviousSnapshot(chat, targetIndex) {
+function getPreviousSnapshot(chat, targetIndex, opts = {}) {
+  const { allowMetadataFallback = true } = opts;
   if (!Array.isArray(chat)) return null;
-  for (let i = targetIndex - 1; i >= 0; i--) {
+  const boundedEnd = Math.min(Math.max(0, Number(targetIndex) || 0), chat.length);
+  for (let i = boundedEnd - 1; i >= 0; i--) {
     const m = chat[i];
     if (m && !m.is_user && m.extra && m.extra[SNAP_KEY]) {
       return JSON.parse(JSON.stringify(m.extra[SNAP_KEY]));
     }
   }
-  const ctx = getContextSafe();
-  if (ctx?.chatMetadata?.[EXT_ID]) {
-    return JSON.parse(JSON.stringify(ctx.chatMetadata[EXT_ID]));
+  if (allowMetadataFallback) {
+    const ctx = getContextSafe();
+    if (ctx?.chatMetadata?.[EXT_ID]) {
+      return JSON.parse(JSON.stringify(ctx.chatMetadata[EXT_ID]));
+    }
   }
   return null;
 }
@@ -237,43 +245,73 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
   } else if (typeof latestCtx?.saveMetadata === 'function') {
     await latestCtx.saveMetadata();
   }
+
+  // Pre-warm next turn's prompt injection right after snapshot persistence
+  await syncContextInjection({ force: true });
 }
 
-async function syncHistoryToSidecar() {
+async function syncHistoryToSidecar(beforeIndex = null) {
   const ctx = getContextSafe();
   if (!ctx || !Array.isArray(ctx.chat)) return;
-  const latestSnap = getPreviousSnapshot(ctx.chat, ctx.chat.length);
+  const hasExplicitBound = typeof beforeIndex === 'number' && Number.isFinite(beforeIndex);
+  const endIdx = hasExplicitBound ? beforeIndex : ctx.chat.length;
+  const latestSnap = getPreviousSnapshot(ctx.chat, endIdx, {
+    allowMetadataFallback: !hasExplicitBound,
+  });
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     await fetch(`${SIDECAR_URL}/v1/turn/sync-history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         chatId: getChatId(ctx),
         snapshot: latestSnap
       })
-    });
+    }).finally(() => clearTimeout(timer));
   } catch {}
 }
 
-async function syncContextInjection() {
+async function syncContextInjection(opts = {}) {
   if (typeof setExtensionPrompt !== 'function') return;
   const ctx = getContextSafe();
   if (!ctx || !Array.isArray(ctx.chat)) return;
 
-  const prevSnap = getPreviousSnapshot(ctx.chat, ctx.chat.length);
+  const hasExplicitBound = typeof opts.beforeIndex === 'number' && Number.isFinite(opts.beforeIndex);
+  const endIdx = hasExplicitBound ? opts.beforeIndex : ctx.chat.length;
+  const chatId = getChatId(ctx);
+  const prevSnap = getPreviousSnapshot(ctx.chat, endIdx, {
+    allowMetadataFallback: !hasExplicitBound,
+  });
+  const userName = ctx.name1 || 'Player';
+  const userPersona = getUserPersonaContext(ctx);
+
+  // Deduplicate rapid back-to-back syncs (e.g., GENERATION_STARTED + GENERATE_BEFORE_COMBINE_PROMPTS)
+  const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}`;
+  const now = Date.now();
+  if (!opts.force && syncKey === lastSyncedContextKey && now - lastSyncedContextAt < 800) {
+    return;
+  }
+
+  const seq = ++contextSyncSeq;
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
     const res = await fetch(`${SIDECAR_URL}/v1/context-block`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
-        chatId: getChatId(ctx),
+        chatId,
         prevSnapshot: prevSnap,
-        userName: ctx.name1 || 'Player',
-        userPersona: getUserPersonaContext(ctx)
+        userName,
+        userPersona
       })
-    });
-    if (!res.ok) return;
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok || seq !== contextSyncSeq) return;
     const data = await res.json();
+    if (seq !== contextSyncSeq) return;
     setExtensionPrompt(
       PROMPT_TAG,
       data.injection || '',
@@ -282,8 +320,10 @@ async function syncContextInjection() {
       false,
       extension_prompt_roles.SYSTEM
     );
+    lastSyncedContextKey = syncKey;
+    lastSyncedContextAt = Date.now();
   } catch {
-    // Sidecar offline
+    // Sidecar offline or timed out — do not block SillyTavern generation
   }
 }
 
@@ -302,8 +342,8 @@ async function processAssistantMessageAt(messageId) {
 
   const stopPolling = startStatusPolling();
   try {
-    showStatusBadge('Sidecar v5.2: Sahne & Gardırop durumu analiz ediliyor...');
-    const prevSnapshot = getPreviousSnapshot(chat, messageId);
+    showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`);
+    const prevSnapshot = getPreviousSnapshot(chat, messageId, { allowMetadataFallback: false });
     const userMessage = getPrecedingUserMessage(chat, messageId);
 
     const res = await fetch(`${SIDECAR_URL}/v1/turn/process`, {
@@ -443,7 +483,7 @@ async function updateChatSnapshotOnly(ctx, nextSnapshot) {
   if (typeof ctx?.saveChat === 'function') {
     await ctx.saveChat();
   }
-  await syncContextInjection();
+  await syncContextInjection({ force: true });
 }
 
 async function handleBodyCommand(argText) {
@@ -640,7 +680,7 @@ function registerSlashCommands() {
             .join('<br>');
           window.toastr?.info(
             `<b>Mekan:</b> ${escapeHtml(snap?.loc || '-')}<br>${chars || 'Henüz karakter yok.'}`,
-            'Kilitli RP Durumu v5.2',
+            `Kilitli RP Durumu v${sidecarVersion}`,
             { timeOut: 12000 }
           );
           return '';
@@ -658,14 +698,28 @@ function initExtension() {
 
   registerSlashCommands();
 
-  eventSource.on(event_types.GENERATION_STARTED, () => {
-    syncContextInjection();
+  // Awaitable hooks before prompt assembly so Turn 1 and subsequent turns never race
+  if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
+    eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
+      await syncContextInjection();
+    });
+  }
+
+  eventSource.on(event_types.GENERATION_STARTED, async () => {
+    await syncContextInjection();
   });
 
+  if (event_types.MESSAGE_SENT) {
+    eventSource.on(event_types.MESSAGE_SENT, async () => {
+      await syncContextInjection({ force: true });
+    });
+  }
+
   if (event_types.CHAT_CHANGED) {
-    eventSource.on(event_types.CHAT_CHANGED, () => {
-      syncContextInjection();
-      syncHistoryToSidecar();
+    eventSource.on(event_types.CHAT_CHANGED, async () => {
+      lastSyncedContextKey = '';
+      await syncHistoryToSidecar();
+      await syncContextInjection({ force: true });
     });
   }
 
@@ -673,21 +727,30 @@ function initExtension() {
     processAssistantMessageAt(messageId);
   });
 
-  eventSource.on(event_types.MESSAGE_SWIPED, (messageId) => {
-    syncHistoryToSidecar().then(() => processAssistantMessageAt(messageId));
+  eventSource.on(event_types.MESSAGE_SWIPED, async (messageId) => {
+    const idx = typeof messageId === 'number' ? messageId : Number(messageId);
+    const hasIdx = Number.isFinite(idx) && idx >= 0;
+    lastSyncedContextKey = '';
+    await syncHistoryToSidecar(hasIdx ? idx : null);
+    await syncContextInjection(hasIdx ? { beforeIndex: idx, force: true } : { force: true });
+    if (hasIdx) {
+      await processAssistantMessageAt(idx);
+    }
   });
 
   if (event_types.MESSAGE_EDITED) {
-    eventSource.on(event_types.MESSAGE_EDITED, () => {
-      syncHistoryToSidecar();
-      syncContextInjection();
+    eventSource.on(event_types.MESSAGE_EDITED, async () => {
+      lastSyncedContextKey = '';
+      await syncHistoryToSidecar();
+      await syncContextInjection({ force: true });
     });
   }
 
   if (event_types.MESSAGE_DELETED) {
-    eventSource.on(event_types.MESSAGE_DELETED, () => {
-      syncHistoryToSidecar();
-      syncContextInjection();
+    eventSource.on(event_types.MESSAGE_DELETED, async () => {
+      lastSyncedContextKey = '';
+      await syncHistoryToSidecar();
+      await syncContextInjection({ force: true });
     });
   }
 
@@ -695,7 +758,9 @@ function initExtension() {
     .then((r) => (r.ok ? r.json() : null))
     .then((info) => {
       if (info?.ok) {
-        console.info(`[${EXT_ID}] Sidecar v${info.version || '5.2'} bağlantısı hazır (RefAdapter=${Boolean(info.comfyRefAdapterInstalled)}).`);
+        if (info.version) sidecarVersion = String(info.version);
+        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (Qwen21=${Boolean(info.comfyQwen21Installed)}, RefAdapter=${Boolean(info.comfyRefAdapterInstalled)}).`);
+        syncContextInjection({ force: true });
       } else {
         console.warn(`[${EXT_ID}] Sidecar (${SIDECAR_URL}) yanıt vermedi. WebtoonRPG_Launcher.cmd çalışıyor mu?`);
       }

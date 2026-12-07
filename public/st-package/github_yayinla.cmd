@@ -79,10 +79,13 @@ git branch -M main >nul 2>&1
 git remote remove origin >nul 2>&1
 git remote add origin "%FULL_URL%"
 
+set "PKG_VER=6.2.0"
+for /f "delims=" %%V in ('node -e "try{const v=JSON.parse(require('fs').readFileSync('version.json','utf8')).version;if(v)console.log(v);}catch{}" 2^>nul') do set "PKG_VER=%%V"
+
 git add -A
 git diff --cached --quiet
 if errorlevel 1 (
-  git commit -m "Webtoon RPG Studio v5.2 yayin"
+  git commit -m "Webtoon RPG Studio v!PKG_VER! yayin"
   if errorlevel 1 (
     echo [HATA] Git commit olusturulamadi! Yukaridaki mesaji kontrol edin.
     pause
@@ -91,7 +94,7 @@ if errorlevel 1 (
 ) else (
   git rev-parse --verify HEAD >nul 2>&1
   if errorlevel 1 (
-    git commit --allow-empty -m "Webtoon RPG Studio v5.2 yayin"
+    git commit --allow-empty -m "Webtoon RPG Studio v!PKG_VER! yayin"
   ) else (
     echo [BILGI] Yeni degisiklik yok, mevcut commit gonderiliyor...
   )

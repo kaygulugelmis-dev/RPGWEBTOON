@@ -36,6 +36,15 @@ const DEFAULT_NEGATIVE_PROMPT =
 const SCENE_POSE_BLEED_NEGATIVE_TAGS =
   'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, blank white wall, seamless studio backdrop, mugshot, staring at camera, symmetrical lineup';
 
+const VERSION_PATH = path.join(__dirname, 'version.json');
+function readPackageVersion() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
+    if (parsed?.version) return String(parsed.version);
+  } catch {}
+  return '6.2.0';
+}
+
 const DEFAULT_CONFIG = {
   engineMode: 'qwen21_omni',
   lmStudioUrl: 'http://127.0.0.1:1234',
@@ -44,12 +53,12 @@ const DEFAULT_CONFIG = {
   unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
   clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
   vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
-  useTurboLora: true,
+  useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 8,
-  refSheetSteps: 8,
-  cfg: 1.0,
+  steps: 35,
+  refSheetSteps: 30,
+  cfg: 5.0,
   samplerName: 'euler',
   scheduler: 'simple',
   useRefAdapter: true,
@@ -150,6 +159,7 @@ function readDb() {
     if (!Number.isFinite(mergedConfig.auraFlowShift)) {
       mergedConfig.auraFlowShift = DEFAULT_CONFIG.auraFlowShift;
     }
+    let needsPersist = false;
     // One-time v6.1.0 migration: loosen legacy overly-rigid refStrength/refGuidance defaults for dynamic poses
     if (!mergedConfig.poseFreedomMigratedV610) {
       if (mergedConfig.refGuidanceIntact >= 3.4) mergedConfig.refGuidanceIntact = DEFAULT_CONFIG.refGuidanceIntact;
@@ -157,11 +167,36 @@ function readDb() {
       if (mergedConfig.refGuidanceModified >= 2.5) mergedConfig.refGuidanceModified = DEFAULT_CONFIG.refGuidanceModified;
       if (mergedConfig.refStrengthModified >= 0.68) mergedConfig.refStrengthModified = DEFAULT_CONFIG.refStrengthModified;
       mergedConfig.poseFreedomMigratedV610 = true;
+      needsPersist = true;
     }
-    return {
+    // One-time v6.2.0 migration: enable Standard 35-step / CFG 5.0 mode by default so negative prompts work at full strength
+    if (!mergedConfig.standardModeMigratedV620) {
+      if (
+        mergedConfig.engineMode === 'qwen21_omni' &&
+        mergedConfig.useTurboLora === true &&
+        Number(mergedConfig.steps) <= 12 &&
+        Number(mergedConfig.cfg) <= 1.5
+      ) {
+        mergedConfig.useTurboLora = false;
+        mergedConfig.steps = DEFAULT_CONFIG.steps;
+        mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
+        mergedConfig.cfg = DEFAULT_CONFIG.cfg;
+      }
+      mergedConfig.standardModeMigratedV620 = true;
+      needsPersist = true;
+    }
+    const dbObj = {
       config: mergedConfig,
       chats: raw.chats && typeof raw.chats === 'object' ? raw.chats : {},
     };
+    if (needsPersist) {
+      try {
+        fs.writeFileSync(DB_PATH, JSON.stringify(dbObj, null, 2), 'utf8');
+      } catch {
+        // Ignore read-only persistence error
+      }
+    }
+    return dbObj;
   } catch {
     return { config: { ...DEFAULT_CONFIG }, chats: {} };
   }
@@ -1398,43 +1433,111 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
   return parseJsonWithLlmRepair(cfg, content, 'rp_pass2_state_v5', PASS2_EXTRACTION_SCHEMA);
 }
 
-async function unloadLmStudioModels(cfg) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const listRes = await fetch(`${cfg.lmStudioUrl}/api/v0/models`);
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function unloadLmStudioModels(cfg) {
+  let httpClean = false;
+  try {
+    const listRes = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 3500);
     if (listRes.ok) {
       const listData = await listRes.json();
       const loaded = (listData?.data || []).filter((m) => m.state === 'loaded');
-      for (const m of loaded) {
-        const instanceId = m.instance_id || m.id;
-        await fetch(`${cfg.lmStudioUrl}/api/v1/models/unload`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ instance_id: instanceId }),
-        }).catch(() => null);
+      if (loaded.length === 0) {
+        return; // Nothing loaded in LM Studio — skip slow CLI fallback completely
+      }
+      const unloadResults = await Promise.all(
+        loaded.map((m) => {
+          const instanceId = m.instance_id || m.id;
+          return fetchWithTimeout(
+            `${cfg.lmStudioUrl}/api/v1/models/unload`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ instance_id: instanceId }),
+            },
+            5000
+          )
+            .then((r) => r.ok)
+            .catch(() => false);
+        })
+      );
+      if (unloadResults.every(Boolean)) {
+        const verifyRes = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 2500).catch(() => null);
+        if (verifyRes?.ok) {
+          const verifyData = await verifyRes.json().catch(() => ({}));
+          const remaining = (verifyData?.data || []).filter((m) => m.state === 'loaded');
+          httpClean = remaining.length === 0;
+        } else {
+          httpClean = true;
+        }
       }
     }
   } catch {
     // CLI fallback below
   }
 
+  if (httpClean) return;
+
   await new Promise((resolve) => {
-    execFile('lms', ['unload', '--all'], { timeout: 10000 }, () => resolve());
+    execFile('lms', ['unload', '--all'], { timeout: 6000, windowsHide: true }, () => resolve());
   });
 }
 
 async function freeComfyVram(cfg) {
   try {
-    await fetch(`${cfg.comfyUrl}/free`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ unload_models: true, free_memory: true }),
-    });
+    await fetchWithTimeout(
+      `${cfg.comfyUrl}/free`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unload_models: true, free_memory: true }),
+      },
+      4000
+    );
   } catch {
     // Non-fatal if ComfyUI /free unavailable
   }
 }
 
-async function detectComfyCapabilities(cfg) {
+const COMFY_CAPS_TTL_MS = 60_000;
+let comfyCapsCache = {
+  key: '',
+  expiresAt: 0,
+  value: null,
+};
+
+function getComfyCapsCacheKey(cfg) {
+  return [
+    cfg.comfyUrl || '',
+    cfg.engineMode || '',
+    cfg.unetName || '',
+    cfg.clipName || '',
+    cfg.vaeName || '',
+    cfg.turboLoraName || '',
+    cfg.refAdapterLora || '',
+    cfg.useTurboLora ? '1' : '0',
+  ].join('|');
+}
+
+function invalidateComfyCapabilitiesCache() {
+  comfyCapsCache = { key: '', expiresAt: 0, value: null };
+}
+
+async function detectComfyCapabilities(cfg, opts = {}) {
+  const { forceRefresh = false } = opts;
+  const cacheKey = getComfyCapsCacheKey(cfg);
+  if (!forceRefresh && comfyCapsCache.value && comfyCapsCache.key === cacheKey && Date.now() < comfyCapsCache.expiresAt) {
+    return comfyCapsCache.value;
+  }
+
   const isQwenOmni = cfg.engineMode !== 'anima';
   const result = {
     engineMode: isQwenOmni ? 'qwen21_omni' : 'anima',
@@ -1694,6 +1797,14 @@ async function detectComfyCapabilities(cfg) {
     result.errors.push(err instanceof Error ? err.message : String(err));
   }
 
+  if (result.comfyReachable && result.errors.length === 0) {
+    comfyCapsCache = {
+      key: cacheKey,
+      expiresAt: Date.now() + COMFY_CAPS_TTL_MS,
+      value: result,
+    };
+  }
+
   return result;
 }
 
@@ -1733,28 +1844,33 @@ async function waitForComfyImage(cfg, promptId, timeoutMs = 180000) {
 }
 
 async function executeComfyWorkflow(cfg, workflowGraph) {
-  const submitRes = await fetch(`${cfg.comfyUrl}/prompt`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: workflowGraph }),
-  });
-  if (!submitRes.ok) {
-    const txt = await submitRes.text().catch(() => '');
-    throw new Error(`ComfyUI /prompt hatası (${submitRes.status}): ${txt}`);
+  try {
+    const submitRes = await fetch(`${cfg.comfyUrl}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: workflowGraph }),
+    });
+    if (!submitRes.ok) {
+      const txt = await submitRes.text().catch(() => '');
+      throw new Error(`ComfyUI /prompt hatası (${submitRes.status}): ${txt}`);
+    }
+    const { prompt_id: promptId } = await submitRes.json();
+    if (!promptId) throw new Error('ComfyUI prompt_id döndürmedi');
+
+    const imgInfo = await waitForComfyImage(cfg, promptId);
+    const params = new URLSearchParams({
+      filename: imgInfo.filename,
+      subfolder: imgInfo.subfolder || '',
+      type: imgInfo.type || 'output',
+    });
+    const viewRes = await fetch(`${cfg.comfyUrl}/view?${params.toString()}`);
+    if (!viewRes.ok) throw new Error(`ComfyUI /view hatası (${viewRes.status})`);
+
+    return Buffer.from(await viewRes.arrayBuffer());
+  } catch (err) {
+    invalidateComfyCapabilitiesCache();
+    throw err;
   }
-  const { prompt_id: promptId } = await submitRes.json();
-  if (!promptId) throw new Error('ComfyUI prompt_id döndürmedi');
-
-  const imgInfo = await waitForComfyImage(cfg, promptId);
-  const params = new URLSearchParams({
-    filename: imgInfo.filename,
-    subfolder: imgInfo.subfolder || '',
-    type: imgInfo.type || 'output',
-  });
-  const viewRes = await fetch(`${cfg.comfyUrl}/view?${params.toString()}`);
-  if (!viewRes.ok) throw new Error(`ComfyUI /view hatası (${viewRes.status})`);
-
-  return Buffer.from(await viewRes.arrayBuffer());
 }
 
 function buildGenderCounts(charNames, characters) {
@@ -2680,12 +2796,12 @@ const server = http.createServer(async (req, res) => {
       const caps = await detectComfyCapabilities(db.config);
       let lmOk = false;
       try {
-        const r = await fetch(`${db.config.lmStudioUrl}/api/v0/models`);
+        const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 2500);
         lmOk = r.ok;
       } catch {}
       sendJson(res, 200, {
         ok: true,
-        version: '6.0.0',
+        version: readPackageVersion(),
         engineMode: db.config.engineMode || 'qwen21_omni',
         port: PORT,
         lmStudioReachable: lmOk,
@@ -2702,11 +2818,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === '/v1/diagnostics' && req.method === 'GET') {
-      const caps = await detectComfyCapabilities(db.config);
+      const caps = await detectComfyCapabilities(db.config, { forceRefresh: true });
       let lmStudioReachable = false;
       let lmModelsCount = 0;
       try {
-        const r = await fetch(`${db.config.lmStudioUrl}/api/v0/models`);
+        const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 3000);
         if (r.ok) {
           lmStudioReachable = true;
           const d = await r.json().catch(() => ({}));
@@ -2733,16 +2849,19 @@ const server = http.createServer(async (req, res) => {
         ...incoming,
         engineMode: incoming.engineMode === 'anima' ? 'anima' : (incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : (db.config.engineMode || 'qwen21_omni')),
         useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(db.config.useTurboLora),
-        auraFlowShift: Math.max(1, Math.min(10, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || 3.0)),
-        steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || 8)),
-        refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 8)),
-        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 1.0)),
-        refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || 3.6)),
-        refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || 2.6)),
-        refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || 0.82)),
-        refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || 0.70)),
-        refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || 0.50)),
+        auraFlowShift: Math.max(1, Math.min(10, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || DEFAULT_CONFIG.auraFlowShift)),
+        steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || DEFAULT_CONFIG.steps)),
+        refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || DEFAULT_CONFIG.refSheetSteps)),
+        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || DEFAULT_CONFIG.cfg)),
+        refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || DEFAULT_CONFIG.refGuidanceIntact)),
+        refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || DEFAULT_CONFIG.refGuidanceModified)),
+        refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || DEFAULT_CONFIG.refStrengthIntact)),
+        refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || DEFAULT_CONFIG.refStrengthModified)),
+        refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || DEFAULT_CONFIG.refEnd)),
+        poseFreedomMigratedV610: true,
+        standardModeMigratedV620: true,
       };
+      invalidateComfyCapabilitiesCache();
       writeDb(db);
       sendJson(res, 200, { config: db.config });
       return;
@@ -3346,5 +3465,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   ensureStorage();
-  console.log(`[Sidecar Orkestratör v6.0 · Qwen-Image-2.1 Omni] http://127.0.0.1:${PORT} adresinde hazır.`);
+  console.log(`[Sidecar Orkestratör v${readPackageVersion()} · Qwen-Image-2.1 Omni] http://127.0.0.1:${PORT} adresinde hazır.`);
 });
