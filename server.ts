@@ -61,26 +61,36 @@ function ensureDb(): OrchestratorDb {
   }
   try {
     const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')) as Partial<OrchestratorDb>;
-    const mergedConfig: EngineConfig = { ...DEFAULT_ENGINE_CONFIG, ...(raw.config || {}) };
+    const rawCfg = (raw.config || {}) as Partial<EngineConfig>;
+    const isPreV6AnimaDb = !rawCfg.engineMode && /anima/i.test(String(rawCfg.unetName || ''));
+    const mergedConfig: EngineConfig = isPreV6AnimaDb
+      ? {
+          ...DEFAULT_ENGINE_CONFIG,
+          lmStudioUrl: rawCfg.lmStudioUrl || DEFAULT_ENGINE_CONFIG.lmStudioUrl,
+          lmModel: rawCfg.lmModel || DEFAULT_ENGINE_CONFIG.lmModel,
+          comfyUrl: rawCfg.comfyUrl || DEFAULT_ENGINE_CONFIG.comfyUrl,
+          safetyMode: rawCfg.safetyMode || DEFAULT_ENGINE_CONFIG.safetyMode,
+          aspectMode: rawCfg.aspectMode || DEFAULT_ENGINE_CONFIG.aspectMode,
+        }
+      : { ...DEFAULT_ENGINE_CONFIG, ...rawCfg };
+
+    if (mergedConfig.engineMode !== 'anima' && mergedConfig.engineMode !== 'qwen21_omni') {
+      mergedConfig.engineMode = DEFAULT_ENGINE_CONFIG.engineMode;
+    }
     if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
       mergedConfig.stylePrefix = DEFAULT_ENGINE_CONFIG.stylePrefix;
     }
-    if (!String(mergedConfig.negativePrompt || '').includes('cel shading')) {
+    if (!String(mergedConfig.negativePrompt || '').trim()) {
       mergedConfig.negativePrompt = DEFAULT_ENGINE_CONFIG.negativePrompt;
     }
-    if (!Number.isFinite(mergedConfig.refSheetSteps)) {
+    if (!Number.isFinite(mergedConfig.refSheetSteps) || mergedConfig.refSheetSteps < 4) {
       mergedConfig.refSheetSteps = DEFAULT_ENGINE_CONFIG.refSheetSteps;
     }
-    if (
-      mergedConfig.refEnd === 0.65 &&
-      mergedConfig.refStrengthIntact === 0.92 &&
-      mergedConfig.refGuidanceIntact === 4.2
-    ) {
-      mergedConfig.refEnd = DEFAULT_ENGINE_CONFIG.refEnd;
-      mergedConfig.refStrengthIntact = DEFAULT_ENGINE_CONFIG.refStrengthIntact;
-      mergedConfig.refStrengthModified = DEFAULT_ENGINE_CONFIG.refStrengthModified;
-      mergedConfig.refGuidanceIntact = DEFAULT_ENGINE_CONFIG.refGuidanceIntact;
-      mergedConfig.refGuidanceModified = DEFAULT_ENGINE_CONFIG.refGuidanceModified;
+    if (!Number.isFinite(mergedConfig.auraFlowShift)) {
+      mergedConfig.auraFlowShift = DEFAULT_ENGINE_CONFIG.auraFlowShift;
+    }
+    if (typeof mergedConfig.useTurboLora !== 'boolean') {
+      mergedConfig.useTurboLora = DEFAULT_ENGINE_CONFIG.useTurboLora;
     }
 
     const normalizedRegs: Record<string, RpRegistry> = {};
@@ -267,19 +277,23 @@ async function startServer() {
       res.status(400).json({ error: 'Geçersiz ayar yükü' });
       return;
     }
+    const nextMode = incoming.engineMode === 'anima' ? 'anima' : incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : db.config.engineMode;
     db.config = {
       ...db.config,
       ...incoming,
-      steps: Math.max(10, Math.min(60, Number(incoming.steps ?? db.config.steps) || 28)),
-      refSheetSteps: Math.max(10, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 22)),
-      cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 4.2)),
+      engineMode: nextMode,
+      useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : db.config.useTurboLora,
+      auraFlowShift: Math.max(1.0, Math.min(8.0, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || 3.0)),
+      steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || 8)),
+      refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 8)),
+      cfg: Math.max(1.0, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 1.0)),
       refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || 3.6)),
       refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || 2.6)),
       refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || 0.82)),
       refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || 0.70)),
       refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || 0.50)),
     };
-    appendLog(db, 'Ayarlar', 'Motor yapılandırması güncellendi.');
+    appendLog(db, 'Ayarlar', `Motor yapılandırması güncellendi (${db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1 Omni' : 'Anima v1.1'}).`);
     saveDb(db);
     res.json({ config: db.config });
   });
@@ -321,7 +335,7 @@ async function startServer() {
 
     reg.characters[safeName] = nextChar;
     db.registries[db.activeChatId] = reg;
-    appendLog(db, 'Karakter Kasası', `${safeName} v5.0 varlık kaydı güncellendi.`);
+    appendLog(db, 'Karakter Kasası', `${safeName} v6.0 varlık kaydı güncellendi.`);
     saveDb(db);
     res.json({ character: nextChar, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
   });
@@ -345,7 +359,7 @@ async function startServer() {
     charObj.ref_image = charObj.body_sheet.image_file;
 
     const promptSpec = buildBodySheetPrompt(charObj, db.config, charObj.body_sheet.version > 1 ? charObj.body_sheet.image_file : null);
-    appendLog(db, 'Vücut Sayfası', `${charObj.name} çıplak ön/arka turnaround v${charObj.body_sheet.version} simüle edildi.`);
+    appendLog(db, 'Vücut Sayfası', `${charObj.name} tam boy vücut referansı (768×1024) v${charObj.body_sheet.version} simüle edildi.`);
     saveDb(db);
     res.json({ character: charObj, registry: reg, promptSpec });
   });
@@ -514,7 +528,7 @@ async function startServer() {
         const promptSpec = buildBodySheetPrompt(c, db.config, hadPrev ? c.body_sheet.image_file : null);
         bodySheetPrompts.push({
           character: c.name,
-          reason: hadPrev ? 'Vücut izi/yarası eklendi (Ref-locked)' : 'İlk çıplak ön/arka sayfa',
+          reason: hadPrev ? 'Vücut izi/yarası eklendi (<image1> düzenleme)' : 'İlk çıplak tam boy referans (768×1024)',
           width: promptSpec.width,
           height: promptSpec.height,
           prompt: promptSpec.prompt,
@@ -563,8 +577,8 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v5.0',
-      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne derlendi.`,
+      'Pass 2 v6.0',
+      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne (${db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1' : 'Anima'}) derlendi.`,
       'ok',
       Date.now() - start
     );
@@ -589,8 +603,9 @@ async function startServer() {
 
   app.get('/api/diagnostics', async (_req, res) => {
     const db = ensureDb();
-    const [lm, comfyRef, comfyStitch, sidecar, launcher] = await Promise.all([
+    const [lm, comfyQwen21, comfyRef, comfyStitch, sidecar, launcher] = await Promise.all([
       probeService(`${db.config.lmStudioUrl}/api/v0/models`),
+      probeService(`${db.config.comfyUrl}/object_info/TextEncodeQwenImage21`),
       probeService(`${db.config.comfyUrl}/object_info/AnimaRefAdapter`),
       probeService(`${db.config.comfyUrl}/object_info/ImageStitch`),
       probeService('http://127.0.0.1:3847/health'),
@@ -598,6 +613,7 @@ async function startServer() {
     ]);
     res.json({
       lmStudio: lm,
+      comfyQwen21,
       comfyUi: comfyRef,
       comfyImageStitch: comfyStitch,
       localSidecar: sidecar,
@@ -630,6 +646,7 @@ async function startServer() {
       'settings.json',
       'RPG.json',
       'Default.json',
+      'qwen21.json',
       'anima.json',
     ];
 
@@ -661,27 +678,32 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v5.2 — Hizli Baslangic',
-      '==============================================',
+      'Webtoon RPG Orkestrator v6.0 (Qwen-Image-2.1 Uncensored Omni) — Hizli Baslangic',
+      '================================================================================',
       '',
-      '1) Bu ZIP dosyasini bos bir klasore cikartin.',
-      '2) tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
+      '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
-      '   - Kurulum sirasinda siyah cmd ekrani acmadan calisan WebtoonRPG_Launcher.exe derlenir ve',
-      '     masaustunuze "Webtoon RPG Studio" kisayolu eklenir.',
-      '3) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan veya',
-      '   SillyTavern klasorundeki WebtoonRPG_Launcher.exe dosyasindan baslatin.',
+      '   - Siyah cmd ekrani acmadan calisan WebtoonRPG_Launcher.exe derlenir ve masaustunuze kisayol eklenir.',
+      '',
+      '2) Qwen-Image-2.1 Uncensored Omni Model Dosyalari (RTX 5080 16GB VRAM + 32GB RAM):',
+      '   Kaynak: https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized',
+      '   - ComfyUI\\models\\diffusion_models\\  -> qwen-image-2.1-step90000-NVFP4-comfy.safetensors (~4.20 GB)',
+      '   - ComfyUI\\models\\text_encoders\\     -> qwen3vl_8b_int8_convrot.safetensors (~9.35 GB)',
+      '   - ComfyUI\\models\\vae\\               -> qwen_image_2.1_vae_bf16.safetensors (~644 MB)',
+      '   - ComfyUI\\models\\loras\\ (Opsiyonel) -> chatrlabs-omni-turbo-8step-fp32.safetensors (8 adim hizli uretim)',
+      '   NOT: Ozel dugum (custom node) GEREKMEZ. Yalnizca ComfyUI cekirdeginin guncel olmasi yeterlidir',
+      '        (yerel TextEncodeQwenImage21 + ModelSamplingAuraFlow dugumleri dahil).',
+      '',
+      '3) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
-      '   - Yollar & Kurulum sekmesinden klasor secici ("Sec...") ile program yollarini kolayca secebilirsiniz.',
-      '4) Canli Vucut & Gardirop Kasasi: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
-      '5) AI Studio GitHub senkronizasyonu aktifse Launcher dogrudan GitHub deponuzdan guncelleme cekebilir.',
+      '   - Canli Vucut & Gardirop Kasasi: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
       '',
     ].join('\r\n');
     entries.push({ name: 'OKU_BENI.txt', data: Buffer.from(readmeText, 'utf8') });
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v5.2-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });

@@ -44,6 +44,7 @@ interface ActivityItem {
 
 interface DiagnosticsState {
   lmStudio: { reachable: boolean; status?: number; detail?: string };
+  comfyQwen21?: { reachable: boolean; status?: number; detail?: string };
   comfyUi: { reachable: boolean; status?: number; detail?: string };
   comfyImageStitch?: { reachable: boolean; status?: number; detail?: string };
   localSidecar: { reachable: boolean; status?: number; detail?: string };
@@ -94,7 +95,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v5.2',
+    role: 'Tek Tıkla Windows Kurulum CMD v6.0',
     changed: true,
   },
   {
@@ -111,14 +112,14 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/launcher-host.cs',
     targetRelative: 'sidecar\\launcher-host.cs',
     role: 'Siyah CMD Açmayan Masaüstü .EXE & Tepsi Sunucusu Kaynağı',
-    changed: true,
+    changed: false,
   },
   {
     id: 'launcher-mjs',
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü, Teşhis & GitHub Güncelleyici (:3848)',
+    role: 'Masaüstü Launcher Arayüzü, Qwen 2.1 Teşhis & GitHub Güncelleyici (:3848)',
     changed: true,
   },
   {
@@ -126,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v5.2 (VRAM Yönetimi, İlerleme & Kasa · :3847)',
+    role: 'Yerel Sidecar v6.0 (Qwen-Image-2.1 Omni, Sanal Giydirme & Kasa · :3847)',
     changed: true,
   },
   {
@@ -134,7 +135,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Yerleşik Canlı Web Kasa Arayüzü (:3847)',
+    role: 'Sidecar Yerleşik Canlı Web Kasa & Motor Ayar Arayüzü (:3847)',
+    changed: true,
+  },
+  {
+    id: 'qwen21',
+    filename: 'qwen21.json',
+    url: '/st-package/qwen21.json',
+    targetRelative: 'sidecar\\qwen21.json',
+    role: 'ComfyUI Qwen-Image-2.1 Uncensored Omni İş Akışı (RTX 5080 NVFP4)',
     changed: true,
   },
   {
@@ -143,7 +152,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/merge-st-settings.mjs',
     targetRelative: 'sidecar\\merge-st-settings.mjs',
     role: 'Hasarsız SillyTavern Ayar & QuickReply Yamalayıcı',
-    changed: true,
+    changed: false,
   },
   {
     id: 'gh-publish',
@@ -151,14 +160,14 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/github_yayinla.cmd',
     targetRelative: 'sidecar\\github_yayinla.cmd',
     role: 'Kendi GitHub Depona Tek Adımda Yayınla',
-    changed: true,
+    changed: false,
   },
   {
     id: 'version',
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v5.2.0)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.0.2)',
     changed: true,
   },
   {
@@ -167,7 +176,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/.gitignore',
     targetRelative: 'sidecar\\.gitignore',
     role: 'Kişisel Görsel/DB Koruma Kuralları (GitHub)',
-    changed: true,
+    changed: false,
   },
   {
     id: 'bat',
@@ -182,15 +191,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v5.2 (/vault Çekmecesi, Swipe & Persona)',
-    changed: true,
+    role: 'SillyTavern Eklentisi v6.0 (/vault Çekmecesi, Swipe & Persona)',
+    changed: false,
   },
   {
     id: 'manifest',
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v5.2',
+    role: 'Eklenti Bildirimi v6.0',
     changed: true,
   },
   {
@@ -199,7 +208,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/RPG.json',
     targetRelative: 'data\\default-user\\OpenAI Settings\\RPG.json',
     role: 'Aktif LLM Preseti (Sansürsüz Lore + RPG)',
-    changed: true,
+    changed: false,
   },
   {
     id: 'qr',
@@ -207,14 +216,14 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/Default.json',
     targetRelative: 'data\\default-user\\QuickReplies\\Default.json',
     role: 'Quick Reply Kısayolları (Vault, New Story, Redraw)',
-    changed: true,
+    changed: false,
   },
   {
     id: 'anima',
     filename: 'anima.json',
     url: '/st-package/anima.json',
     targetRelative: 'data\\default-user\\user\\workflows\\anima.json',
-    role: 'ComfyUI Anima v1.1 Temel İş Akışı',
+    role: 'ComfyUI Anima v1.1 Yedek (Eski) İş Akışı',
     changed: false,
   },
   {
@@ -418,7 +427,7 @@ const SAMPLE_TURNS: Array<{ id: string; label: string; delta: Pass2ExtractionRes
 function buildPsInstallScript(stRoot: string): string {
   const root = stRoot.replace(/\\+$/, '');
   const lines = [
-    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v5.2-paket"`,
+    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v6.0-paket"`,
     `$stRoot = "${root}"`,
     `$backup = "$stRoot\\_yedek_$(Get-Date -Format 'yyyyMMdd_HHmmss')"`,
     `New-Item -ItemType Directory -Force -Path $backup, "$stRoot\\sidecar", "$stRoot\\public\\scripts\\extensions\\third-party\\state-img-injector" | Out-Null`,
@@ -847,7 +856,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v5.2-paket.zip';
+      a.download = 'webtoon-rpg-v6.0-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -968,17 +977,25 @@ export default function App() {
               </p>
             </div>
             <div>
-              <span className="text-slate-400">ComfyUI RefAdapter &amp; Stitch (8188)</span>
-              <p className={`mt-1 font-medium ${diagnostics.comfyUi.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.comfyUi.reachable
-                  ? `RefAdapter OK · ImageStitch ${diagnostics.comfyImageStitch?.reachable ? 'OK' : 'Eksik'}`
+              <span className="text-slate-400">ComfyUI Qwen-Image-2.1 (8188)</span>
+              <p
+                className={`mt-1 font-medium ${
+                  diagnostics.comfyQwen21?.reachable || diagnostics.comfyUi.reachable
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+              >
+                {diagnostics.comfyQwen21?.reachable
+                  ? 'TextEncodeQwenImage21 OK (Yerel)'
+                  : diagnostics.comfyUi.reachable
+                  ? 'Eski Anima RefAdapter OK (ComfyUI güncelle)'
                   : 'Yerel PC’de ComfyUI bekleniyor'}
               </p>
             </div>
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v5.2)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v6.0)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -995,7 +1012,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v5.2 Görsel Vücut &amp; Gardırop Kasası · Unified Launcher (:3848) · GitHub Güncelleyici · Çift Yönlü VRAM Yönetimi
+                  v6.0 Qwen-Image-2.1 Uncensored Omni · &lt;image1&gt; Sanal Giydirme · &lt;image1&gt;/&lt;image2&gt; Yerel Çoklu Karakter · Unified Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Tur Simülatörü
@@ -1018,7 +1035,7 @@ export default function App() {
                 <div>
                   <h2 className="text-base font-semibold text-white">Çift Geçişli Durum &amp; Varlık Zinciri Simülatörü</h2>
                   <p className="mt-1 text-xs text-slate-400">
-                    Test turlarını sırayla çalıştırarak çıplak ön/arka vücut sayfası, vücut kilitli tekil gardırop kartı üretimi ve <code className="text-slate-200">ConditioningSetAreaPercentage</code> uzamsal ayrımını doğrula.
+                    Test turlarını sırayla çalıştırarak 768×1024 tekil vücut portresi, <code className="text-slate-200">&lt;image1&gt;</code> doğrudan sanal giydirme ve <code className="text-slate-200">TextEncodeQwenImage21</code> (<code className="text-slate-200">&lt;image1&gt;/&lt;image2&gt;</code>) çoklu karakter derlemesini doğrula.
                   </p>
                 </div>
 
@@ -1030,7 +1047,7 @@ export default function App() {
                       onChange={(e) => setHasRefSim(e.target.checked)}
                       className="rounded border-slate-700 bg-slate-900 text-sky-500"
                     />
-                    Ref Adapter + ImageStitch Aktif
+                    Çoklu Referans (&lt;image1&gt;/&lt;image2&gt;) Aktif
                   </label>
                   <button
                     type="button"
@@ -1066,10 +1083,10 @@ export default function App() {
                     {simAssetPrompts.body.map((b, i) => (
                       <div key={`b_${i}`} className="border border-slate-800 rounded-md p-3 space-y-1">
                         <div className="flex items-center justify-between font-mono tabular-nums text-slate-300">
-                          <span>{b.character} · Vücut (Ön &amp; Arka)</span>
+                          <span>{b.character} · Vücut Referansı</span>
                           <span>{b.width}×{b.height}</span>
                         </div>
-                        <p className="text-slate-400">{b.reason}{b.refImage ? ` · ref: ${b.refImage}` : ''}</p>
+                        <p className="text-slate-400">{b.reason}{b.refImage ? ` · <image1>: ${b.refImage}` : ''}</p>
                         <p className="font-mono text-[11px] text-slate-300 line-clamp-2">{b.prompt}</p>
                       </div>
                     ))}
@@ -1079,7 +1096,7 @@ export default function App() {
                           <span>{o.character} · Kıyafet: {o.label}</span>
                           <span>{o.width}×{o.height}</span>
                         </div>
-                        <p className="text-slate-400">{o.refImage ? `Önceki kıyafet kilitli: ${o.refImage}` : 'İlk ghost-mannequin sayfası'}</p>
+                        <p className="text-slate-400">{o.refImage ? `<image1> Sanal Giydirme: ${o.refImage}` : 'İlk giyinik kıyafet kartı'}</p>
                         <p className="font-mono text-[11px] text-slate-300 line-clamp-2">{o.prompt}</p>
                       </div>
                     ))}
@@ -1100,11 +1117,15 @@ export default function App() {
                       </p>
                       <div className="border-t border-slate-800/80 pt-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
                         <span className="text-sky-400">
-                          ref_guidance: {item.compiled.refGuidance} · strength: {item.compiled.refStrength}
+                          {config?.engineMode === 'anima'
+                            ? `ref_guidance: ${item.compiled.refGuidance} · strength: ${item.compiled.refStrength}`
+                            : `Qwen-Image-2.1 Omni · ${config?.useTurboLora ? '8-Adım Turbo' : `${config?.steps || 30} Adım`}`}
                         </span>
                         <span className="text-slate-400">
-                          Stitch: {(item.compiled.characterRefEntries || []).length > 0
-                            ? (item.compiled.characterRefEntries || []).map((e) => `${e.name}[${e.outfitRef ? 'Vücut+Kıyafet' : 'Sadece Vücut'}]`).join(' + ')
+                          Ref: {(item.compiled.characterRefEntries || []).length > 0
+                            ? (item.compiled.characterRefEntries || [])
+                                .map((e, ri) => `<image${ri + 1}> ${e.name}[${e.outfitRef ? 'Giyinik' : 'Vücut'}]`)
+                                .join(' + ')
                             : 'Kapalı'}
                         </span>
                       </div>
@@ -1212,22 +1233,42 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="border-t border-slate-800 pt-4 space-y-2">
-                <p className="text-xs font-medium text-slate-300">
-                  ComfyUI Referans Adaptörü Kurulumu (Sadece ilk seferde, <code className="text-slate-200">ComfyUI\custom_nodes</code> içinde):
-                </p>
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] px-3.5 py-2.5">
-                  <code className="font-mono text-xs text-sky-300 overflow-x-auto">
-                    git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard('git-ref', 'git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git')}
-                    className="text-xs text-slate-400 hover:text-white cursor-pointer shrink-0"
+              <div className="border-t border-slate-800 pt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-200">
+                    Qwen-Image-2.1 Uncensored Omni Model Dosyaları (RTX 5080 16GB · Özel Düğüm Gerekmez)
+                  </p>
+                  <a
+                    href="https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300"
                   >
-                    {copiedKey === 'git-ref' ? 'Kopyalandı' : 'Kopyala'}
-                  </button>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    HuggingFace Deposu
+                  </a>
                 </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] font-mono">
+                  <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 space-y-0.5">
+                    <p className="text-slate-400">ComfyUI\models\diffusion_models\ (Yerel · GGUF Yok)</p>
+                    <p className="text-sky-300 truncate">qwen-image-2.1-step90000-FP8-comfy.safetensors</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 space-y-0.5">
+                    <p className="text-slate-400">ComfyUI\models\text_encoders\</p>
+                    <p className="text-sky-300 truncate">qwen3vl_8b_fp8_scaled.safetensors</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 space-y-0.5">
+                    <p className="text-slate-400">ComfyUI\models\vae\</p>
+                    <p className="text-sky-300 truncate">qwen_image_2.1_vae_bf16.safetensors</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 space-y-0.5">
+                    <p className="text-slate-400">ComfyUI\models\loras\ (Opsiyonel 8-Adım Turbo)</p>
+                    <p className="text-emerald-300 truncate">chatrlabs-omni-turbo-8step-fp32.safetensors</p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  ComfyUI çekirdeğini güncel tutmanız yeterlidir (<code className="text-slate-300">TextEncodeQwenImage21</code> ve <code className="text-slate-300">UNETLoader</code> yerel olarak dahildir; <code className="text-slate-300">ComfyUI-GGUF</code>, <code className="text-slate-300">AnimaRefAdapter</code> veya <code className="text-slate-300">ImageStitch</code> gerekmez).
+                </p>
               </div>
             </section>
 
@@ -1273,7 +1314,7 @@ export default function App() {
               <div>
                 <h1 className="text-2xl font-semibold text-white">Karakter &amp; Canlı Gardırop Kasası</h1>
                 <p className="mt-1 text-xs text-slate-400">
-                  Çıplak tam vücut (ön &amp; arka) turnaround sayfaları, gardırop kıyafet varlıkları ve anlık durum yönetimi.
+                  768×1024 çıplak tam vücut referans portreleri, &lt;image1&gt; sanal giydirme ile üretilen gardırop kartları ve anlık durum yönetimi.
                 </p>
               </div>
               <span className="font-mono text-xs text-slate-400 tabular-nums">
@@ -1501,12 +1542,12 @@ export default function App() {
 
                       {/* Body Sheet + Wardrobe Split */}
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                        {/* Left 5 cols: Nude Front/Back Body Sheet */}
+                        {/* Left 5 cols: Nude Full-Body Reference Portrait */}
                         <div className="lg:col-span-5 space-y-3">
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
                               <User className="h-4 w-4 text-sky-400" />
-                              <span>Çıplak Tam Vücut (Ön &amp; Arka)</span>
+                              <span>Çıplak Tam Vücut Referansı</span>
                             </div>
                             <button
                               type="button"
@@ -1523,9 +1564,9 @@ export default function App() {
                             filename={c.body_sheet?.image_file}
                             version={c.body_sheet?.version || 0}
                             useSidecar={vaultSource === 'sidecar'}
-                            aspectClass="aspect-[3/2]"
-                            label={`${c.name} Vücut Turnaround`}
-                            dimensions="1216×832"
+                            aspectClass="aspect-[3/4]"
+                            label={`${c.name} Vücut Referansı`}
+                            dimensions="768×1024"
                             blurred={blurNudeBody}
                           />
 
@@ -1761,7 +1802,7 @@ export default function App() {
               <div>
                 <h1 className="text-2xl font-semibold text-white">Motor ve Görsel Ayarları</h1>
                 <p className="mt-1 text-xs text-slate-400">
-                  Anima v1.1 örnekleme değerleri, Vücut/Gardırop sayfa adımları ve Referans Adaptörü ağırlıkları.
+                  Qwen-Image-2.1 Uncensored Omni (varsayılan) veya eski Anima v1.1 motor seçimi, model dosyaları, 8-adım Turbo LoRA ve stil ön eki.
                 </p>
               </div>
               <button
@@ -1779,24 +1820,184 @@ export default function App() {
               </div>
             )}
 
+            {/* Quick Engine Presets */}
+            <div className="border border-slate-800 rounded-xl bg-[#111620] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-400">Hızlı Motor Ön Ayarları:</span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      engineMode: 'qwen21_omni',
+                      unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
+                      clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
+                      vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+                      useTurboLora: false,
+                      turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+                      auraFlowShift: 3.0,
+                      steps: 35,
+                      refSheetSteps: 30,
+                      cfg: 5.0,
+                      samplerName: 'euler',
+                      scheduler: 'simple',
+                    })
+                  }
+                  className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                    config.engineMode === 'qwen21_omni' && /FP8/i.test(config.unetName) && !/NVFP4/i.test(config.unetName)
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                      : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Qwen 2.1 · FP8 (Önerilen · Sıfır Eklenti)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      engineMode: 'qwen21_omni',
+                      unetName: 'qwen-image-2.1-step90000-NVFP4-comfy.safetensors',
+                      clipName: 'qwen3vl_8b_int8_convrot.safetensors',
+                      vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+                      useTurboLora: true,
+                      turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+                      auraFlowShift: 3.0,
+                      steps: 8,
+                      refSheetSteps: 8,
+                      cfg: 1.0,
+                      samplerName: 'euler',
+                      scheduler: 'simple',
+                    })
+                  }
+                  className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                    config.engineMode === 'qwen21_omni' && /NVFP4/i.test(config.unetName)
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                      : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Qwen 2.1 · NVFP4
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      engineMode: 'qwen21_omni',
+                      unetName: 'qwen-image-2.1-step90000-Q5_K_M.gguf',
+                      clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
+                      vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+                      useTurboLora: false,
+                      turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+                      auraFlowShift: 3.0,
+                      steps: 35,
+                      refSheetSteps: 30,
+                      cfg: 5.0,
+                      samplerName: 'euler',
+                      scheduler: 'simple',
+                    })
+                  }
+                  className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                    config.engineMode === 'qwen21_omni' && /\.gguf$/i.test(config.unetName)
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                      : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Qwen 2.1 · Q5_K_M (GGUF)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      engineMode: 'anima',
+                      unetName: 'anima-preview.safetensors',
+                      clipName: 'qwen_3_06b_base.safetensors',
+                      vaeName: 'qwen_image_vae.safetensors',
+                      useTurboLora: false,
+                      steps: 28,
+                      refSheetSteps: 22,
+                      cfg: 4.2,
+                      samplerName: 'er_sde',
+                      scheduler: 'normal',
+                    })
+                  }
+                  className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                    config.engineMode === 'anima'
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                      : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Anima v1.1 (Eski)
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
-                <h2 className="text-sm font-semibold text-white">Anima v1.1 &amp; ComfyUI Parametreleri</h2>
-                <div className="grid grid-cols-2 gap-4 text-xs">
+                <h2 className="text-sm font-semibold text-white">Görsel Motor &amp; ComfyUI Modelleri</h2>
+
+                <div className="space-y-1 text-xs">
+                  <label className="text-slate-400">Aktif Görsel Motoru</label>
+                  <select
+                    value={config.engineMode || 'qwen21_omni'}
+                    onChange={(e) => setConfig({ ...config, engineMode: e.target.value as EngineConfig['engineMode'] })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                  >
+                    <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni (Önerilen · Çoklu Ref &amp; Sanal Giydirme)</option>
+                    <option value="anima">Anima v1.1 (Eski · AnimaRefAdapter)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-slate-400">Diffusion Model (UNet / .safetensors veya .gguf)</label>
+                    <input
+                      type="text"
+                      value={config.unetName}
+                      onChange={(e) => setConfig({ ...config, unetName: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-400">Text Encoder (CLIP / Qwen3-VL 8B)</label>
+                    <input
+                      type="text"
+                      value={config.clipName}
+                      onChange={(e) => setConfig({ ...config, clipName: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-400">VAE Dosyası</label>
+                    <input
+                      type="text"
+                      value={config.vaeName}
+                      onChange={(e) => setConfig({ ...config, vaeName: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 text-xs pt-1">
                   <div className="space-y-1">
                     <label className="text-slate-400">Sahne Steps</label>
                     <input
                       type="number"
+                      min={4}
+                      max={60}
                       value={config.steps}
                       onChange={(e) => setConfig({ ...config, steps: Number(e.target.value) })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Vücut/Kıyafet Sayfası Steps</label>
+                    <label className="text-slate-400">Vücut/Kıyafet Steps</label>
                     <input
                       type="number"
-                      value={config.refSheetSteps ?? 22}
+                      min={4}
+                      max={45}
+                      value={config.refSheetSteps ?? 8}
                       onChange={(e) => setConfig({ ...config, refSheetSteps: Number(e.target.value) })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
                     />
@@ -1806,8 +2007,22 @@ export default function App() {
                     <input
                       type="number"
                       step="0.1"
+                      min={1}
+                      max={10}
                       value={config.cfg}
                       onChange={(e) => setConfig({ ...config, cfg: Number(e.target.value) })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-400">AuraFlow Shift</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={1}
+                      max={8}
+                      value={config.auraFlowShift ?? 3.0}
+                      onChange={(e) => setConfig({ ...config, auraFlowShift: Number(e.target.value) })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
                     />
                   </div>
@@ -1820,7 +2035,7 @@ export default function App() {
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
                   </div>
-                  <div className="col-span-2 space-y-1">
+                  <div className="space-y-1">
                     <label className="text-slate-400">Scheduler</label>
                     <input
                       type="text"
@@ -1830,116 +2045,173 @@ export default function App() {
                     />
                   </div>
                 </div>
-
-                <div className="space-y-1 text-xs">
-                  <label className="text-slate-400">Anima Derecelendirme Etiketi (Sansürsüz Motor)</label>
-                  <select
-                    value={config.safetyMode}
-                    onChange={(e) => setConfig({ ...config, safetyMode: e.target.value as EngineConfig['safetyMode'] })}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
-                  >
-                    <option value="auto">Otomatik (Sahneye göre: safe / sensitive / nsfw / explicit)</option>
-                    <option value="off">Etiket Kapalı (Tamamen serbest / derecelendirme etiketsiz)</option>
-                    <option value="nsfw">NSFW</option>
-                    <option value="explicit">Explicit</option>
-                    <option value="sensitive">Sensitive</option>
-                    <option value="safe">Safe</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1 text-xs">
-                  <label className="text-slate-400">Kare Formatı (Dikey Webtoon)</label>
-                  <select
-                    value={config.aspectMode || 'vertical_webtoon'}
-                    onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
-                  >
-                    <option value="vertical_webtoon">Dikey Webtoon (768×1344 tekli / 1152×832 ikili)</option>
-                    <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
-                    <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
-                  </select>
-                </div>
               </div>
 
-              <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-white">AnimaRefAdapter &amp; Uzamsal Ayrım Ayarları</h2>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <div className="space-y-6">
+                <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">Qwen-Image-2.1 Turbo LoRA &amp; Format</h2>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.useTurboLora)}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setConfig({
+                            ...config,
+                            useTurboLora: on,
+                            steps: on ? 8 : 30,
+                            refSheetSteps: on ? 8 : 28,
+                            cfg: on ? 1.0 : 4.5,
+                          });
+                        }}
+                      />
+                      8-Adım Turbo LoRA
+                    </label>
+                  </div>
+
+                  <div className="space-y-1 text-xs">
+                    <label className="text-slate-400">Turbo LoRA Dosyası (ComfyUI\models\loras\)</label>
                     <input
-                      type="checkbox"
-                      checked={config.useRefAdapter}
-                      onChange={(e) => setConfig({ ...config, useRefAdapter: e.target.checked })}
+                      type="text"
+                      value={config.turboLoraName || ''}
+                      onChange={(e) => setConfig({ ...config, turboLoraName: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
-                    Aktif
-                  </label>
+                    <p className="text-[11px] text-slate-500">
+                      LoRA diskte yoksa yerel Sidecar otomatik olarak 30 adım / CFG 4.5 standart kaliteye geçer.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1 text-xs">
+                    <label className="text-slate-400">İçerik Etiketi (Sansürsüz Motor)</label>
+                    <select
+                      value={config.safetyMode}
+                      onChange={(e) => setConfig({ ...config, safetyMode: e.target.value as EngineConfig['safetyMode'] })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                    >
+                      <option value="auto">Otomatik (Sahneye göre: safe / sensitive / nsfw / explicit)</option>
+                      <option value="off">Etiket Kapalı (Tamamen serbest)</option>
+                      <option value="nsfw">NSFW</option>
+                      <option value="explicit">Explicit</option>
+                      <option value="sensitive">Sensitive</option>
+                      <option value="safe">Safe</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1 text-xs">
+                    <label className="text-slate-400">Kare Formatı</label>
+                    <select
+                      value={config.aspectMode || 'vertical_webtoon'}
+                      onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                    >
+                      <option value="vertical_webtoon">Dikey Webtoon (768×1344 tekli / 1152×832 ikili)</option>
+                      <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
+                      <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4 text-xs">
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Normal Ref Guidance</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={config.refGuidanceIntact}
-                      onChange={(e) => setConfig({ ...config, refGuidanceIntact: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
+                <div className={`border rounded-xl bg-[#111620] p-5 space-y-4 ${config.engineMode === 'anima' ? 'border-slate-700' : 'border-slate-800/70 opacity-75'}`}>
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">AnimaRefAdapter (Yalnızca Eski Anima v1.1 Modu)</h2>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.useRefAdapter}
+                        onChange={(e) => setConfig({ ...config, useRefAdapter: e.target.checked })}
+                      />
+                      Aktif
+                    </label>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Hasar/Yırtılmada Guidance</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={config.refGuidanceModified}
-                      onChange={(e) => setConfig({ ...config, refGuidanceModified: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Normal Strength</label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={config.refStrengthIntact}
-                      onChange={(e) => setConfig({ ...config, refStrengthIntact: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Hasar/Yırtılmada Strength</label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={config.refStrengthModified}
-                      onChange={(e) => setConfig({ ...config, refStrengthModified: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
-                  </div>
-                  <div className="col-span-2 space-y-1">
-                    <label className="text-slate-400">Ref End — Referans Bırakma Eşiği (0.50 poz sızmasını azaltır)</label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="0.2"
-                      max="1.0"
-                      value={config.refEnd ?? 0.50}
-                      onChange={(e) => setConfig({ ...config, refEnd: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Normal Ref Guidance</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={config.refGuidanceIntact}
+                        onChange={(e) => setConfig({ ...config, refGuidanceIntact: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Hasar/Yırtılmada Guidance</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={config.refGuidanceModified}
+                        onChange={(e) => setConfig({ ...config, refGuidanceModified: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Normal Strength</label>
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={config.refStrengthIntact}
+                        onChange={(e) => setConfig({ ...config, refStrengthIntact: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Ref End Eşiği</label>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0.2"
+                        max="1.0"
+                        value={config.refEnd ?? 0.50}
+                        onChange={(e) => setConfig({ ...config, refEnd: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
 
               <div className="md:col-span-2 border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4 text-xs">
-                <div className="space-y-1">
-                  <label className="text-slate-400">Gerçekçi Webtoon Stil Ön Eki (Qwen3-0.6B uyumlu, ağırlıksız)</label>
-                  <textarea
-                    rows={2}
-                    value={config.stylePrefix}
-                    onChange={(e) => setConfig({ ...config, stylePrefix: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
-                  />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-slate-300 font-medium">Görsel Stil Ön Eki (Doğal Dil · Anime Zorunlu Değil)</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      {
+                        label: 'Yarı-Gerçekçi Dijital',
+                        text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
+                      },
+                      {
+                        label: 'Sinematik Film Karesi',
+                        text: 'photorealistic cinematic film still, 35mm anamorphic lens, natural skin pores and fabric texture, moody atmospheric lighting, shallow depth of field, ultra-detailed realism',
+                      },
+                      {
+                        label: 'Karanlık Fantezi',
+                        text: 'dark painterly fantasy concept art, rich oil brushwork and realistic anatomy, atmospheric volumetric lighting, intricate fabrics and metalwork, dramatic chiaroscuro',
+                      },
+                      {
+                        label: 'Anime / Manhwa',
+                        text: 'high-detail Korean webtoon manhwa illustration, clean expressive linework, luminous soft-cel shading, rich color depth, detailed eyes and hair strands, polished digital art',
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setConfig({ ...config, stylePrefix: preset.text })}
+                        className="rounded border border-slate-700 bg-[#0b0e14] px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+                <textarea
+                  rows={2}
+                  value={config.stylePrefix}
+                  onChange={(e) => setConfig({ ...config, stylePrefix: e.target.value })}
+                  className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                />
                 <div className="space-y-1">
                   <label className="text-slate-400">Negatif Prompt</label>
                   <textarea

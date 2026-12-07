@@ -303,7 +303,7 @@ export function renderSidecarHtml() {
         <div>
           <h2 style="margin:0;font-size:16px;color:#fff;">ComfyUI Düğüm, Model &amp; Servis Tanısı</h2>
           <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">
-            ImageStitch, AnimaRefAdapter, LoRA, Checkpoint ve LM Studio doğrulaması.
+            Qwen-Image-2.1 Omni (TextEncodeQwenImage21, UNet, Qwen3-VL 8B, VAE, Turbo LoRA) veya Anima v1.1 + LM Studio doğrulaması.
           </p>
         </div>
         <button type="button" id="run-diag-btn" class="btn btn-sky">Tanıyı Yeniden Çalıştır</button>
@@ -316,12 +316,25 @@ export function renderSidecarHtml() {
       <form id="settings-form" class="card" style="display:flex;flex-direction:column;gap:18px;">
         <div class="toolbar" style="border-bottom:1px solid var(--border);padding-bottom:14px;">
           <div>
-            <h2 style="margin:0;font-size:16px;color:#fff;">Anima &amp; Referans Motor Ayarları</h2>
+            <h2 style="margin:0;font-size:16px;color:#fff;">Görsel Motor &amp; Referans Ayarları</h2>
             <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Değişiklikler doğrudan yerel sidecar-db.json dosyasına yazılır.</p>
           </div>
-          <button type="submit" class="primary-btn">Ayarları Kaydet</button>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-sky preset-engine" data-preset="qwen_fp8">Qwen 2.1 · FP8 (Önerilen · Sıfır Eklenti)</button>
+            <button type="button" class="btn preset-engine" data-preset="qwen_nvfp4">Qwen 2.1 · NVFP4</button>
+            <button type="button" class="btn preset-engine" data-preset="qwen_gguf">Qwen 2.1 · Q5_K_M (GGUF)</button>
+            <button type="button" class="btn preset-engine" data-preset="anima">Anima v1.1 (Eski)</button>
+            <button type="submit" class="primary-btn">Ayarları Kaydet</button>
+          </div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Görsel Motoru
+            <select name="engineMode" class="input">
+              <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni (Önerilen)</option>
+              <option value="anima">Anima v1.1 + RefAdapter (Eski)</option>
+            </select>
+          </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             LM Studio URL
             <input name="lmStudioUrl" class="input mono" />
@@ -331,28 +344,43 @@ export function renderSidecarHtml() {
             <input name="comfyUrl" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Ref Adapter LoRA
-            <input name="refAdapterLora" class="input mono" />
+            Diffusion Model (UNet / GGUF)
+            <input name="unetName" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Text Encoder (CLIP)
+            <input name="clipName" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            VAE Dosyası
+            <input name="vaeName" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            8-Step Turbo LoRA (Qwen 2.1)
+            <input name="turboLoraName" class="input mono" />
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);padding-top:18px;cursor:pointer;">
+            <input type="checkbox" name="useTurboLora" />
+            <span>8-Step Turbo LoRA Aktif (8 adım / CFG 1.0)</span>
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Sahne Steps
             <input type="number" name="steps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Vücut/Kıyafet Sayfa Steps
+            Vücut/Kıyafet Kartı Steps
             <input type="number" name="refSheetSteps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Ref End Eşiği (Poz Koruması · 0.50 önerilen)
-            <input type="number" step="0.05" name="refEnd" class="input mono" />
+            CFG (Turbo: 1.0 · Standart: 4.5)
+            <input type="number" step="0.1" name="cfg" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Normal Strength (0.82 önerilen)
-            <input type="number" step="0.05" name="refStrengthIntact" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Hasar/Yırtık Strength (0.70 önerilen)
-            <input type="number" step="0.05" name="refStrengthModified" class="input mono" />
+            Sampler / Scheduler
+            <div style="display:flex;gap:6px;">
+              <input name="samplerName" class="input mono" style="flex:1;min-width:0;" />
+              <input name="scheduler" class="input mono" style="flex:1;min-width:0;" />
+            </div>
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Derecelendirme Modu
@@ -365,11 +393,23 @@ export function renderSidecarHtml() {
               <option value="safe">Safe</option>
             </select>
           </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Anima Ref LoRA (Yalnızca Anima Modu)
+            <input name="refAdapterLora" class="input mono" />
+          </label>
         </div>
-        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-          Stil Ön Eki (Style Prefix)
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div class="toolbar">
+            <span style="font-size:12px;color:var(--muted);">Stil Ön Eki (Style Prefix)</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="btn preset-style" data-style="semi_real">Yarı-Gerçekçi Dijital</button>
+              <button type="button" class="btn preset-style" data-style="cinematic_photo">Sinematik Film Karesi</button>
+              <button type="button" class="btn preset-style" data-style="dark_fantasy">Karanlık Fantezi Yağlıboya</button>
+              <button type="button" class="btn preset-style" data-style="webtoon">Anime / Manhwa</button>
+            </div>
+          </div>
           <textarea name="stylePrefix" rows="2" class="input mono"></textarea>
-        </label>
+        </div>
         <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
           Negatif Prompt
           <textarea name="negativePrompt" rows="2" class="input mono"></textarea>
@@ -509,13 +549,13 @@ export function renderSidecarHtml() {
             '<div class="char-grid">' +
               '<div style="display:flex;flex-direction:column;gap:12px;">' +
                 '<div class="toolbar">' +
-                  '<strong style="font-size:13px;">Çıplak Tam Vücut (Ön &amp; Arka)</strong>' +
+                  '<strong style="font-size:13px;">Çıplak Tam Vücut Referansı</strong>' +
                   '<button type="button" class="btn act-regen-body" data-char="' + esc(ch.name) + '">Yeniden Üret</button>' +
                 '</div>' +
-                '<div class="asset-frame asset-3-2">' +
+                '<div class="asset-frame asset-3-4">' +
                   (bodySrc
                     ? '<img class="' + (state.blurNude ? 'blurred' : '') + '" src="' + bodySrc + '" alt="' + esc(ch.name) + ' vücut" referrerpolicy="no-referrer" onerror="this.style.display=\\'none\\';this.nextElementSibling.style.display=\\'flex\\';" /><div class="asset-fallback" style="display:none;">Vücut görseli yüklenemedi</div>'
-                    : '<div class="asset-fallback"><span class="mono">1216×832</span><span>Vücut sayfası henüz üretilmedi</span></div>') +
+                    : '<div class="asset-fallback"><span class="mono">768×1024</span><span>Vücut referansı henüz üretilmedi</span></div>') +
                 '</div>' +
                 '<div style="font-size:12px;display:flex;flex-direction:column;gap:6px;">' +
                   '<div><span style="color:var(--dim);">Vücut:</span> <span class="mono" style="color:var(--text);">' + esc((ch.body_sheet && ch.body_sheet.body_tags) || ch.base_tags || '-') + '</span></div>' +
@@ -526,7 +566,7 @@ export function renderSidecarHtml() {
               '<div style="display:flex;flex-direction:column;gap:14px;">' +
                 '<div class="toolbar">' +
                   '<strong style="font-size:13px;">Gardırop (' + outfits.length + ' Kıyafet)</strong>' +
-                  '<span class="mono meta-line">Vücut Kilitli Giyinik Kart · 768×1024</span>' +
+                  '<span class="mono meta-line">Vücut Kilitli Sanal Giydirme · 768×1024</span>' +
                 '</div>' +
                 outfitHtml +
                 '<form class="form-create-outfit" data-char="' + esc(ch.name) + '" style="display:flex;flex-wrap:wrap;gap:8px;padding-top:6px;">' +
@@ -552,14 +592,24 @@ export function renderSidecarHtml() {
         } else {
           warnBox.classList.add('hidden');
         }
-        const items = [
-          { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
-          { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
-          { title: 'AnimaRefAdapter Düğümü', ok: d.hasRefAdapter, detail: d.hasRefAdapter ? 'Kurulu ve aktif' : 'Eksik: ArcAnima/ComfyUI-Anima-Ref-Adapter kurulu değil' },
-          { title: 'ImageStitch Düğümü', ok: d.hasImageStitch, detail: d.hasImageStitch ? '2 karakterli sahne birleştirme hazır' : 'Eksik: ImageStitch düğümü ComfyUI içinde bulunamadı' },
-          { title: 'Ref Adapter LoRA Dosyası', ok: d.refLoraMatched, detail: d.refLoraMatched ? ('Eşleşti: ' + (d.resolvedRefLora || '')) : ('Bulunamadı. Mevcut: ' + ((d.availableRefLoras || []).join(', ') || 'yok')) },
-          { title: 'Anima UNet / Qwen3 CLIP / VAE', ok: Boolean(d.unetMatched && d.clipMatched && d.vaeMatched), detail: 'UNet: ' + (d.unetMatched ? 'Tamam' : 'Eksik') + ' · CLIP: ' + (d.clipMatched ? 'Tamam' : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? 'Tamam' : 'Eksik') }
-        ];
+        const isQwen = d.engineMode !== 'anima';
+        const items = isQwen
+          ? [
+              { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
+              { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
+              { title: 'TextEncodeQwenImage21 Düğümü', ok: Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus), detail: d.hasQwen21Encoder ? 'Yerel Qwen-Image-2.1 Omni düğümü aktif' : (d.hasQwenEditPlus ? 'Yedek TextEncodeQwenImageEditPlus aktif (ComfyUI güncellemeniz önerilir)' : 'Eksik: ComfyUI sürümünü güncelleyin') },
+              { title: 'Qwen-Image-2.1 UNet', ok: d.unetMatched && !/\.gguf$/i.test(d.resolvedUnet || ''), detail: d.unetMatched ? ('Eşleşti: ' + (d.resolvedUnet || '') + (/\.gguf$/i.test(d.resolvedUnet || '') ? ' (UYARI: ComfyUI-GGUF qwen_image21 hatası verir — FP8-comfy.safetensors önerilir)' : '')) : 'Bulunamadı (models/diffusion_models/)' },
+              { title: 'Qwen3-VL 8B CLIP & 2.1 VAE', ok: Boolean(d.clipMatched && d.vaeMatched), detail: 'CLIP: ' + (d.clipMatched ? d.resolvedClip : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? d.resolvedVae : 'Eksik') },
+              { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 35 adım / CFG 5.0 standart kalite kullanılır)' }
+            ]
+          : [
+              { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
+              { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
+              { title: 'AnimaRefAdapter Düğümü', ok: d.hasRefAdapter, detail: d.hasRefAdapter ? 'Kurulu ve aktif' : 'Eksik: ArcAnima/ComfyUI-Anima-Ref-Adapter kurulu değil' },
+              { title: 'ImageStitch Düğümü', ok: d.hasImageStitch, detail: d.hasImageStitch ? '2 karakterli sahne birleştirme hazır' : 'Eksik: ImageStitch düğümü ComfyUI içinde bulunamadı' },
+              { title: 'Ref Adapter LoRA Dosyası', ok: d.refLoraMatched, detail: d.refLoraMatched ? ('Eşleşti: ' + (d.resolvedRefLora || '')) : ('Bulunamadı. Mevcut: ' + ((d.availableRefLoras || []).join(', ') || 'yok')) },
+              { title: 'Anima UNet / Qwen3 CLIP / VAE', ok: Boolean(d.unetMatched && d.clipMatched && d.vaeMatched), detail: 'UNet: ' + (d.unetMatched ? 'Tamam' : 'Eksik') + ' · CLIP: ' + (d.clipMatched ? 'Tamam' : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? 'Tamam' : 'Eksik') }
+            ];
         document.getElementById('diag-grid').innerHTML = items.map((it) =>
           '<div class="diag-item">' +
             '<div style="font-size:12px;color:var(--muted);">' + esc(it.title) + '</div>' +
@@ -574,7 +624,9 @@ export function renderSidecarHtml() {
         const form = document.getElementById('settings-form');
         for (const [k, v] of Object.entries(state.config)) {
           const el = form.elements.namedItem(k);
-          if (el && typeof el.value !== 'undefined') el.value = v ?? '';
+          if (!el) continue;
+          if (el.type === 'checkbox') el.checked = Boolean(v);
+          else if (typeof el.value !== 'undefined') el.value = v ?? '';
         }
       }
 
@@ -631,12 +683,72 @@ export function renderSidecarHtml() {
         }
       });
 
+      const STYLE_PRESETS = {
+        semi_real: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
+        cinematic_photo: 'photorealistic cinematic film still, shot on 35mm lens, natural realistic skin pores and lighting, authentic clothing fabric textures, atmospheric depth of field, high detail',
+        dark_fantasy: 'dark fantasy painterly oil and digital concept art, moody chiaroscuro lighting, intricate armor and fabric textures, dramatic shadows, expressive faces, high aesthetic quality',
+        webtoon: 'semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, luminous detailed eyes, dramatic rim lighting, rich environmental textures'
+      };
+
+      document.querySelectorAll('.preset-style').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.getAttribute('data-style');
+          const form = document.getElementById('settings-form');
+          if (STYLE_PRESETS[key] && form.elements.stylePrefix) {
+            form.elements.stylePrefix.value = STYLE_PRESETS[key];
+            showToast('Stil ön eki uygulandı (Kaydetmeyi unutmayın)');
+          }
+        });
+      });
+
+      document.querySelectorAll('.preset-engine').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.getAttribute('data-preset');
+          const form = document.getElementById('settings-form');
+          if (key === 'qwen_nvfp4' || key === 'qwen_fp8' || key === 'qwen_gguf') {
+            form.elements.engineMode.value = 'qwen21_omni';
+            form.elements.unetName.value = key === 'qwen_nvfp4'
+              ? 'qwen-image-2.1-step90000-NVFP4-comfy.safetensors'
+              : key === 'qwen_gguf'
+                ? 'qwen-image-2.1-step90000-Q5_K_M.gguf'
+                : 'qwen-image-2.1-step90000-FP8-comfy.safetensors';
+            form.elements.clipName.value = key === 'qwen_nvfp4'
+              ? 'qwen3vl_8b_int8_convrot.safetensors'
+              : 'qwen3vl_8b_fp8_scaled.safetensors';
+            form.elements.vaeName.value = 'qwen_image_2.1_vae_bf16.safetensors';
+            form.elements.turboLoraName.value = 'chatrlabs-omni-turbo-8step-fp32.safetensors';
+            form.elements.useTurboLora.checked = key === 'qwen_nvfp4';
+            form.elements.steps.value = key === 'qwen_nvfp4' ? 8 : 35;
+            form.elements.refSheetSteps.value = key === 'qwen_nvfp4' ? 8 : 30;
+            form.elements.cfg.value = key === 'qwen_nvfp4' ? 1.0 : 5.0;
+            form.elements.samplerName.value = 'euler';
+            form.elements.scheduler.value = 'simple';
+          } else if (key === 'anima') {
+            form.elements.engineMode.value = 'anima';
+            form.elements.unetName.value = 'anima-aesthetic-v1.1.safetensors';
+            form.elements.clipName.value = 'qwen_3_06b_base.safetensors';
+            form.elements.vaeName.value = 'qwen_image_vae.safetensors';
+            form.elements.useTurboLora.checked = false;
+            form.elements.steps.value = 28;
+            form.elements.refSheetSteps.value = 22;
+            form.elements.cfg.value = 4.2;
+            form.elements.samplerName.value = 'dpmpp_2m';
+            form.elements.scheduler.value = 'beta';
+          }
+          showToast('Motor şablonu dolduruldu — "Ayarları Kaydet" butonuna basın');
+        });
+      });
+
       document.getElementById('settings-form').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const fd = new FormData(e.target);
-        const payload = {};
+        const form = e.target;
+        const fd = new FormData(form);
+        const payload = {
+          useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked)
+        };
         fd.forEach((val, key) => {
-          payload[key] = ['steps', 'refSheetSteps', 'refEnd', 'refStrengthIntact', 'refStrengthModified'].includes(key)
+          if (key === 'useTurboLora') return;
+          payload[key] = ['steps', 'refSheetSteps', 'cfg', 'refEnd', 'refStrengthIntact', 'refStrengthModified'].includes(key)
             ? Number(val)
             : val;
         });
@@ -648,6 +760,8 @@ export function renderSidecarHtml() {
           });
           state.config = res.config;
           showToast('Motor ayarları kaydedildi');
+          state.diag = await api('/v1/diagnostics').catch(() => state.diag);
+          renderDiagnostics();
         } catch (err) {
           showToast(err.message);
         }

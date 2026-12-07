@@ -1,14 +1,14 @@
 /**
- * SillyTavern Webtoon RPG — Yerel Sidecar Orkestratör Servisi v5.2 (Port 3847)
+ * SillyTavern Webtoon RPG — Yerel Sidecar Orkestratör Servisi v6.0 (Port 3847)
  * Sıfır harici bağımlılık (yalnızca Node.js 22+ yerleşik modülleri).
  *
  * Görevleri:
  * 1. Tekil VRAM Mutex Kuyruğu + Çift Yönlü VRAM Boşaltma (LM Studio <-> ComfyUI).
  * 2. Çift Geçişli (Dual-Pass) Durum & Sahne Analizi (ST Karakter Kartı + Persona + Lore + Anlık Delta).
  * 3. Kalıcı Görsel Kasa (Visual Body & Wardrobe Asset Vault):
- *    - Her karakter için sansürsüz çıplak tam vücut (ön & arka) turnaround sayfası üretir; kalıcı anatomik iz değişmedikçe korur.
- *    - Her kıyafet için Vücut Sayfası referanslı tekil ön görünüm giyinik Gardırop Kartı üretir (çoklu varyant sheet üretmez).
- *    - Sahnede tekil karakter için doğrudan aktif giyinik/çıplak kartı kullanır; 2 karakterde ImageStitch + ConditioningSetAreaPercentage ile kimlik sızmasını önler.
+ *    - Her karakter için sansürsüz tam vücut yüksek çözünürlüklü referans portresi (768x1024) üretir; kalıcı anatomik iz değişmedikçe korur.
+ *    - Her kıyafet için Qwen-Image-2.1 Omni (<image1>) sanal giydirme (direct edit) ile aynı yüz/saç/beden üzerinde tekil Gardırop Kartı üretir.
+ *    - Sahnede tekil karakter için <image1>, 2 karakter için <image1> + <image2> yerel çoklu-referans ile kimlik/kıyafet sızmasını önler (ConditioningSetAreaPercentage kullanmaz).
  * 4. Standalone Web Paneli (/ & /vault), Canlı İlerleme (/v1/status), Tarih Senkronizasyonu (/v1/turn/sync-history) ve Sistem Tanısı (/v1/diagnostics).
  */
 
@@ -28,26 +28,30 @@ const DB_PATH = path.join(DATA_DIR, 'sidecar-db.json');
 const REFS_DIR = path.join(DATA_DIR, 'refs');
 
 const DEFAULT_STYLE_PREFIX =
-  'masterpiece, best quality, newest, highres, absurdres, semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, soft airbrush skin shading, luminous detailed eyes, glossy lips, intricate flowing hair strands, specular hair highlights, intricate clothing and accessory details, rich environmental textures, dramatic rim lighting, volumetric light, rich atmospheric lighting';
+  'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
 
 const DEFAULT_NEGATIVE_PROMPT =
-  'flat color, cel shading, thick outlines, western comic, cartoon, simple background, empty background, plain background, photorealistic, photo, photograph, 3d render, cgi, oil painting, watercolor, rough sketch, lowres, bad anatomy, bad hands, missing fingers, extra fingers, worst quality, low quality, text, watermark, signature, blurry';
+  'deformed anatomy, extra fingers, missing fingers, bad hands, mutated limbs, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
 
 const SCENE_POSE_BLEED_NEGATIVE_TAGS =
   'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout';
 
 const DEFAULT_CONFIG = {
+  engineMode: 'qwen21_omni',
   lmStudioUrl: 'http://127.0.0.1:1234',
   lmModel: 'gemma 4 26b-a4b',
   comfyUrl: 'http://127.0.0.1:8188',
-  unetName: 'anima-aesthetic-v1.1.safetensors',
-  clipName: 'qwen_3_06b_base.safetensors',
-  vaeName: 'qwen_image_vae.safetensors',
-  steps: 28,
-  refSheetSteps: 22,
-  cfg: 4.2,
-  samplerName: 'dpmpp_2m',
-  scheduler: 'beta',
+  unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
+  clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
+  vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+  useTurboLora: true,
+  turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+  auraFlowShift: 3.0,
+  steps: 8,
+  refSheetSteps: 8,
+  cfg: 1.0,
+  samplerName: 'euler',
+  scheduler: 'simple',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
   refGuidanceIntact: 3.6,
@@ -108,6 +112,7 @@ function isLegacyStylePrefix(rawStyle) {
     /^masterpiece,\s*best quality,\s*newest(?:,\s*safe)?$/i.test(s) ||
     /score_9,\s*webtoon style,\s*manhwa aesthetic/i.test(s) ||
     /soft cel shading/i.test(s) ||
+    /semi-realistic anime illustration,\s*korean webtoon coloring/i.test(s) ||
     /shallow depth of field,\s*soft bokeh background,\s*rich atmospheric lighting$/i.test(s)
   );
 }
@@ -116,27 +121,34 @@ function readDb() {
   ensureStorage();
   try {
     const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-    const mergedConfig = { ...DEFAULT_CONFIG, ...(raw.config || {}) };
+    const rawCfg = raw.config && typeof raw.config === 'object' ? raw.config : {};
+    const isPreV6AnimaDb = !rawCfg.engineMode && /anima/i.test(String(rawCfg.unetName || ''));
+    const mergedConfig = isPreV6AnimaDb
+      ? {
+          ...DEFAULT_CONFIG,
+          lmStudioUrl: rawCfg.lmStudioUrl || DEFAULT_CONFIG.lmStudioUrl,
+          lmModel: rawCfg.lmModel || DEFAULT_CONFIG.lmModel,
+          comfyUrl: rawCfg.comfyUrl || DEFAULT_CONFIG.comfyUrl,
+          safetyMode: rawCfg.safetyMode || DEFAULT_CONFIG.safetyMode,
+          aspectMode: rawCfg.aspectMode || DEFAULT_CONFIG.aspectMode,
+          refAdapterLora: rawCfg.refAdapterLora || DEFAULT_CONFIG.refAdapterLora,
+        }
+      : { ...DEFAULT_CONFIG, ...rawCfg };
+
+    if (mergedConfig.engineMode !== 'anima') {
+      mergedConfig.engineMode = 'qwen21_omni';
+    }
     if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
       mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
     }
-    if (!String(mergedConfig.negativePrompt || '').includes('cel shading')) {
+    if (!String(mergedConfig.negativePrompt || '').trim() || /photorealistic, photo, photograph, 3d render/i.test(String(mergedConfig.negativePrompt || ''))) {
       mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
     }
     if (!Number.isFinite(mergedConfig.refSheetSteps)) {
       mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
     }
-    // Migrate v5.0 pose-bleed weights to balanced v5.2 defaults
-    if (
-      mergedConfig.refEnd === 0.65 &&
-      mergedConfig.refStrengthIntact === 0.92 &&
-      mergedConfig.refGuidanceIntact === 4.2
-    ) {
-      mergedConfig.refEnd = DEFAULT_CONFIG.refEnd;
-      mergedConfig.refStrengthIntact = DEFAULT_CONFIG.refStrengthIntact;
-      mergedConfig.refStrengthModified = DEFAULT_CONFIG.refStrengthModified;
-      mergedConfig.refGuidanceIntact = DEFAULT_CONFIG.refGuidanceIntact;
-      mergedConfig.refGuidanceModified = DEFAULT_CONFIG.refGuidanceModified;
+    if (!Number.isFinite(mergedConfig.auraFlowShift)) {
+      mergedConfig.auraFlowShift = DEFAULT_CONFIG.auraFlowShift;
     }
     return {
       config: mergedConfig,
@@ -423,7 +435,7 @@ function cloneRegistry(src) {
     world: copy.world && typeof copy.world === 'object' ? { ...base.world, ...copy.world } : base.world,
     lore_initialized: Boolean(copy.lore_initialized || copy.world?.lore),
     style_prefix: isLegacyStylePrefix(rawStyle) ? DEFAULT_STYLE_PREFIX : rawStyle,
-    negative_prompt: copy.negative_prompt && String(copy.negative_prompt).includes('cel shading')
+    negative_prompt: copy.negative_prompt && !/photorealistic, photo, photograph, 3d render/i.test(String(copy.negative_prompt))
       ? copy.negative_prompt
       : DEFAULT_NEGATIVE_PROMPT,
     loc: copy.loc || '',
@@ -955,29 +967,48 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     .map(normalizeAnimaFragment)
     .filter(Boolean);
   const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags);
+  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '');
+
+  if (cfg.engineMode !== 'anima') {
+    const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
+    const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
+    const prompt = existingRefImage
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Keep the exact same ${noun} from <image1> with identical face, hair color, hairstyle, eyes, skin tone, and body proportions. Single full-body front studio portrait, standing naturally facing the camera, completely nude and unclothed, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc || bodyDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
+
+    return {
+      prompt: prompt.slice(0, 1800),
+      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, multiple views, turnaround, split screen`,
+      width: 768,
+      height: 1024,
+      characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null }] : [],
+      refGuidance: 3.0,
+      refStrength: 0.78,
+      isDirectEdit: Boolean(existingRefImage),
+    };
+  }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
     'nsfw, explicit',
     gTag,
     'solo',
-    'character reference turnaround sheet, two views side by side',
-    'on the left: full body front view standing straight looking at viewer',
-    'on the right: full body back view standing straight showing full back and rear hair',
+    'single character only, single full-body front studio reference portrait, standing naturally facing viewer, centered head-to-toe',
     'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even studio lighting',
-    `a ${noun} with ${bodyDesc}`,
+    `a ${noun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
     allMarks.length ? allMarks.join(', ') : '',
   ].filter(Boolean);
 
   return {
     prompt: parts.join(', ').slice(0, 1800),
-    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants`,
-    width: 1216,
-    height: 832,
+    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen`,
+    width: 768,
+    height: 1024,
     characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null }] : [],
     refGuidance: 3.0,
     refStrength: 0.78,
+    isDirectEdit: false,
   };
 }
 
@@ -986,6 +1017,26 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   const noun = inferNoun(gTag, charObj.base_tags);
   const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
   const charDesc = normalizeAnimaFragment(charObj.base_tags || charObj.body_sheet?.body_tags || '');
+  const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes';
+  const accText = outfit.accessories?.length ? `, wearing accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
+  const condText = outfit.condition_tags?.length ? `. Clothing condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
+
+  if (cfg.engineMode !== 'anima') {
+    const prompt = bodyOrOutfitRefImage
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun} from <image1> in this outfit: ${piecesText}${accText}${condText}. Strictly preserve the exact face, hair color, hairstyle, eye color, skin tone, and body proportions of the person in <image1> without changing their identity. Single full-body front view standing straight, centered head-to-toe on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun} (${charDesc}) wearing ${piecesText}${accText}${condText}. Standing straight facing the camera, centered head-to-toe on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
+
+    return {
+      prompt: prompt.slice(0, 1600),
+      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color`,
+      width: 768,
+      height: 1024,
+      characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
+      refGuidance: 3.4,
+      refStrength: 0.78,
+      isDirectEdit: Boolean(bodyOrOutfitRefImage),
+    };
+  }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
@@ -993,8 +1044,8 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     gTag,
     'solo',
     'single character only, single full-body front view standing straight, centered composition, plain solid light grey studio background, clean even lighting, full head-to-toe portrait',
-    bodyOrOutfitRefImage ? 'matching exact face, hair, eyes and body proportions from reference sheet wearing one exact outfit' : '',
-    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes'}${outfit.accessories?.length ? `, adorned with ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : ''}${outfit.condition_tags?.length ? `, ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : ''})`,
+    bodyOrOutfitRefImage ? 'matching exact face, hair, eyes and body proportions from reference image wearing one exact outfit' : '',
+    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${piecesText}${accText}${condText})`,
   ].filter(Boolean);
 
   return {
@@ -1005,6 +1056,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
     refGuidance: 3.4,
     refStrength: 0.78,
+    isDirectEdit: false,
   };
 }
 
@@ -1309,43 +1361,210 @@ async function freeComfyVram(cfg) {
 }
 
 async function detectComfyCapabilities(cfg) {
+  const isQwenOmni = cfg.engineMode !== 'anima';
   const result = {
+    engineMode: isQwenOmni ? 'qwen21_omni' : 'anima',
     comfyReachable: false,
+    hasQwen21Encoder: false,
+    qwen21ImagePrefix: 'images.image_',
+    qwen21HasResolution: true,
+    qwen21HasNegativePrompt: true,
+    qwen21HasVae: true,
+    hasQwenEditPlus: false,
+    hasQwenCache: false,
+    hasModelSamplingFlux: false,
+    hasAuraFlow: false,
+    hasGgufLoader: false,
     hasRefAdapter: false,
     hasImageStitch: false,
-    hasRegionalConditioning: true,
     unetMatched: false,
     clipMatched: false,
     vaeMatched: false,
+    turboLoraMatched: false,
     refLoraMatched: false,
     resolvedUnet: cfg.unetName,
     resolvedClip: cfg.clipName,
     resolvedVae: cfg.vaeName,
+    resolvedTurboLora: cfg.turboLoraName || '',
     resolvedRefLora: cfg.refAdapterLora,
     availableUnets: [],
+    availableGgufUnets: [],
     availableClips: [],
     availableVaes: [],
+    availableLoras: [],
     availableRefLoras: [],
     errors: [],
     warnings: [],
   };
 
   try {
-    const [refRes, stitchRes, areaRes, unetRes, clipRes, vaeRes] = await Promise.all([
-      fetch(`${cfg.comfyUrl}/object_info/AnimaRefAdapter`).catch(() => null),
-      fetch(`${cfg.comfyUrl}/object_info/ImageStitch`).catch(() => null),
-      fetch(`${cfg.comfyUrl}/object_info/ConditioningSetAreaPercentage`).catch(() => null),
+    const [
+      qwen21Res,
+      qwenEditRes,
+      qwenCacheRes,
+      fluxRes,
+      auraRes,
+      loraRes,
+      ggufRes,
+      unetRes,
+      clipRes,
+      vaeRes,
+      refRes,
+      stitchRes,
+    ] = await Promise.all([
+      fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImage21`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImageEditPlus`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/QwenImage21Cache`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ModelSamplingFlux`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ModelSamplingAuraFlow`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/LoraLoaderModelOnly`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/UnetLoaderGGUF`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/UNETLoader`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/CLIPLoader`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/VAELoader`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/AnimaRefAdapter`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ImageStitch`).catch(() => null),
     ]);
 
-    if (!unetRes && !refRes && !stitchRes) {
+    if (!unetRes && !qwen21Res && !clipRes && !refRes) {
       result.errors.push('ComfyUI (8188) yanıt vermiyor.');
       return result;
     }
 
-    result.comfyReachable = Boolean(unetRes?.ok || refRes?.ok || stitchRes?.ok);
+    result.comfyReachable = Boolean(unetRes?.ok || qwen21Res?.ok || clipRes?.ok || refRes?.ok);
+
+    if (qwen21Res?.ok) {
+      const qJson = await qwen21Res.json().catch(() => ({}));
+      const nodeDef = qJson?.TextEncodeQwenImage21;
+      if (nodeDef) {
+        result.hasQwen21Encoder = true;
+        const allInputs = {
+          ...(nodeDef.input?.required || {}),
+          ...(nodeDef.input?.optional || {}),
+        };
+        const keys = Object.keys(allInputs);
+        if (keys.some((k) => /^images\.image_1$/i.test(k)) || 'images' in allInputs) {
+          result.qwen21ImagePrefix = 'images.image_';
+        } else if (keys.some((k) => /^image_1$/i.test(k))) {
+          result.qwen21ImagePrefix = 'image_';
+        } else if (keys.some((k) => /^image1$/i.test(k))) {
+          result.qwen21ImagePrefix = 'image';
+        }
+        result.qwen21HasResolution = 'resolution' in allInputs;
+        result.qwen21HasNegativePrompt = 'negative_prompt' in allInputs;
+        result.qwen21HasVae = 'vae' in allInputs;
+      }
+    }
+
+    if (qwenEditRes?.ok) {
+      const qeJson = await qwenEditRes.json().catch(() => ({}));
+      result.hasQwenEditPlus = Boolean(qeJson?.TextEncodeQwenImageEditPlus);
+    }
+
+    if (qwenCacheRes?.ok) {
+      const qcJson = await qwenCacheRes.json().catch(() => ({}));
+      result.hasQwenCache = Boolean(qcJson?.QwenImage21Cache);
+    }
+
+    if (fluxRes?.ok) {
+      const fJson = await fluxRes.json().catch(() => ({}));
+      result.hasModelSamplingFlux = Boolean(fJson?.ModelSamplingFlux);
+    }
+
+    if (auraRes?.ok) {
+      const aJson = await auraRes.json().catch(() => ({}));
+      result.hasAuraFlow = Boolean(aJson?.ModelSamplingAuraFlow);
+    }
+
+    if (loraRes?.ok) {
+      const lJson = await loraRes.json().catch(() => ({}));
+      const choices = lJson?.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableLoras = choices;
+        if (cfg.turboLoraName) {
+          const found = choices.find((l) => l === cfg.turboLoraName || path.basename(l).toLowerCase() === path.basename(cfg.turboLoraName).toLowerCase());
+          if (found) {
+            result.turboLoraMatched = true;
+            result.resolvedTurboLora = found;
+          }
+        }
+      }
+    }
+
+    if (ggufRes?.ok) {
+      const gJson = await ggufRes.json().catch(() => ({}));
+      const choices = gJson?.UnetLoaderGGUF?.input?.required?.unet_name?.[0];
+      if (Array.isArray(choices)) {
+        result.hasGgufLoader = true;
+        result.availableGgufUnets = choices;
+      }
+    }
+
+    if (unetRes?.ok) {
+      const j = await unetRes.json().catch(() => ({}));
+      const choices = j?.UNETLoader?.input?.required?.unet_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableUnets = choices;
+      }
+    }
+
+    // Match UNet across UNETLoader and UnetLoaderGGUF
+    const isGgufTarget = /\.gguf$/i.test(cfg.unetName || '');
+    const primaryUnetPool = isGgufTarget ? result.availableGgufUnets : result.availableUnets;
+    const secondaryUnetPool = isGgufTarget ? result.availableUnets : result.availableGgufUnets;
+    const exactUnet =
+      primaryUnetPool.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase()) ||
+      secondaryUnetPool.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase());
+    if (exactUnet) {
+      result.unetMatched = true;
+      result.resolvedUnet = exactUnet;
+    } else if (isQwenOmni) {
+      const fallbackSafetensors = result.availableUnets.find((x) => /qwen[-_]?image[-_]?2\.?1/i.test(x));
+      const fallbackGguf = result.availableGgufUnets.find((x) => /qwen[-_]?image[-_]?2\.?1/i.test(x));
+      const fallbackQwen = fallbackSafetensors || fallbackGguf;
+      if (fallbackQwen) {
+        result.unetMatched = true;
+        result.resolvedUnet = fallbackQwen;
+      }
+    }
+
+    if (clipRes?.ok) {
+      const j = await clipRes.json().catch(() => ({}));
+      const choices = j?.CLIPLoader?.input?.required?.clip_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableClips = choices;
+        const found = choices.find((x) => x === cfg.clipName || path.basename(x).toLowerCase() === path.basename(cfg.clipName).toLowerCase());
+        if (found) {
+          result.clipMatched = true;
+          result.resolvedClip = found;
+        } else if (isQwenOmni) {
+          const fallbackClip = choices.find((x) => /qwen3.*vl.*8b/i.test(x));
+          if (fallbackClip) {
+            result.clipMatched = true;
+            result.resolvedClip = fallbackClip;
+          }
+        }
+      }
+    }
+
+    if (vaeRes?.ok) {
+      const j = await vaeRes.json().catch(() => ({}));
+      const choices = j?.VAELoader?.input?.required?.vae_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableVaes = choices;
+        const found = choices.find((x) => x === cfg.vaeName || path.basename(x).toLowerCase() === path.basename(cfg.vaeName).toLowerCase());
+        if (found) {
+          result.vaeMatched = true;
+          result.resolvedVae = found;
+        } else if (isQwenOmni) {
+          const fallbackVae = choices.find((x) => /qwen.*2\.?1.*vae/i.test(x));
+          if (fallbackVae) {
+            result.vaeMatched = true;
+            result.resolvedVae = fallbackVae;
+          }
+        }
+      }
+    }
 
     if (refRes?.ok) {
       const refJson = await refRes.json().catch(() => ({}));
@@ -1361,59 +1580,40 @@ async function detectComfyCapabilities(cfg) {
         }
       }
     }
-    if (!result.hasRefAdapter) {
-      result.warnings.push('ComfyUI AnimaRefAdapter düğümü yüklü değil (ArcAnima/ComfyUI-Anima-Ref-Adapter).');
-    }
 
     if (stitchRes?.ok) {
       const sJson = await stitchRes.json().catch(() => ({}));
       result.hasImageStitch = Boolean(sJson?.ImageStitch);
     }
-    if (!result.hasImageStitch) {
-      result.warnings.push('ComfyUI ImageStitch düğümü bulunamadı (2 karakterli yan yana birleştirme için gerekli).');
-    }
 
-    if (areaRes?.ok) {
-      const aJson = await areaRes.json().catch(() => ({}));
-      result.hasRegionalConditioning = Boolean(aJson?.ConditioningSetAreaPercentage);
-    }
-
-    if (unetRes?.ok) {
-      const j = await unetRes.json().catch(() => ({}));
-      const choices = j?.UNETLoader?.input?.required?.unet_name?.[0];
-      if (Array.isArray(choices)) {
-        result.availableUnets = choices;
-        const found = choices.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase());
-        if (found) {
-          result.unetMatched = true;
-          result.resolvedUnet = found;
-        }
+    if (isQwenOmni) {
+      if (!result.hasQwen21Encoder && !result.hasQwenEditPlus) {
+        result.warnings.push('ComfyUI TextEncodeQwenImage21 düğümü bulunamadı. ComfyUI sürümünüzü güncelleyin (v0.37+ yerel olarak içerir).');
       }
-    }
-
-    if (clipRes?.ok) {
-      const j = await clipRes.json().catch(() => ({}));
-      const choices = j?.CLIPLoader?.input?.required?.clip_name?.[0];
-      if (Array.isArray(choices)) {
-        result.availableClips = choices;
-        const found = choices.find((x) => x === cfg.clipName || path.basename(x).toLowerCase() === path.basename(cfg.clipName).toLowerCase());
-        if (found) {
-          result.clipMatched = true;
-          result.resolvedClip = found;
+      if (/\.gguf$/i.test(result.resolvedUnet || cfg.unetName || '')) {
+        if (!result.hasGgufLoader) {
+          result.warnings.push('GGUF modeli için ComfyUI-GGUF (UnetLoaderGGUF) özel düğümü kurulu değil!');
         }
+        result.warnings.push('UYARI: city96/ComfyUI-GGUF eklentisi şu anda Qwen-Image-2.1 GGUF dosyalarında "Unexpected architecture type: qwen_image21" (ve input_act) hatası verir. Sıfır eklentili yerel çalışma için ComfyUI/models/diffusion_models/ içine qwen-image-2.1-step90000-FP8-comfy.safetensors dosyasını kullanın (mevcut CLIP ve VAE dosyalarınız aynı kalır).');
       }
-    }
-
-    if (vaeRes?.ok) {
-      const j = await vaeRes.json().catch(() => ({}));
-      const choices = j?.VAELoader?.input?.required?.vae_name?.[0];
-      if (Array.isArray(choices)) {
-        result.availableVaes = choices;
-        const found = choices.find((x) => x === cfg.vaeName || path.basename(x).toLowerCase() === path.basename(cfg.vaeName).toLowerCase());
-        if (found) {
-          result.vaeMatched = true;
-          result.resolvedVae = found;
-        }
+      if (!result.unetMatched) {
+        result.warnings.push(`Qwen-Image-2.1 UNet bulunamadı (${cfg.unetName}). Dosyayı ComfyUI/models/diffusion_models/ (GGUF ise ComfyUI/models/unet/) klasörüne koyun.`);
+      }
+      if (!result.clipMatched) {
+        result.warnings.push(`Qwen3-VL 8B metin kodlayıcı bulunamadı (${cfg.clipName}). Dosyayı ComfyUI/models/text_encoders/ klasörüne koyun.`);
+      }
+      if (!result.vaeMatched) {
+        result.warnings.push(`Qwen-Image-2.1 VAE bulunamadı (${cfg.vaeName}). Dosyayı ComfyUI/models/vae/ klasörüne koyun.`);
+      }
+      if (cfg.useTurboLora && !result.turboLoraMatched) {
+        result.warnings.push(`İsteğe bağlı 8-Step Turbo LoRA (${cfg.turboLoraName}) bulunamadı — motor otomatik olarak 35 adım / CFG 5.0 standart kalite moduna geçecek.`);
+      }
+    } else {
+      if (!result.hasRefAdapter) {
+        result.warnings.push('ComfyUI AnimaRefAdapter düğümü yüklü değil (ArcAnima/ComfyUI-Anima-Ref-Adapter).');
+      }
+      if (!result.hasImageStitch) {
+        result.warnings.push('ComfyUI ImageStitch düğümü bulunamadı (2 karakterli yan yana birleştirme için gerekli).');
       }
     }
   } catch (err) {
@@ -1546,8 +1746,9 @@ function describeCharacterForScene(charObj, shot) {
   return `a ${noun} (${cleaned.join(', ')})`;
 }
 
-function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { hasRegionalConditioning: true }) {
+function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   const shot = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
+  const isQwenOmni = cfg.engineMode !== 'anima';
   const uncensoredBoostTags = new Set(['sensitive', 'nsfw', 'explicit']);
   const safetyTag = cfg.safetyMode === 'off'
     ? ''
@@ -1565,29 +1766,12 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { 
   const genderCount = buildGenderCounts(activeNames, reg.characters);
   const shotTag =
     shot === 'wide'
-      ? 'cinematic full-scene shot, vertical framing, highly detailed intricate background, layered foreground and background depth'
+      ? 'cinematic wide full-scene shot, detailed atmospheric environment, layered foreground and background depth'
       : shot === 'close-up'
-        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field, soft bokeh background'
-        : 'medium shot, upper body, vertical cinematic composition, highly detailed background, rich environmental depth';
+        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field'
+        : 'cinematic medium shot, upper body and dynamic interaction, detailed atmospheric background';
 
-  const useRefForScene = characterRefEntries.length === activeNames.length && activeNames.length > 0;
-  let refStitchHint = '';
-  if (useRefForScene) {
-    if (characterRefEntries.length === 1) {
-      const c = reg.characters[activeNames[0]];
-      refStitchHint = !c?.is_nude && c?.active_outfit_id
-        ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
-        : 'matching exact character anatomy, face, hair and eyes from reference sheet, natural dynamic scene pose';
-    } else if (characterRefEntries.length === 2) {
-      refStitchHint = 'the character on the left matches the left half of the reference image, the character on the right matches the right half of the reference image, strictly distinct identities and outfits';
-    }
-  }
-
-  const charDescriptors = activeNames.map((name, idx) => {
-    const desc = describeCharacterForScene(reg.characters[name], shot);
-    return activeNames.length === 2 ? `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}` : desc;
-  });
-
+  const useRefForScene = characterRefEntries.length > 0 && activeNames.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
 
   const envParts = [
@@ -1601,64 +1785,86 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { 
   const envBlock = envParts.join(', ');
   const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
 
-  const foregroundBlock = [
-    styleNorm,
-    safetyTag,
-    genderCount,
-    shotTag,
-    refStitchHint,
-    normalizeAnimaFragment(scene.action_expression),
-    normalizeAnimaFragment(scene.spatial_layout),
-    ...charDescriptors,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  let finalPrompt = '';
 
-  const maxTotal = 2000;
-  let finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
-  if (finalPrompt.length > maxTotal && envBlock) {
-    const reservedEnv = Math.min(envBlock.length, 650);
-    const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
-    const maxFg = maxTotal - trimmedEnv.length - 7;
-    const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
-    finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
-  } else if (finalPrompt.length > maxTotal) {
-    finalPrompt = finalPrompt.slice(0, maxTotal).trim();
-  }
+  if (isQwenOmni) {
+    const refIntroLines = [];
+    activeNames.forEach((name, idx) => {
+      const c = reg.characters[name];
+      const refIdx = characterRefEntries.findIndex((e) => e.name === name);
+      const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
+      const sideText = activeNames.length === 2 ? (idx === 0 ? 'on the left' : 'on the right') : 'in the center';
+      const desc = describeCharacterForScene(c, shot);
+      if (imgTag) {
+        const refRole = c.is_nude
+          ? `the exact nude character from ${imgTag} (preserving their exact face, hair, eyes, and body proportions)`
+          : `the exact character and outfit from ${imgTag} (preserving their exact face, hair, eyes, body, and clothing)`;
+        refIntroLines.push(`${sideText}: ${refRole}, ${desc}`);
+      } else {
+        refIntroLines.push(`${sideText}: ${desc}`);
+      }
+    });
 
-  let leftRegionPrompt;
-  let rightRegionPrompt;
-  if (activeNames.length === 2 && caps?.hasRegionalConditioning !== false) {
-    const cLeft = reg.characters[activeNames[0]];
-    const cRight = reg.characters[activeNames[1]];
-    leftRegionPrompt = [
+    const parts = [
+      styleNorm,
+      safetyTag ? `rating: ${safetyTag}` : '',
+      `${shotTag}.`,
+      refIntroLines.length ? `Characters: ${refIntroLines.join('; ')}.` : '',
+      normalizeAnimaFragment(scene.action_expression) ? `Action & expression: ${normalizeAnimaFragment(scene.action_expression)}.` : '',
+      normalizeAnimaFragment(scene.spatial_layout) ? `Composition: ${normalizeAnimaFragment(scene.spatial_layout)}.` : '',
+      envBlock ? `Setting & lighting: ${envBlock}.` : '',
+      useRefForScene ? 'Natural dynamic scene pose and camera angle completely different from the neutral studio reference pose. Strictly keep each character distinct without swapping faces, hair, or outfits.' : '',
+    ].filter(Boolean);
+    finalPrompt = parts.join(' ').slice(0, 2000).trim();
+  } else {
+    let refStitchHint = '';
+    if (useRefForScene) {
+      if (characterRefEntries.length === 1) {
+        const c = reg.characters[activeNames[0]];
+        refStitchHint = !c?.is_nude && c?.active_outfit_id
+          ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
+          : 'matching exact character anatomy, face, hair and eyes from reference image, natural dynamic scene pose';
+      } else if (characterRefEntries.length === 2) {
+        refStitchHint = 'the character on the left matches the left reference image, the character on the right matches the right reference image, strictly distinct identities and outfits';
+      }
+    }
+
+    const charDescriptors = activeNames.map((name, idx) => {
+      const desc = describeCharacterForScene(reg.characters[name], shot);
+      return activeNames.length === 2 ? `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}` : desc;
+    });
+
+    const foregroundBlock = [
       styleNorm,
       safetyTag,
-      cLeft.gender_tag || inferGenderTag(cLeft.base_tags),
-      'left half of frame',
-      useRefForScene ? 'matching left character from left half of reference' : '',
-      describeCharacterForScene(cLeft, shot),
+      genderCount,
+      shotTag,
+      refStitchHint,
       normalizeAnimaFragment(scene.action_expression),
-      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
-    ].filter(Boolean).join(', ');
+      normalizeAnimaFragment(scene.spatial_layout),
+      ...charDescriptors,
+    ]
+      .filter(Boolean)
+      .join(', ');
 
-    rightRegionPrompt = [
-      styleNorm,
-      safetyTag,
-      cRight.gender_tag || inferGenderTag(cRight.base_tags),
-      'right half of frame',
-      useRefForScene ? 'matching right character from right half of reference' : '',
-      describeCharacterForScene(cRight, shot),
-      normalizeAnimaFragment(scene.action_expression),
-      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
-    ].filter(Boolean).join(', ');
+    const maxTotal = 2000;
+    finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
+    if (finalPrompt.length > maxTotal && envBlock) {
+      const reservedEnv = Math.min(envBlock.length, 650);
+      const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
+      const maxFg = maxTotal - trimmedEnv.length - 7;
+      const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
+      finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
+    } else if (finalPrompt.length > maxTotal) {
+      finalPrompt = finalPrompt.slice(0, maxTotal).trim();
+    }
   }
 
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
   let width = 768;
-  let height = 1344;
+  let height = isQwenOmni ? 1152 : 1344;
   if (activeNames.length >= 2) {
-    width = 1152;
+    width = 1216;
     height = 832;
   } else if (aspectMode === 'portrait_3_4') {
     width = 896;
@@ -1668,7 +1874,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { 
     height = 1216;
   } else {
     width = shot === 'wide' ? 832 : 768;
-    height = shot === 'wide' ? 1216 : 1344;
+    height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
   }
 
   const baseNeg = cfg.negativePrompt || reg.negative_prompt;
@@ -1683,26 +1889,183 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = [], caps = { 
     width,
     height,
     prompt: finalPrompt,
-    leftRegionPrompt,
-    rightRegionPrompt,
     negativePrompt,
     characterRefEntries: useRefForScene ? characterRefEntries : [],
     refGuidance: anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact,
     refStrength: anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact,
+    isDirectEdit: false,
   };
 }
 
-function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = { hasImageStitch: true }) {
+function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
+  const isQwenOmni = cfg.engineMode !== 'anima';
   const resolvedUnet = caps?.resolvedUnet || cfg.unetName;
   const resolvedClip = caps?.resolvedClip || cfg.clipName;
   const resolvedVae = caps?.resolvedVae || cfg.vaeName;
   const resolvedLora = caps?.resolvedRefLora || cfg.refAdapterLora;
-
   const rawEntries = Array.isArray(compiled.characterRefEntries) ? compiled.characterRefEntries : [];
+
+  if (isQwenOmni) {
+    const isGguf = /\.gguf$/i.test(resolvedUnet || '');
+    const turboRequested = Boolean(cfg.useTurboLora && (caps?.resolvedTurboLora || cfg.turboLoraName));
+    const canUseTurbo = turboRequested && (caps?.turboLoraMatched !== false);
+    const effectiveTurboName = caps?.resolvedTurboLora || cfg.turboLoraName;
+
+    const baseSteps = stepsOverride || cfg.steps || (canUseTurbo ? 8 : 35);
+    const effectiveSteps = canUseTurbo
+      ? Math.max(4, Math.min(baseSteps, 12))
+      : Math.max(20, baseSteps < 16 ? 35 : baseSteps);
+    const effectiveCfg = canUseTurbo ? 1.0 : (cfg.cfg > 1.5 ? cfg.cfg : 5.0);
+
+    const graph = {
+      '1': isGguf
+        ? { class_type: 'UnetLoaderGGUF', inputs: { unet_name: resolvedUnet } }
+        : { class_type: 'UNETLoader', inputs: { unet_name: resolvedUnet, weight_dtype: 'default' } },
+      '2': { class_type: 'CLIPLoader', inputs: { clip_name: resolvedClip, type: 'qwen_image', device: 'default' } },
+      '3': { class_type: 'VAELoader', inputs: { vae_name: resolvedVae } },
+    };
+
+    let modelOut = ['1', 0];
+    if (canUseTurbo && effectiveTurboName) {
+      graph['10'] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: modelOut,
+          lora_name: effectiveTurboName,
+          strength_model: 1.0,
+        },
+      };
+      modelOut = ['10', 0];
+    }
+
+    if (caps?.hasQwenCache) {
+      graph['12'] = {
+        class_type: 'QwenImage21Cache',
+        inputs: {
+          model: modelOut,
+          device: 'auto',
+          dtype: 'default',
+        },
+      };
+      modelOut = ['12', 0];
+    }
+
+    if (caps?.hasModelSamplingFlux !== false) {
+      graph['11'] = {
+        class_type: 'ModelSamplingFlux',
+        inputs: {
+          model: modelOut,
+          max_shift: 0.6935483870967742,
+          base_shift: 0.5,
+          width: compiled.width,
+          height: compiled.height,
+        },
+      };
+      modelOut = ['11', 0];
+    } else if (caps?.hasAuraFlow !== false) {
+      graph['11'] = {
+        class_type: 'ModelSamplingAuraFlow',
+        inputs: {
+          model: modelOut,
+          shift: Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0,
+        },
+      };
+      modelOut = ['11', 0];
+    }
+
+    const refsSlice = rawEntries.slice(0, 4);
+    let nextId = 20;
+    const loadedImageRefs = [];
+    for (const entry of refsSlice) {
+      const loadId = String(nextId++);
+      graph[loadId] = { class_type: 'LoadImage', inputs: { image: entry.bodyRef } };
+      loadedImageRefs.push([loadId, 0]);
+    }
+
+    let positiveOut;
+    let negativeOut;
+    let latentOut;
+
+    if (caps?.hasQwen21Encoder !== false || !caps?.hasQwenEditPlus) {
+      const imgPrefix = caps?.qwen21ImagePrefix || 'images.image_';
+      const qwenInputs = {
+        clip: ['2', 0],
+        prompt: compiled.prompt,
+      };
+      if (caps?.qwen21HasNegativePrompt !== false) {
+        qwenInputs.negative_prompt = canUseTurbo ? ' ' : (compiled.negativePrompt || ' ');
+      }
+      if (caps?.qwen21HasVae !== false) {
+        qwenInputs.vae = ['3', 0];
+      }
+      if (caps?.qwen21HasResolution !== false) {
+        qwenInputs.resolution = 1024;
+      }
+      loadedImageRefs.forEach((refSock, idx) => {
+        qwenInputs[`${imgPrefix}${idx + 1}`] = refSock;
+      });
+      graph['4'] = {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: qwenInputs,
+      };
+      positiveOut = ['4', 0];
+      if (caps?.qwen21HasNegativePrompt !== false) {
+        negativeOut = ['4', 1];
+      } else {
+        graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: ['2', 0] } };
+        negativeOut = ['9', 0];
+      }
+
+      const useEncoderLatent = Boolean(compiled.isDirectEdit && loadedImageRefs.length > 0 && caps?.qwen21HasVae !== false);
+      if (useEncoderLatent) {
+        latentOut = ['4', 2];
+      } else {
+        graph['5'] = { class_type: 'EmptyLatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
+        latentOut = ['5', 0];
+      }
+    } else {
+      // Fallback for older ComfyUI with TextEncodeQwenImageEditPlus
+      const editInputs = {
+        clip: ['2', 0],
+        prompt: compiled.prompt,
+        vae: ['3', 0],
+      };
+      loadedImageRefs.slice(0, 3).forEach((refSock, idx) => {
+        editInputs[`image${idx + 1}`] = refSock;
+      });
+      graph['4'] = { class_type: 'TextEncodeQwenImageEditPlus', inputs: editInputs };
+      graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: ['2', 0] } };
+      graph['5'] = { class_type: 'EmptyLatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
+      positiveOut = ['4', 0];
+      negativeOut = ['9', 0];
+      latentOut = ['5', 0];
+    }
+
+    graph['6'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: effectiveSteps,
+        cfg: effectiveCfg,
+        sampler_name: cfg.samplerName || 'euler',
+        scheduler: cfg.scheduler || 'simple',
+        denoise: 1,
+        model: modelOut,
+        positive: positiveOut,
+        negative: negativeOut,
+        latent_image: latentOut,
+      },
+    };
+    graph['7'] = { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } };
+    graph['8'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } };
+
+    return graph;
+  }
+
+  // Legacy Anima v1.1 + AnimaRefAdapter workflow (WITHOUT ConditioningSetAreaPercentage so tuple index out of range cannot occur)
   const canStitch = caps?.hasImageStitch !== false;
   const entries = canStitch ? rawEntries.slice(0, 2) : rawEntries.slice(0, 1);
   const hasRefs = entries.length > 0;
-  const hasTwoRegions = Boolean(compiled.leftRegionPrompt && compiled.rightRegionPrompt);
 
   const graph = {
     '1': { class_type: 'UNETLoader', inputs: { unet_name: resolvedUnet, weight_dtype: 'fp8_e4m3fn' } },
@@ -1720,7 +2083,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = { hasImageStit
         scheduler: cfg.scheduler,
         denoise: 1,
         model: hasRefs ? ['12', 0] : ['1', 0],
-        positive: hasTwoRegions ? ['19', 0] : ['4', 0],
+        positive: ['4', 0],
         negative: ['9', 0],
         latent_image: ['5', 0],
       },
@@ -1729,25 +2092,6 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = { hasImageStit
     '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } },
     '9': { class_type: 'CLIPTextEncode', inputs: { text: compiled.negativePrompt, clip: ['2', 0] } },
   };
-
-  if (hasTwoRegions) {
-    graph['13'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.leftRegionPrompt, clip: ['2', 0] } };
-    graph['14'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.rightRegionPrompt, clip: ['2', 0] } };
-    graph['15'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['13', 0], width: 0.55, height: 1.0, x: 0.0, y: 0.0, strength: 1.0 },
-    };
-    graph['16'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['14', 0], width: 0.55, height: 1.0, x: 0.45, y: 0.0, strength: 1.0 },
-    };
-    graph['17'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['4', 0], width: 1.0, height: 1.0, x: 0.0, y: 0.0, strength: 0.65 },
-    };
-    graph['18'] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['15', 0], conditioning_2: ['16', 0] } };
-    graph['19'] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['18', 0], conditioning_2: ['17', 0] } };
-  }
 
   if (!hasRefs) return graph;
 
@@ -1794,9 +2138,17 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = { hasImageStit
   return graph;
 }
 
+function canPassRefsToEngine(cfg, caps) {
+  if (cfg.engineMode !== 'anima') {
+    return Boolean(caps?.hasQwen21Encoder || caps?.hasQwenEditPlus);
+  }
+  return Boolean(cfg.useRefAdapter && caps?.hasRefAdapter);
+}
+
 async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
   const safeChat = slugifyId(chatId || 'default', 'default');
   const uploadedEntries = [];
+  const supportsRef = canPassRefsToEngine(cfg, caps);
 
   for (const rawName of targetNames) {
     const key = findCanonicalCharacterKey(reg.characters, rawName) || rawName;
@@ -1804,21 +2156,21 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
     if (!c) continue;
     const safeChar = slugifyId(key, 'char');
 
-    // 1. Canonical Nude Front/Back Body Sheet (generated ONCE per character, or on permanent anatomical mark/form reveal)
+    // 1. Canonical Nude Full-Body Reference Portrait (generated ONCE per character, or on permanent anatomical mark/form reveal)
     const existingBodyPath = c.body_sheet?.image_file ? path.join(REFS_DIR, path.basename(c.body_sheet.image_file)) : '';
     const hasBodyDisk = Boolean(existingBodyPath && fs.existsSync(existingBodyPath));
 
     if (!hasBodyDisk || c.body_sheet.needs_regen) {
-      updateJobStatus('assets', `${c.name} çıplak vücut sayfası üretiliyor...`, uploadedEntries.length + 1, targetNames.length);
+      updateJobStatus('assets', `${c.name} tam vücut referansı üretiliyor...`, uploadedEntries.length + 1, targetNames.length);
       let prevComfyRef = null;
-      if (caps.hasRefAdapter && hasBodyDisk) {
+      if (supportsRef && hasBodyDisk) {
         prevComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingBodyPath), path.basename(existingBodyPath));
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const bodyFilename = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
       const bodySpec = buildBodySheetPrompt(c, cfg, prevComfyRef);
       const bodySeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 31;
-      const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, cfg.refSheetSteps || 22, caps);
+      const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, cfg.refSheetSteps || cfg.steps, caps);
       const bodyBuf = await executeComfyWorkflow(cfg, bodyGraph);
       fs.writeFileSync(path.join(REFS_DIR, bodyFilename), bodyBuf);
 
@@ -1833,11 +2185,11 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
     const bodyFile = c.body_sheet.image_file ? path.basename(c.body_sheet.image_file) : null;
     const bodyDisk = bodyFile ? path.join(REFS_DIR, bodyFile) : '';
     let comfyBodyName = null;
-    if (caps.hasRefAdapter && bodyDisk && fs.existsSync(bodyDisk)) {
+    if (supportsRef && bodyDisk && fs.existsSync(bodyDisk)) {
       comfyBodyName = await uploadBufferToComfy(cfg, fs.readFileSync(bodyDisk), bodyFile);
     }
 
-    // 2. Single-Variant Character-Locked Dressed Outfit Card (anchored onto body_sheet via AnimaRefAdapter!)
+    // 2. Single-Variant Character-Locked Dressed Outfit Card (virtual try-on edit directly on body_sheet!)
     let comfyOutfitName = null;
     if (!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]) {
       const outfit = c.wardrobe[c.active_outfit_id];
@@ -1846,12 +2198,12 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
       const hasOutfitDisk = Boolean(curOutfitPath && fs.existsSync(curOutfitPath));
 
       if (!hasOutfitDisk || outfit.needs_regen) {
-        updateJobStatus('assets', `${c.name} · ${outfit.label} giyinik referans kartı hazırlanıyor...`, uploadedEntries.length + 1, targetNames.length);
+        updateJobStatus('assets', `${c.name} · ${outfit.label} sanal giydirme kartı hazırlanıyor...`, uploadedEntries.length + 1, targetNames.length);
         let anchorComfyRef = null;
-        // If modifying an existing outfit (torn/wet), anchor to base_image_file first; otherwise anchor to nude body_sheet so face/hair/body match 100%!
+        // If modifying an existing outfit (torn/wet), anchor to base_image_file; otherwise anchor directly to body_sheet so face/hair/body match 100%!
         const localOutfitAnchor = outfit.base_image_file || outfit.current_image_file;
         const anchorDisk = localOutfitAnchor ? path.join(REFS_DIR, path.basename(localOutfitAnchor)) : '';
-        if (caps.hasRefAdapter && anchorDisk && fs.existsSync(anchorDisk)) {
+        if (supportsRef && anchorDisk && fs.existsSync(anchorDisk)) {
           anchorComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), path.basename(localOutfitAnchor));
         } else if (comfyBodyName) {
           anchorComfyRef = comfyBodyName;
@@ -1861,7 +2213,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
         const outfitFilename = `${safeChat}_${safeChar}_${safeOutfitId}_v${nextVer}.png`;
         const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef);
         const outfitSeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 47;
-        const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, cfg.refSheetSteps || 22, caps);
+        const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, cfg.refSheetSteps || cfg.steps, caps);
         const outfitBuf = await executeComfyWorkflow(cfg, outfitGraph);
         fs.writeFileSync(path.join(REFS_DIR, outfitFilename), outfitBuf);
 
@@ -1877,7 +2229,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps) {
 
       const outfitFile = outfit.current_image_file ? path.basename(outfit.current_image_file) : null;
       const outfitDisk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
-      if (caps.hasRefAdapter && outfitDisk && fs.existsSync(outfitDisk)) {
+      if (supportsRef && outfitDisk && fs.existsSync(outfitDisk)) {
         comfyOutfitName = await uploadBufferToComfy(cfg, fs.readFileSync(outfitDisk), outfitFile);
       }
     }
@@ -1899,9 +2251,8 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
   updateJobStatus('unloading_llm', 'LM Studio VRAM temizleniyor...', 0, scenes.length);
   await unloadLmStudioModels(cfg);
 
-  const caps = cfg.useRefAdapter
-    ? await detectComfyCapabilities(cfg)
-    : { hasRefAdapter: false, hasImageStitch: true, hasRegionalConditioning: true };
+  const caps = await detectComfyCapabilities(cfg);
+  const supportsRef = canPassRefsToEngine(cfg, caps);
   const images = [];
 
   if (!Number.isFinite(reg.visual_seed) || forceNewSeed) {
@@ -1922,7 +2273,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         : [];
 
       updateJobStatus('comfy_scene', `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`, i + 1, panelList.length);
-      const compiled = compileScenePrompt(scene, reg, cfg, caps.hasRefAdapter ? charRefEntries : [], caps);
+      const compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? charRefEntries : []);
       const prevScene = i > 0 ? panelList[i - 1] : null;
       const sameFrame = Boolean(
         prevScene &&
@@ -1948,7 +2299,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
     updateJobStatus('idle', '', 0, 0);
   }
 
-  return { images, hasRefAdapter: caps.hasRefAdapter };
+  return { images, hasRefAdapter: supportsRef };
 }
 
 function corsHeaders(extra = {}) {
@@ -2012,9 +2363,11 @@ const server = http.createServer(async (req, res) => {
       } catch {}
       sendJson(res, 200, {
         ok: true,
-        version: '5.2.0',
+        version: '6.0.0',
+        engineMode: db.config.engineMode || 'qwen21_omni',
         port: PORT,
         lmStudioReachable: lmOk,
+        comfyQwen21Installed: caps.hasQwen21Encoder || caps.hasQwenEditPlus,
         comfyRefAdapterInstalled: caps.hasRefAdapter,
         comfyImageStitchInstalled: caps.hasImageStitch,
       });
@@ -2056,9 +2409,12 @@ const server = http.createServer(async (req, res) => {
       db.config = {
         ...db.config,
         ...incoming,
-        steps: Math.max(10, Math.min(60, Number(incoming.steps ?? db.config.steps) || 28)),
-        refSheetSteps: Math.max(10, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 22)),
-        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 4.2)),
+        engineMode: incoming.engineMode === 'anima' ? 'anima' : (incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : (db.config.engineMode || 'qwen21_omni')),
+        useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(db.config.useTurboLora),
+        auraFlowShift: Math.max(1, Math.min(10, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || 3.0)),
+        steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || 8)),
+        refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || 8)),
+        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || 1.0)),
         refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || 3.6)),
         refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || 2.6)),
         refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || 0.82)),
@@ -2364,7 +2720,7 @@ const server = http.createServer(async (req, res) => {
           charObj.body_sheet.needs_regen = true;
 
           await unloadLmStudioModels(db.config);
-          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          const caps = await detectComfyCapabilities(db.config);
           await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
 
           db.chats[chatId] = reg;
@@ -2420,7 +2776,7 @@ const server = http.createServer(async (req, res) => {
           outfit.needs_regen = true;
 
           await unloadLmStudioModels(db.config);
-          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          const caps = await detectComfyCapabilities(db.config);
           await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
           charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
 
@@ -2521,7 +2877,7 @@ const server = http.createServer(async (req, res) => {
           charObj.outfit_modified = false;
 
           await unloadLmStudioModels(db.config);
-          const caps = db.config.useRefAdapter ? await detectComfyCapabilities(db.config) : { hasRefAdapter: false };
+          const caps = await detectComfyCapabilities(db.config);
           await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
 
           db.chats[chatId] = reg;
@@ -2545,5 +2901,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   ensureStorage();
-  console.log(`[Sidecar Orkestratör v5.2] http://127.0.0.1:${PORT} adresinde hazır.`);
+  console.log(`[Sidecar Orkestratör v6.0 · Qwen-Image-2.1 Omni] http://127.0.0.1:${PORT} adresinde hazır.`);
 });

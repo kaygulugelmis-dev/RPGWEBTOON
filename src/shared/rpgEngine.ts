@@ -1,3 +1,4 @@
+export type EngineMode = 'qwen21_omni' | 'anima';
 export type ShotType = 'wide' | 'medium' | 'close-up';
 export type SafetyMode = 'auto' | 'off' | 'safe' | 'sensitive' | 'nsfw' | 'explicit';
 export type SafetyTag = 'safe' | 'sensitive' | 'nsfw' | 'explicit';
@@ -139,12 +140,16 @@ export interface Pass2ExtractionResult {
 }
 
 export interface EngineConfig {
+  engineMode: EngineMode;
   lmStudioUrl: string;
   lmModel: string;
   comfyUrl: string;
   unetName: string;
   clipName: string;
   vaeName: string;
+  useTurboLora: boolean;
+  turboLoraName: string;
+  auraFlowShift: number;
   steps: number;
   refSheetSteps: number;
   cfg: number;
@@ -164,26 +169,30 @@ export interface EngineConfig {
 }
 
 export const DEFAULT_STYLE_PREFIX =
-  'masterpiece, best quality, newest, highres, absurdres, semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, soft airbrush skin shading, luminous detailed eyes, glossy lips, intricate flowing hair strands, specular hair highlights, intricate clothing and accessory details, rich environmental textures, dramatic rim lighting, volumetric light, rich atmospheric lighting';
+  'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
 
 export const DEFAULT_NEGATIVE_PROMPT =
-  'flat color, cel shading, thick outlines, western comic, cartoon, simple background, empty background, plain background, photorealistic, photo, photograph, 3d render, cgi, oil painting, watercolor, rough sketch, lowres, bad anatomy, bad hands, missing fingers, extra fingers, worst quality, low quality, text, watermark, signature, blurry';
+  'deformed anatomy, extra fingers, missing fingers, bad hands, mutated limbs, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
 
 export const SCENE_POSE_BLEED_NEGATIVE_TAGS =
   'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout';
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
+  engineMode: 'qwen21_omni',
   lmStudioUrl: 'http://127.0.0.1:1234',
   lmModel: 'gemma 4 26b-a4b',
   comfyUrl: 'http://127.0.0.1:8188',
-  unetName: 'anima-aesthetic-v1.1.safetensors',
-  clipName: 'qwen_3_06b_base.safetensors',
-  vaeName: 'qwen_image_vae.safetensors',
-  steps: 28,
-  refSheetSteps: 22,
-  cfg: 4.2,
-  samplerName: 'dpmpp_2m',
-  scheduler: 'beta',
+  unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
+  clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
+  vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+  useTurboLora: true,
+  turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+  auraFlowShift: 3.0,
+  steps: 8,
+  refSheetSteps: 8,
+  cfg: 1.0,
+  samplerName: 'euler',
+  scheduler: 'simple',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
   refGuidanceIntact: 3.6,
@@ -982,6 +991,7 @@ export function buildBodySheetPrompt(
   refImage: string | null;
   refGuidance: number;
   refStrength: number;
+  isDirectEdit?: boolean;
 } {
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
@@ -989,28 +999,45 @@ export function buildBodySheetPrompt(
   const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
     .map(normalizeAnimaFragment)
     .filter(Boolean);
-
   const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags);
+  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '');
+
+  if (cfg.engineMode !== 'anima') {
+    const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
+    const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
+    const prompt = existingRefImage
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Keep the exact same ${noun} from <image1> with identical face, hair color, hairstyle, eyes, skin tone, and body proportions. Single full-body front studio portrait, standing naturally facing the camera, completely nude and unclothed, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc || bodyDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
+
+    return {
+      prompt: prompt.slice(0, 1800),
+      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, multiple views, turnaround, split screen`,
+      width: 768,
+      height: 1024,
+      refImage: existingRefImage || null,
+      refGuidance: 3.0,
+      refStrength: 0.78,
+      isDirectEdit: Boolean(existingRefImage),
+    };
+  }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
     'nsfw, explicit',
     gTag,
     'solo',
-    'character reference turnaround sheet, two views side by side',
-    'on the left: full body front view standing straight looking at viewer',
-    'on the right: full body back view standing straight showing full back and rear hair',
+    'single character only, single full-body front studio reference portrait, standing naturally facing viewer, centered head-to-toe',
     'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even studio lighting',
-    `a ${noun} with ${bodyDesc}`,
+    `a ${noun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
     allMarks.length ? allMarks.join(', ') : '',
   ].filter(Boolean);
 
   return {
     prompt: parts.join(', ').slice(0, 1800),
-    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants`,
-    width: 1216,
-    height: 832,
+    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen`,
+    width: 768,
+    height: 1024,
     refImage: existingRefImage || null,
     refGuidance: 3.0,
     refStrength: 0.78,
@@ -1030,12 +1057,33 @@ export function buildOutfitSheetPrompt(
   refImage: string | null;
   refGuidance: number;
   refStrength: number;
+  isDirectEdit?: boolean;
 } {
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
   const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
   const bodyLockAnchor = existingRefImage || charObj.body_sheet?.image_file || null;
   const charDesc = normalizeAnimaFragment(charObj.base_tags || charObj.body_sheet?.body_tags || '');
+  const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes';
+  const accText = outfit.accessories?.length ? `, wearing accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
+  const condText = outfit.condition_tags?.length ? `. Clothing condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
+
+  if (cfg.engineMode !== 'anima') {
+    const prompt = bodyLockAnchor
+      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun} from <image1> in this outfit: ${piecesText}${accText}${condText}. Strictly preserve the exact face, hair color, hairstyle, eye color, skin tone, and body proportions of the person in <image1> without changing their identity. Single full-body front view standing straight, centered head-to-toe on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun} (${charDesc}) wearing ${piecesText}${accText}${condText}. Standing straight facing the camera, centered head-to-toe on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
+
+    return {
+      prompt: prompt.slice(0, 1600),
+      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color`,
+      width: 768,
+      height: 1024,
+      refImage: bodyLockAnchor,
+      refGuidance: 3.4,
+      refStrength: 0.78,
+      isDirectEdit: Boolean(bodyLockAnchor),
+    };
+  }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
@@ -1043,8 +1091,8 @@ export function buildOutfitSheetPrompt(
     gTag,
     'solo',
     'single character only, single full-body front view standing straight, centered composition, plain solid light grey studio background, clean even lighting, full head-to-toe portrait',
-    bodyLockAnchor ? 'matching exact face, hair, eyes and body proportions from reference sheet wearing one exact outfit' : '',
-    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes'}${outfit.accessories?.length ? `, adorned with ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : ''}${outfit.condition_tags?.length ? `, ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : ''})`,
+    bodyLockAnchor ? 'matching exact face, hair, eyes and body proportions from reference image wearing one exact outfit' : '',
+    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${piecesText}${accText}${condText})`,
   ].filter(Boolean);
 
   return {
@@ -1159,6 +1207,7 @@ export function compileAnimaScenePrompt(
   hasRefAdapter = false
 ): CompiledScenePrompt {
   const shot: ShotType = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
+  const isQwenOmni = cfg.engineMode !== 'anima';
   const uncensoredBoostTags: ReadonlySet<string> = new Set(['sensitive', 'nsfw', 'explicit']);
   const safetyTag =
     cfg.safetyMode === 'off'
@@ -1173,13 +1222,13 @@ export function compileAnimaScenePrompt(
   const genderCount = buildGenderCounts(activeNames, reg.characters);
   const shotTag =
     shot === 'wide'
-      ? 'cinematic full-scene shot, vertical framing, highly detailed intricate background, layered foreground and background depth'
+      ? 'cinematic wide full-scene shot, detailed atmospheric environment, layered foreground and background depth'
       : shot === 'close-up'
-        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field, soft bokeh background'
-        : 'medium shot, upper body, vertical cinematic composition, highly detailed background, rich environmental depth';
+        ? 'intimate close-up portrait, head and shoulders, expressive detailed face, shallow depth of field'
+        : 'cinematic medium shot, upper body and dynamic interaction, detailed atmospheric background';
 
   const charRefEntries: CharacterRefEntry[] = [];
-  if (hasRefAdapter) {
+  if (hasRefAdapter || isQwenOmni) {
     for (const name of activeNames) {
       const c = reg.characters[name];
       const activeOutfit = !c.is_nude && c.active_outfit_id ? c.wardrobe[c.active_outfit_id] : null;
@@ -1195,29 +1244,7 @@ export function compileAnimaScenePrompt(
     }
   }
 
-  const useRefForScene = hasRefAdapter && charRefEntries.length === activeNames.length && activeNames.length > 0;
-
-  let refStitchHint = '';
-  if (useRefForScene) {
-    if (charRefEntries.length === 1) {
-      const c = reg.characters[activeNames[0]];
-      refStitchHint = !c?.is_nude && c?.active_outfit_id
-        ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
-        : 'matching exact character anatomy, face, hair and eyes from reference sheet, natural dynamic scene pose';
-    } else if (charRefEntries.length === 2) {
-      refStitchHint = 'the character on the left matches the left half of the reference image, the character on the right matches the right half of the reference image, strictly distinct identities and outfits';
-    }
-  }
-
-  const charDescriptors = activeNames.map((name, idx) => {
-    const c = reg.characters[name];
-    const desc = describeCharacterForScene(c, shot);
-    if (activeNames.length === 2) {
-      return `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}`;
-    }
-    return desc;
-  });
-
+  const useRefForScene = (hasRefAdapter || isQwenOmni) && charRefEntries.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
 
   const envParts = [
@@ -1231,67 +1258,89 @@ export function compileAnimaScenePrompt(
   const envBlock = envParts.join(', ');
   const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
 
-  const foregroundBlock = [
-    styleNorm,
-    safetyTag,
-    genderCount,
-    shotTag,
-    refStitchHint,
-    normalizeAnimaFragment(scene.action_expression),
-    normalizeAnimaFragment(scene.spatial_layout),
-    ...charDescriptors,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  let finalPrompt = '';
 
-  const maxTotal = 2000;
-  let finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
-  if (finalPrompt.length > maxTotal && envBlock) {
-    const reservedEnv = Math.min(envBlock.length, 650);
-    const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
-    const maxFg = maxTotal - trimmedEnv.length - 7;
-    const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
-    finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
-  } else if (finalPrompt.length > maxTotal) {
-    finalPrompt = finalPrompt.slice(0, maxTotal).trim();
-  }
+  if (isQwenOmni) {
+    const refIntroLines: string[] = [];
+    activeNames.forEach((name, idx) => {
+      const c = reg.characters[name];
+      const refIdx = charRefEntries.findIndex((e) => e.name === name);
+      const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
+      const sideText = activeNames.length === 2 ? (idx === 0 ? 'on the left' : 'on the right') : 'in the center';
+      const desc = describeCharacterForScene(c, shot);
+      if (imgTag) {
+        const refRole = c.is_nude
+          ? `the exact nude character from ${imgTag} (preserving their exact face, hair, eyes, and body proportions)`
+          : `the exact character and outfit from ${imgTag} (preserving their exact face, hair, eyes, body, and clothing)`;
+        refIntroLines.push(`${sideText}: ${refRole}, ${desc}`);
+      } else {
+        refIntroLines.push(`${sideText}: ${desc}`);
+      }
+    });
 
-  let leftRegionPrompt: string | undefined;
-  let rightRegionPrompt: string | undefined;
-  if (activeNames.length === 2) {
-    const cLeft = reg.characters[activeNames[0]];
-    const cRight = reg.characters[activeNames[1]];
-    leftRegionPrompt = [
+    const parts = [
+      styleNorm,
+      safetyTag ? `rating: ${safetyTag}` : '',
+      `${shotTag}.`,
+      refIntroLines.length ? `Characters: ${refIntroLines.join('; ')}.` : '',
+      normalizeAnimaFragment(scene.action_expression) ? `Action & expression: ${normalizeAnimaFragment(scene.action_expression)}.` : '',
+      normalizeAnimaFragment(scene.spatial_layout) ? `Composition: ${normalizeAnimaFragment(scene.spatial_layout)}.` : '',
+      envBlock ? `Setting & lighting: ${envBlock}.` : '',
+      useRefForScene ? 'Natural dynamic scene pose and camera angle completely different from the neutral studio reference pose. Strictly keep each character distinct without swapping faces, hair, or outfits.' : '',
+    ].filter(Boolean);
+    finalPrompt = parts.join(' ').slice(0, 2000).trim();
+  } else {
+    let refStitchHint = '';
+    if (useRefForScene) {
+      if (charRefEntries.length === 1) {
+        const c = reg.characters[activeNames[0]];
+        refStitchHint = !c?.is_nude && c?.active_outfit_id
+          ? 'matching exact character face, hair, eyes and outfit from reference image, natural dynamic scene pose'
+          : 'matching exact character anatomy, face, hair and eyes from reference image, natural dynamic scene pose';
+      } else if (charRefEntries.length === 2) {
+        refStitchHint = 'the character on the left matches the left reference image, the character on the right matches the right reference image, strictly distinct identities and outfits';
+      }
+    }
+
+    const charDescriptors = activeNames.map((name, idx) => {
+      const c = reg.characters[name];
+      const desc = describeCharacterForScene(c, shot);
+      return activeNames.length === 2 ? `${idx === 0 ? 'on the left side' : 'on the right side'}: ${desc}` : desc;
+    });
+
+    const foregroundBlock = [
       styleNorm,
       safetyTag,
-      cLeft.gender_tag || inferGenderTag(cLeft.base_tags),
-      'left half of frame',
-      useRefForScene ? 'matching left character from left half of reference' : '',
-      describeCharacterForScene(cLeft, shot),
+      genderCount,
+      shotTag,
+      refStitchHint,
       normalizeAnimaFragment(scene.action_expression),
-      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
-    ].filter(Boolean).join(', ');
+      normalizeAnimaFragment(scene.spatial_layout),
+      ...charDescriptors,
+    ]
+      .filter(Boolean)
+      .join(', ');
 
-    rightRegionPrompt = [
-      styleNorm,
-      safetyTag,
-      cRight.gender_tag || inferGenderTag(cRight.base_tags),
-      'right half of frame',
-      useRefForScene ? 'matching right character from right half of reference' : '',
-      describeCharacterForScene(cRight, shot),
-      normalizeAnimaFragment(scene.action_expression),
-      envBlock ? `BREAK ${envBlock.slice(0, 400)}` : '',
-    ].filter(Boolean).join(', ');
+    const maxTotal = 2000;
+    finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
+    if (finalPrompt.length > maxTotal && envBlock) {
+      const reservedEnv = Math.min(envBlock.length, 650);
+      const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
+      const maxFg = maxTotal - trimmedEnv.length - 7;
+      const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
+      finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
+    } else if (finalPrompt.length > maxTotal) {
+      finalPrompt = finalPrompt.slice(0, maxTotal).trim();
+    }
   }
 
   const approxTokens = Math.ceil(finalPrompt.split(/\s+/).length * 1.3);
 
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
   let width = 768;
-  let height = 1344;
+  let height = 1152;
   if (activeNames.length >= 2) {
-    // 2 characters need wide horizontal space so left/right regional areas & stitched references never merge
-    width = 1152;
+    width = 1216;
     height = 832;
   } else if (aspectMode === 'portrait_3_4') {
     width = 896;
@@ -1301,7 +1350,7 @@ export function compileAnimaScenePrompt(
     height = 1216;
   } else {
     width = shot === 'wide' ? 832 : 768;
-    height = shot === 'wide' ? 1216 : 1344;
+    height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
   }
 
   const flatRefs = charRefEntries.map((e) => e.bodyRef);
@@ -1315,8 +1364,6 @@ export function compileAnimaScenePrompt(
     width,
     height,
     prompt: finalPrompt,
-    leftRegionPrompt,
-    rightRegionPrompt,
     negativePrompt,
     characterRefs: useRefForScene ? flatRefs : [],
     characterRefEntries: useRefForScene ? charRefEntries : [],
@@ -1329,8 +1376,8 @@ export function compileAnimaScenePrompt(
 export function buildAnimaApiWorkflow(
   compiled: Pick<
     CompiledScenePrompt,
-    'prompt' | 'leftRegionPrompt' | 'rightRegionPrompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs'
-  >,
+    'prompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs'
+  > & { isDirectEdit?: boolean },
   cfg: EngineConfig,
   seed: number,
   stepsOverride?: number
@@ -1340,9 +1387,139 @@ export function buildAnimaApiWorkflow(
       ? compiled.characterRefEntries
       : (compiled.characterRefs || []).map((r, i) => ({ name: `char_${i}`, bodyRef: r, outfitRef: null }));
 
-  const hasRefs = entries.length > 0;
-  const hasTwoRegions = Boolean(compiled.leftRegionPrompt && compiled.rightRegionPrompt);
+  const isQwenOmni = cfg.engineMode !== 'anima';
 
+  if (isQwenOmni) {
+    const isGguf = /\.gguf$/i.test(cfg.unetName || '');
+    const useTurbo = Boolean(cfg.useTurboLora && cfg.turboLoraName);
+    const effectiveSteps = stepsOverride || (useTurbo ? Math.min(cfg.steps || 8, 12) : (cfg.steps || 35));
+    const effectiveCfg = useTurbo ? 1.0 : (cfg.cfg > 1.5 ? cfg.cfg : 5.0);
+
+    const graph: Record<string, unknown> = {
+      '1': isGguf
+        ? { class_type: 'UnetLoaderGGUF', inputs: { unet_name: cfg.unetName } }
+        : { class_type: 'UNETLoader', inputs: { unet_name: cfg.unetName, weight_dtype: 'default' } },
+      '2': {
+        class_type: 'CLIPLoader',
+        inputs: {
+          clip_name: cfg.clipName,
+          type: 'qwen_image',
+          device: 'default',
+        },
+      },
+      '3': {
+        class_type: 'VAELoader',
+        inputs: {
+          vae_name: cfg.vaeName,
+        },
+      },
+    };
+
+    let modelOut: [string, number] = ['1', 0];
+    if (useTurbo) {
+      graph['10'] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: modelOut,
+          lora_name: cfg.turboLoraName,
+          strength_model: 1.0,
+        },
+      };
+      modelOut = ['10', 0];
+    }
+
+    graph['12'] = {
+      class_type: 'QwenImage21Cache',
+      inputs: {
+        model: modelOut,
+        device: 'auto',
+        dtype: 'default',
+      },
+    };
+    modelOut = ['12', 0];
+
+    graph['11'] = {
+      class_type: 'ModelSamplingFlux',
+      inputs: {
+        model: modelOut,
+        max_shift: 0.6935483870967742,
+        base_shift: 0.5,
+        width: compiled.width,
+        height: compiled.height,
+      },
+    };
+
+    const qwenEncInputs: Record<string, unknown> = {
+      clip: ['2', 0],
+      prompt: compiled.prompt,
+      negative_prompt: useTurbo ? ' ' : (compiled.negativePrompt || ' '),
+      vae: ['3', 0],
+      resolution: 1024,
+    };
+
+    let nextId = 20;
+    const refsSlice = entries.slice(0, 4);
+    refsSlice.forEach((entry, idx) => {
+      const loadId = String(nextId++);
+      graph[loadId] = {
+        class_type: 'LoadImage',
+        inputs: { image: entry.bodyRef },
+      };
+      qwenEncInputs[`images.image_${idx + 1}`] = [loadId, 0];
+    });
+
+    graph['4'] = {
+      class_type: 'TextEncodeQwenImage21',
+      inputs: qwenEncInputs,
+    };
+
+    const useEncoderLatent = Boolean(compiled.isDirectEdit && refsSlice.length > 0);
+    if (!useEncoderLatent) {
+      graph['5'] = {
+        class_type: 'EmptyLatentImage',
+        inputs: {
+          width: compiled.width,
+          height: compiled.height,
+          batch_size: 1,
+        },
+      };
+    }
+
+    graph['6'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: effectiveSteps,
+        cfg: effectiveCfg,
+        sampler_name: cfg.samplerName || 'euler',
+        scheduler: cfg.scheduler || 'simple',
+        denoise: 1,
+        model: ['11', 0],
+        positive: ['4', 0],
+        negative: ['4', 1],
+        latent_image: useEncoderLatent ? ['4', 2] : ['5', 0],
+      },
+    };
+    graph['7'] = {
+      class_type: 'VAEDecode',
+      inputs: {
+        samples: ['6', 0],
+        vae: ['3', 0],
+      },
+    };
+    graph['8'] = {
+      class_type: 'SaveImage',
+      inputs: {
+        filename_prefix: 'WebtoonRP',
+        images: ['7', 0],
+      },
+    };
+
+    return graph;
+  }
+
+  // Legacy Anima v1.1 + AnimaRefAdapter workflow (WITHOUT ConditioningSetAreaPercentage to prevent tuple index out of range)
+  const hasRefs = entries.length > 0;
   const graph: Record<string, unknown> = {
     '1': {
       class_type: 'UNETLoader',
@@ -1390,7 +1567,7 @@ export function buildAnimaApiWorkflow(
         scheduler: cfg.scheduler,
         denoise: 1,
         model: hasRefs ? ['12', 0] : ['1', 0],
-        positive: hasTwoRegions ? ['19', 0] : ['4', 0],
+        positive: ['4', 0],
         negative: ['9', 0],
         latent_image: ['5', 0],
       },
@@ -1417,37 +1594,6 @@ export function buildAnimaApiWorkflow(
       },
     },
   };
-
-  if (hasTwoRegions) {
-    graph['13'] = {
-      class_type: 'CLIPTextEncode',
-      inputs: { text: compiled.leftRegionPrompt, clip: ['2', 0] },
-    };
-    graph['14'] = {
-      class_type: 'CLIPTextEncode',
-      inputs: { text: compiled.rightRegionPrompt, clip: ['2', 0] },
-    };
-    graph['15'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['13', 0], width: 0.55, height: 1.0, x: 0.0, y: 0.0, strength: 1.0 },
-    };
-    graph['16'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['14', 0], width: 0.55, height: 1.0, x: 0.45, y: 0.0, strength: 1.0 },
-    };
-    graph['17'] = {
-      class_type: 'ConditioningSetAreaPercentage',
-      inputs: { conditioning: ['4', 0], width: 1.0, height: 1.0, x: 0.0, y: 0.0, strength: 0.65 },
-    };
-    graph['18'] = {
-      class_type: 'ConditioningCombine',
-      inputs: { conditioning_1: ['15', 0], conditioning_2: ['16', 0] },
-    };
-    graph['19'] = {
-      class_type: 'ConditioningCombine',
-      inputs: { conditioning_1: ['18', 0], conditioning_2: ['17', 0] },
-    };
-  }
 
   if (!hasRefs) return graph;
 

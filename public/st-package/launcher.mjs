@@ -39,10 +39,10 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '5.2.0',
-      releasedAt: '2026-12-06',
-      defaultRepoOwner: '',
-      defaultRepoName: 'sillytavern-webtoon-rpg',
+      version: '6.0.0',
+      releasedAt: '2026-12-07',
+      defaultRepoOwner: 'kaygulugelmis-dev',
+      defaultRepoName: 'RPG',
       defaultBranch: 'main',
       notes: '',
     };
@@ -625,69 +625,135 @@ async function runFullDiagnostics() {
 
   // 6. ComfyUI live OR disk check
   const localSidecarCfg = readSidecarDbConfig() || {};
-  const expectedUnet = localSidecarCfg.unetName || 'anima-aesthetic-v1.1.safetensors';
-  const expectedClip = localSidecarCfg.clipName || 'qwen_3_06b_base.safetensors';
-  const expectedVae = localSidecarCfg.vaeName || 'qwen_image_vae.safetensors';
-  const expectedLora = localSidecarCfg.refAdapterLora || 'anima_ref_adapter_v2_r64.safetensors';
+  const isQwenMode = (sidecarDiag.data?.engineMode || localSidecarCfg.engineMode || 'qwen21_omni') !== 'anima';
 
   if (sidecarDiag.ok && sidecarDiag.data?.comfyReachable) {
     const d = sidecarDiag.data;
-    const nodeIssues = [];
-    if (!d.hasRefAdapter) nodeIssues.push('AnimaRefAdapter eklentisi eksik (ComfyUI\\custom_nodes)');
-    if (!d.hasImageStitch) nodeIssues.push('ImageStitch düğümü eksik');
-    checks.push({
-      id: 'comfy_nodes',
-      title: 'ComfyUI Özel Düğümler (AnimaRefAdapter & ImageStitch)',
-      status: nodeIssues.length === 0 ? 'ok' : 'warn',
-      detail: nodeIssues.length === 0
-        ? 'AnimaRefAdapter ve ImageStitch aktif'
-        : nodeIssues.join(' · '),
-      extraCommand: !d.hasRefAdapter ? 'git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git' : null,
-    });
+    if (isQwenMode) {
+      const hasQwenNode = Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus);
+      checks.push({
+        id: 'comfy_nodes',
+        title: 'ComfyUI Qwen-Image-2.1 Omni Düğümü (TextEncodeQwenImage21)',
+        status: hasQwenNode ? 'ok' : 'warn',
+        detail: d.hasQwen21Encoder
+          ? 'TextEncodeQwenImage21 yerel düğümü aktif (sıfır özel eklenti gerekir)'
+          : d.hasQwenEditPlus
+            ? 'Yedek TextEncodeQwenImageEditPlus aktif (ComfyUI güncellemeniz önerilir)'
+            : 'TextEncodeQwenImage21 bulunamadı — ComfyUI sürümünüzü güncelleyin (v0.37+)',
+      });
 
-    const modelChecks = [
-      { key: 'unetName', label: 'UNet', expected: expectedUnet, matched: d.unetMatched, resolved: d.resolvedUnet, list: d.availableUnets || [] },
-      { key: 'clipName', label: 'CLIP', expected: expectedClip, matched: d.clipMatched, resolved: d.resolvedClip, list: d.availableClips || [] },
-      { key: 'vaeName', label: 'VAE', expected: expectedVae, matched: d.vaeMatched, resolved: d.resolvedVae, list: d.availableVaes || [] },
-      { key: 'refAdapterLora', label: 'Ref LoRA', expected: expectedLora, matched: d.refLoraMatched, resolved: d.resolvedRefLora, list: d.availableRefLoras || [] },
-    ];
+      const expectedUnet = localSidecarCfg.unetName || 'qwen-image-2.1-step90000-FP8-comfy.safetensors';
+      const expectedClip = localSidecarCfg.clipName || 'qwen3vl_8b_fp8_scaled.safetensors';
+      const expectedVae = localSidecarCfg.vaeName || 'qwen_image_2.1_vae_bf16.safetensors';
+      const expectedTurbo = localSidecarCfg.turboLoraName || 'chatrlabs-omni-turbo-8step-fp32.safetensors';
+      const allUnets = [...(d.availableUnets || []), ...(d.availableGgufUnets || [])];
 
-    const missingModels = modelChecks.filter((m) => !m.matched);
-    const fixablePayload = {};
-    for (const m of modelChecks) {
-      if (!m.matched && m.list.length > 0) {
-        const fuzzy = m.list.find((x) => x.toLowerCase().includes(m.key === 'unetName' ? 'anima' : m.key === 'clipName' ? 'qwen' : m.key === 'vaeName' ? 'vae' : 'ref')) || m.list[0];
-        if (fuzzy) fixablePayload[m.key] = fuzzy;
-      } else if (m.matched && m.resolved && m.resolved !== m.expected) {
-        fixablePayload[m.key] = m.resolved;
+      const modelChecks = [
+        { key: 'unetName', label: 'Qwen 2.1 UNet', expected: expectedUnet, matched: d.unetMatched, resolved: d.resolvedUnet, list: allUnets, pattern: /qwen[-_]?image[-_]?2\.?1/i, required: true },
+        { key: 'clipName', label: 'Qwen3-VL 8B', expected: expectedClip, matched: d.clipMatched, resolved: d.resolvedClip, list: d.availableClips || [], pattern: /qwen3.*vl.*8b/i, required: true },
+        { key: 'vaeName', label: 'Qwen 2.1 VAE', expected: expectedVae, matched: d.vaeMatched, resolved: d.resolvedVae, list: d.availableVaes || [], pattern: /qwen.*2\.?1.*vae/i, required: true },
+        { key: 'turboLoraName', label: '8-Step Turbo LoRA', expected: expectedTurbo, matched: d.turboLoraMatched, resolved: d.resolvedTurboLora, list: d.availableLoras || [], pattern: /omni.*turbo|turbo.*8step/i, required: false },
+      ];
+
+      const missingRequired = modelChecks.filter((m) => m.required && !m.matched);
+      const fixablePayload = {};
+      for (const m of modelChecks) {
+        if (!m.matched && m.list.length > 0) {
+          const pool = m.key === 'unetName' ? (d.availableUnets || []) : m.list;
+          const fuzzy = pool.find((x) => m.pattern.test(x)) || m.list.find((x) => m.pattern.test(x));
+          if (fuzzy) fixablePayload[m.key] = fuzzy;
+        } else if (m.matched && m.resolved && m.resolved !== m.expected) {
+          fixablePayload[m.key] = m.resolved;
+        }
       }
-    }
 
-    checks.push({
-      id: 'comfy_models',
-      title: 'ComfyUI Modelleri (Anima UNet / Qwen CLIP / VAE / Ref LoRA)',
-      status: missingModels.length === 0 ? 'ok' : 'warn',
-      detail: missingModels.length === 0
-        ? `Tüm modeller eşleşti (${modelChecks.map((m) => `${m.label}: ${path.basename(m.resolved || m.expected)}`).join(' · ')})`
-        : `Eksik veya farklı klasörde: ${missingModels.map((m) => `${m.label} (${m.expected})`).join(', ')}`,
-      fixAction: Object.keys(fixablePayload).length > 0 ? 'sync_comfy_models' : null,
-      fixPayload: fixablePayload,
-      fixLabel: 'Bulunan Model Adını Sidecar Ayarına Eşitle',
-    });
+      const needsGguf = /\.gguf$/i.test(d.resolvedUnet || expectedUnet);
+      if (needsGguf) {
+        checks.push({
+          id: 'comfy_gguf',
+          title: 'GGUF Uyumluluk Uyarısı (qwen_image21)',
+          status: 'warn',
+          detail: 'city96/ComfyUI-GGUF eklentisi şu anda Qwen-Image-2.1 GGUF dosyalarında "Unexpected architecture type: qwen_image21" hatası verir. Yerel (eklentisiz) çalışma için ComfyUI\\models\\diffusion_models\\ içine qwen-image-2.1-step90000-FP8-comfy.safetensors kullanmanız önerilir.',
+        });
+      }
+
+      checks.push({
+        id: 'comfy_models',
+        title: 'Qwen-Image-2.1 Omni Modelleri (UNet / Qwen3-VL 8B / 2.1 VAE / Turbo LoRA)',
+        status: missingRequired.length === 0 ? 'ok' : 'warn',
+        detail: missingRequired.length === 0
+          ? `Gerekli modeller hazır (${modelChecks.filter((m) => m.matched).map((m) => `${m.label}: ${path.basename(m.resolved || m.expected)}`).join(' · ')})`
+          : `Eksik model: ${missingRequired.map((m) => `${m.label} (${m.expected})`).join(', ')}`,
+        fixAction: Object.keys(fixablePayload).length > 0 ? 'sync_comfy_models' : null,
+        fixPayload: fixablePayload,
+        fixLabel: 'Bulunan Model Adını Sidecar Ayarına Eşitle',
+      });
+    } else {
+      const expectedUnet = localSidecarCfg.unetName || 'anima-aesthetic-v1.1.safetensors';
+      const expectedClip = localSidecarCfg.clipName || 'qwen_3_06b_base.safetensors';
+      const expectedVae = localSidecarCfg.vaeName || 'qwen_image_vae.safetensors';
+      const expectedLora = localSidecarCfg.refAdapterLora || 'anima_ref_adapter_v2_r64.safetensors';
+      const nodeIssues = [];
+      if (!d.hasRefAdapter) nodeIssues.push('AnimaRefAdapter eklentisi eksik (ComfyUI\\custom_nodes)');
+      if (!d.hasImageStitch) nodeIssues.push('ImageStitch düğümü eksik');
+      checks.push({
+        id: 'comfy_nodes',
+        title: 'ComfyUI Özel Düğümler (AnimaRefAdapter & ImageStitch)',
+        status: nodeIssues.length === 0 ? 'ok' : 'warn',
+        detail: nodeIssues.length === 0
+          ? 'AnimaRefAdapter ve ImageStitch aktif'
+          : nodeIssues.join(' · '),
+        extraCommand: !d.hasRefAdapter ? 'git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git' : null,
+      });
+
+      const modelChecks = [
+        { key: 'unetName', label: 'UNet', expected: expectedUnet, matched: d.unetMatched, resolved: d.resolvedUnet, list: d.availableUnets || [] },
+        { key: 'clipName', label: 'CLIP', expected: expectedClip, matched: d.clipMatched, resolved: d.resolvedClip, list: d.availableClips || [] },
+        { key: 'vaeName', label: 'VAE', expected: expectedVae, matched: d.vaeMatched, resolved: d.resolvedVae, list: d.availableVaes || [] },
+        { key: 'refAdapterLora', label: 'Ref LoRA', expected: expectedLora, matched: d.refLoraMatched, resolved: d.resolvedRefLora, list: d.availableRefLoras || [] },
+      ];
+
+      const missingModels = modelChecks.filter((m) => !m.matched);
+      const fixablePayload = {};
+      for (const m of modelChecks) {
+        if (!m.matched && m.list.length > 0) {
+          const fuzzy = m.list.find((x) => x.toLowerCase().includes(m.key === 'unetName' ? 'anima' : m.key === 'clipName' ? 'qwen' : m.key === 'vaeName' ? 'vae' : 'ref')) || m.list[0];
+          if (fuzzy) fixablePayload[m.key] = fuzzy;
+        } else if (m.matched && m.resolved && m.resolved !== m.expected) {
+          fixablePayload[m.key] = m.resolved;
+        }
+      }
+
+      checks.push({
+        id: 'comfy_models',
+        title: 'ComfyUI Modelleri (Anima UNet / Qwen CLIP / VAE / Ref LoRA)',
+        status: missingModels.length === 0 ? 'ok' : 'warn',
+        detail: missingModels.length === 0
+          ? `Tüm modeller eşleşti (${modelChecks.map((m) => `${m.label}: ${path.basename(m.resolved || m.expected)}`).join(' · ')})`
+          : `Eksik veya farklı klasörde: ${missingModels.map((m) => `${m.label} (${m.expected})`).join(', ')}`,
+        fixAction: Object.keys(fixablePayload).length > 0 ? 'sync_comfy_models' : null,
+        fixPayload: fixablePayload,
+        fixLabel: 'Bulunan Model Adını Sidecar Ayarına Eşitle',
+      });
+    }
   } else {
     const disk = scanDiskComfyModels(cfg.comfyUiDir);
     const hasCustomDir = cfg.comfyUiDir && fs.existsSync(cfg.comfyUiDir);
-    const hasRefFolder = disk.customNodes.some((n) => /anima.*ref/i.test(n));
+    const hasQwenUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1/i.test(u));
+    const hasGgufUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1.*\.gguf$/i.test(u));
+    const hasGgufNode = disk.customNodes.some((n) => /gguf/i.test(n));
+    const hasQwenClip = disk.clips.some((c) => /qwen3.*vl.*8b/i.test(c));
+    const hasQwenVae = disk.vaes.some((v) => /qwen.*2\.?1.*vae/i.test(v));
     checks.push({
       id: 'comfy_disk',
       title: 'ComfyUI Klasörü & Disk Tarama (Port 8188 Kapalı)',
-      status: hasCustomDir ? (hasRefFolder ? 'ok' : 'warn') : 'warn',
+      status: hasCustomDir && hasQwenUnet && hasQwenClip && hasQwenVae && (!hasGgufUnet || hasGgufNode) ? 'ok' : 'warn',
       detail: hasCustomDir
-        ? `Klasör bulundu · ${disk.unets.length} UNet · ${disk.loras.length} LoRA · AnimaRefAdapter: ${hasRefFolder ? 'Var' : 'Diskte bulunamadı'}`
+        ? `Klasör bulundu · Qwen 2.1 UNet: ${hasQwenUnet ? (hasGgufUnet ? (hasGgufNode ? 'GGUF + Node Hazır' : 'GGUF Var (ComfyUI-GGUF eksik!)') : 'Var') : 'Yok'} · Qwen3-VL 8B: ${hasQwenClip ? 'Var' : 'Yok'} · 2.1 VAE: ${hasQwenVae ? 'Var' : 'Yok'}`
         : 'ComfyUI klasörü tanımlanmamış veya port 8188 kapalı',
+      extraCommand: hasGgufUnet && !hasGgufNode ? 'git clone https://github.com/city96/ComfyUI-GGUF.git' : null,
       fixAction: hasCustomDir ? 'start_comfyui' : null,
       fixLabel: 'ComfyUI’yi CORS Açık Başlat',
-      extraCommand: !hasRefFolder ? 'git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git' : null,
     });
   }
 
@@ -829,7 +895,7 @@ function patchSillyTavern(stRoot) {
   const sidecarDstDir = path.join(stRoot, 'sidecar');
   if (path.resolve(sidecarDstDir) !== path.resolve(__dirname)) {
     if (!fs.existsSync(sidecarDstDir)) fs.mkdirSync(sidecarDstDir, { recursive: true });
-    for (const f of [...CORE_FILES_FOR_ST_ROOT, 'RPG.json', 'Default.json', 'anima.json', 'settings.json']) {
+    for (const f of [...CORE_FILES_FOR_ST_ROOT, 'RPG.json', 'Default.json', 'qwen21.json', 'anima.json', 'settings.json']) {
       const src = path.join(__dirname, f);
       if (fs.existsSync(src)) {
         fs.copyFileSync(src, path.join(sidecarDstDir, f));
@@ -1753,7 +1819,7 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/api/fix/sync-comfy-model' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const cfg = readLauncherConfig();
-      const allowed = ['unetName', 'clipName', 'vaeName', 'refAdapterLora'];
+      const allowed = ['engineMode', 'unetName', 'clipName', 'vaeName', 'turboLoraName', 'refAdapterLora'];
       const patch = {};
       for (const k of allowed) {
         if (typeof body[k] === 'string' && body[k].trim()) patch[k] = body[k].trim();
