@@ -826,7 +826,30 @@ export function applyPass2Delta(prevRegistry: RpRegistry | null | undefined, del
           charObj.wear = [...incomingWearSet];
         }
       } else if (isNewChar && charObj.species !== 'other') {
-        charObj.is_nude = true;
+        const explicitNude = Array.isArray(item.wear_set) && item.wear_set.some((w) => /^(nude|none|bare|unclothed)$/i.test(String(w).trim()));
+        if (explicitNude) {
+          charObj.is_nude = true;
+        } else {
+          const fallbackPieces = ['dark fitted tunic', 'dark tailored trousers', 'leather belt', 'sturdy leather boots'];
+          const now = new Date().toISOString();
+          charObj.wardrobe.outfit_1 = {
+            id: 'outfit_1',
+            label: item.outfit_label || 'Varsayılan Kıyafet',
+            pieces: fallbackPieces,
+            accessories: [...charObj.accessories],
+            condition_tags: [],
+            base_image_file: null,
+            current_image_file: null,
+            last_rendered_signature: '',
+            version: 0,
+            needs_regen: true,
+            created_at: now,
+            updated_at: now,
+          };
+          charObj.active_outfit_id = 'outfit_1';
+          charObj.is_nude = false;
+          charObj.wear = [...fallbackPieces];
+        }
       }
     }
 
@@ -999,15 +1022,21 @@ export function buildBodySheetPrompt(
   const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
     .map(normalizeAnimaFragment)
     .filter(Boolean);
-  const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags);
-  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '');
+  const fallbackNounDesc =
+    noun === 'woman'
+      ? 'young adult woman, defined facial features, natural dark hair, expressive eyes, natural fair skin, balanced proportional female build'
+      : noun === 'man'
+        ? 'young adult man, defined jawline, natural dark hair, sharp expressive eyes, natural skin tone, balanced athletic male build'
+        : 'young adult figure, clear facial features, balanced proportional build';
+  const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags) || fallbackNounDesc;
+  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '') || bodyDesc;
 
   if (cfg.engineMode !== 'anima') {
     const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
     const prompt = existingRefImage
       ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Keep the exact same ${noun} from <image1> with identical face, hair color, hairstyle, eyes, skin tone, and body proportions. Single full-body front studio portrait, standing naturally facing the camera, completely nude and unclothed, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc || bodyDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
 
     return {
       prompt: prompt.slice(0, 1800),

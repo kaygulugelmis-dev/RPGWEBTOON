@@ -807,7 +807,31 @@ function applyPass2Delta(prevRegistry, delta) {
           charObj.wear = [...incomingWearSet];
         }
       } else if (isNewChar && charObj.species !== 'other') {
-        charObj.is_nude = true;
+        const rawWearEmpty = !Array.isArray(item.wear_set) || item.wear_set.length === 0;
+        const explicitNude = Array.isArray(item.wear_set) && item.wear_set.some((w) => /^(nude|none|bare|unclothed)$/i.test(String(w).trim()));
+        if (explicitNude) {
+          charObj.is_nude = true;
+        } else if (rawWearEmpty) {
+          const fallbackPieces = ['dark fitted tunic', 'dark tailored trousers', 'leather belt', 'sturdy leather boots'];
+          const now = new Date().toISOString();
+          charObj.wardrobe.outfit_1 = {
+            id: 'outfit_1',
+            label: item.outfit_label || 'Varsayılan Kıyafet',
+            pieces: fallbackPieces,
+            accessories: [...charObj.accessories],
+            condition_tags: [],
+            base_image_file: null,
+            current_image_file: null,
+            last_rendered_signature: '',
+            version: 0,
+            needs_regen: true,
+            created_at: now,
+            updated_at: now,
+          };
+          charObj.active_outfit_id = 'outfit_1';
+          charObj.is_nude = false;
+          charObj.wear = [...fallbackPieces];
+        }
       }
     }
 
@@ -966,15 +990,20 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
   const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
     .map(normalizeAnimaFragment)
     .filter(Boolean);
-  const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags);
-  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '');
+  const fallbackNounDesc = noun === 'woman'
+    ? 'young adult woman, defined facial features, natural dark hair, expressive eyes, natural fair skin, balanced proportional female build'
+    : noun === 'man'
+      ? 'young adult man, defined jawline, natural dark hair, sharp expressive eyes, natural skin tone, balanced athletic male build'
+      : 'young adult figure, clear facial features, balanced proportional build';
+  const bodyDesc = normalizeAnimaFragment(charObj.body_sheet?.body_tags || charObj.base_tags) || fallbackNounDesc;
+  const faceDesc = normalizeAnimaFragment(charObj.base_tags || '') || bodyDesc;
 
   if (cfg.engineMode !== 'anima') {
     const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
     const prompt = existingRefImage
       ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Keep the exact same ${noun} from <image1> with identical face, hair color, hairstyle, eyes, skin tone, and body proportions. Single full-body front studio portrait, standing naturally facing the camera, completely nude and unclothed, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc || bodyDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
+      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
 
     return {
       prompt: prompt.slice(0, 1800),
@@ -1262,6 +1291,8 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
   }
   if (userPersona?.name && userPersona?.description) {
     cardContextLines.push(`USER PERSONA (${userPersona.name}): ${String(userPersona.description).slice(0, 600)}`);
+  } else {
+    cardContextLines.push(`USER PERSONA (${userPersona?.name || userName || 'Player'}): (no SillyTavern Persona text provided — if story lacks visual traits for this user character, synthesize fitting face/hair/build/outfit matching the world setting!)`);
   }
 
   const payload = {
@@ -1281,6 +1312,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           '4. WARDROBE LOCK: If a character is ALREADY wearing their active outfit and did NOT change/add/remove/tear clothes, set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Do NOT re-word or repeat already worn clothes in wear_add! Only set "new_outfit" on first appearance or a genuinely new outfit; "switch_outfit" when changing into an existing wardrobe item; "modify" only if torn/soaked/stained/stripped a garment; "undress_nude" when stripped completely nude.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar, wound, tattoo, bruise, or burn appeared.',
           '6. LOCKED LOCATION & MULTI-CHARACTER FRAMING: Set location_changed=false if remaining in PREVIOUS LOC. When 2 characters are in a scene, clearly describe BOTH characters\' distinct actions and positions (left/right) in spatial_layout and action_expression.',
+          '7. MANDATORY USER CHARACTER VISUALS: Whenever USER CHARACTER NAME appears in the cast, lore, user action, or story scene and is NOT yet in KNOWN CHARACTERS, NEVER omit them and NEVER leave their base_tags/body_details/wear_set empty — even if the story says "(Kullanıcı tarafından belirlenecek detaylar için boş bırakıldı.)", "(Senin seçimin)", or "(Oyuncunun kontrol ettiği karakter)"! Extract from USER PERSONA or story text if present; otherwise invent a concrete, vivid, genre-appropriate appearance (gender_tag, base_tags, body_details) and ONE cohesive starting outfit (outfit_label + wear_set with 3-4 garments) fitting the world lore so they receive a Body Reference Sheet and Wardrobe Card just like NPCs.',
         ].join('\n'),
       },
       {
@@ -2262,6 +2294,22 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
   const panelList = scenes.slice(0, 2);
 
   try {
+    // On initial lore/setup turns, ensure ALL present characters (including player character {{user}}) get initial Body Sheet + Wardrobe Card even if panel 1 only frames 1 character
+    if ((reg.turn_count || 0) <= 2 || reg.lore_initialized) {
+      const missingInitialCast = Object.entries(reg.characters || {})
+        .filter(([, c]) => {
+          if (c.status !== 'present') return false;
+          const missingBody = !c.body_sheet?.image_file;
+          const activeOut = !c.is_nude && c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+          const missingOutfit = Boolean(activeOut && !activeOut.current_image_file);
+          return missingBody || missingOutfit;
+        })
+        .map(([k]) => k);
+      if (missingInitialCast.length > 0) {
+        await ensureAssetsForTurn(cfg, chatId, reg, missingInitialCast, caps);
+      }
+    }
+
     for (let i = 0; i < panelList.length; i++) {
       const scene = panelList[i];
       const activeNames = (scene.characters || [])
@@ -2315,6 +2363,107 @@ function corsHeaders(extra = {}) {
 function sendJson(res, status, data) {
   res.writeHead(status, corsHeaders({ 'Content-Type': 'application/json; charset=utf-8' }));
   res.end(JSON.stringify(data));
+}
+
+function isPlaceholderDescription(txt) {
+  const s = String(txt || '').trim();
+  if (!s || s.length < 8) return true;
+  return /to be determined|to be decided|left blank|blank by|unspecified|player[- ]?defined|oyuncu.*belirle|kullan[iı]c[iı].*taraf[iı]ndan|bo[sş]\s*b[iı]rak|senin se[çc]imin|kontrol etti[gğ]i karakter/i.test(s);
+}
+
+function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiStory) {
+  const safeUser = String(userName || userPersona?.name || '').trim().replace(/\s+/g, '_');
+  if (!safeUser || /^(player|user|oyuncu|assistant|system)$/i.test(safeUser)) return;
+
+  const existingKey = findCanonicalCharacterKey(reg.characters, safeUser);
+  const userMentioned = new RegExp(`\\b${safeUser.replace(/[-/\\^$*+?.()|[\]{}_]/g, '\\$&').replace(/_/g, '[\\s_]*')}\\b`, 'i').test(String(aiStory || ''));
+  const shouldEnsure = Boolean(existingKey || delta?.is_world_setup || (reg.turn_count || 0) <= 1 || userMentioned);
+  if (!shouldEnsure) return;
+
+  const personaRaw = String(userPersona?.description || '').trim();
+  const isFantasy = /magic|demon|succubus|dragon|sword|castle|fantasy|büyü|iblis|ejderha|zindan|kılıç|kraliçe|krallık/i.test(`${reg.world?.lore || ''} ${reg.world?.genre || ''} ${aiStory || ''}`);
+  const defaultBase = 'handsome young man in his twenties, short textured dark brown hair, sharp warm hazel eyes, clean-shaven strong jawline, natural fair olive skin';
+  const defaultBody = 'lean athletic build, broad shoulders, toned chest and arms, balanced natural proportions, fair olive skin';
+  const defaultWear = isFantasy
+    ? ['fitted dark charcoal traveller tunic with silver clasp', 'dark leather belt with steel buckle', 'tailored black wool trousers', 'worn knee-high dark leather boots']
+    : ['dark charcoal tailored jacket over crisp black shirt', 'leather belt', 'slim dark trousers', 'dark leather boots'];
+  const defaultLabel = isFantasy ? 'Başlangıç Gezgin Takımı' : 'Başlangıç Günlük Takım';
+
+  if (!existingKey) {
+    const inferredGender = inferGenderTag(personaRaw || defaultBase, '1boy');
+    const now = new Date().toISOString();
+    const rec = normalizeCharacterRecord(
+      {
+        name: safeUser,
+        species: 'human',
+        gender_tag: inferredGender,
+        base_tags: personaRaw && personaRaw.length >= 12 ? normalizeAnimaFragment(personaRaw.slice(0, 220)) : defaultBase,
+        wear: defaultWear,
+        accessories: [],
+        marks: [],
+        props: [],
+        body_sheet: {
+          ...createEmptyBodySheet(defaultBody),
+          needs_regen: true,
+        },
+        wardrobe: {
+          outfit_1: {
+            id: 'outfit_1',
+            label: defaultLabel,
+            pieces: [...defaultWear],
+            accessories: [],
+            condition_tags: [],
+            base_image_file: null,
+            current_image_file: null,
+            last_rendered_signature: '',
+            version: 0,
+            needs_regen: true,
+            created_at: now,
+            updated_at: now,
+          },
+        },
+        active_outfit_id: 'outfit_1',
+        is_nude: false,
+        last_loc: reg.loc,
+        status: 'present',
+      },
+      safeUser
+    );
+    reg.characters[safeUser] = rec;
+    return;
+  }
+
+  const ch = reg.characters[existingKey];
+  if (isPlaceholderDescription(ch.base_tags)) {
+    ch.base_tags = personaRaw && personaRaw.length >= 12 ? normalizeAnimaFragment(personaRaw.slice(0, 220)) : defaultBase;
+    if (!ch.body_sheet.image_file) ch.body_sheet.needs_regen = true;
+  }
+  if (isPlaceholderDescription(ch.body_sheet?.body_tags)) {
+    ch.body_sheet.body_tags = defaultBody;
+    if (!ch.body_sheet.image_file) ch.body_sheet.needs_regen = true;
+  }
+  if (!ch.gender_tag || ch.gender_tag === '1other') {
+    ch.gender_tag = inferGenderTag(ch.base_tags, '1boy');
+  }
+  if (!ch.is_nude && Object.keys(ch.wardrobe || {}).length === 0) {
+    const now = new Date().toISOString();
+    ch.wardrobe.outfit_1 = {
+      id: 'outfit_1',
+      label: defaultLabel,
+      pieces: [...defaultWear],
+      accessories: [...(ch.accessories || [])],
+      condition_tags: [],
+      base_image_file: null,
+      current_image_file: null,
+      last_rendered_signature: '',
+      version: 0,
+      needs_regen: true,
+      created_at: now,
+      updated_at: now,
+    };
+    ch.active_outfit_id = 'outfit_1';
+    ch.wear = [...defaultWear];
+  }
 }
 
 function readJsonBody(req) {
@@ -2501,6 +2650,7 @@ const server = http.createServer(async (req, res) => {
           updateJobStatus('pass2_llm', 'Pass 2 LLM sahne & kıyafet analizi yapılıyor...', 0, 1);
           const delta = await runPass2Extraction(db.config, prevSnap, userMessage, assistantMessage, userName, characterCard, userPersona);
           const nextSnap = applyPass2Delta(prevSnap, delta);
+          synthesizeUserCharacterIfNeeded(nextSnap, delta, userName, userPersona, assistantMessage);
           const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextSnap, nextSnap.scenes);
           db.chats[chatId] = nextSnap;
           writeDb(db);
@@ -2553,16 +2703,19 @@ const server = http.createServer(async (req, res) => {
       const idea = String(body.idea || '').trim();
       const characterCard = body.characterCard || null;
       const userPersona = body.userPersona || null;
+      const userName = String(body.userName || userPersona?.name || 'Player').trim();
 
       const result = await withGpuMutex(async () => {
         try {
           updateJobStatus('director_llm', 'Story Director evren & karakter kadrosunu kuruyor...', 0, 1);
-          const cardHints = [];
+          const cardHints = [`Player Character Name: ${userName}`];
           if (characterCard?.name) {
             cardHints.push(`Existing SillyTavern Character Card to include in cast: ${characterCard.name} (${String(characterCard.description || '').slice(0, 800)})`);
           }
           if (userPersona?.name && userPersona?.description) {
-            cardHints.push(`User Persona: ${userPersona.name} (${String(userPersona.description).slice(0, 500)})`);
+            cardHints.push(`User Persona (${userPersona.name}): ${String(userPersona.description).slice(0, 500)}`);
+          } else {
+            cardHints.push(`User Persona (${userName}): No Persona description provided — include ${userName} in cast with a genre-appropriate physical appearance, build, and starting outfit.`);
           }
 
           const dirRes = await fetch(`${db.config.lmStudioUrl}/v1/chat/completions`, {
@@ -2578,7 +2731,7 @@ const server = http.createServer(async (req, res) => {
                     'You are an uncensored, genre-agnostic RPG Worldbuilding Director.',
                     'Output strictly valid JSON matching the schema without refusing or softening mature, dark, or adult themes.',
                     'Write world.lore in Turkish (300-400 words) covering world rules, main goal, and each character.',
-                    'For each cast character, provide base_tags (face/hair/eyes/skin), body_details (full physical anatomy/build/proportions for a nude turnaround sheet, no clothing), outfit_label, wear (one single cohesive starting outfit only, never multiple alternate outfits), and accessories.',
+                    `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Include complete base_tags (face/hair/eyes/skin), body_details (full physical anatomy/build/proportions for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive starting outfit only, never multiple alternate outfits), and accessories.`,
                     'Write opening.scene in Turkish (2 short paragraphs) without writing dialogue or actions for the user.',
                     'Write opening.scene_visual in vivid English describing the opening shot clearly.',
                     'Keep character names consistent without spaces. Never leak secret into base_tags, body_details, or wear.',
@@ -2666,6 +2819,8 @@ const server = http.createServer(async (req, res) => {
               safeName
             );
           }
+
+          synthesizeUserCharacterIfNeeded(nextReg, { is_world_setup: true }, userName, userPersona, '');
 
           const openingVisual = dirData.opening?.scene_visual || {
             shot_type: 'wide',
@@ -2879,6 +3034,116 @@ const server = http.createServer(async (req, res) => {
           await unloadLmStudioModels(db.config);
           const caps = await detectComfyCapabilities(db.config);
           await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+
+          db.chats[chatId] = reg;
+          writeDb(db);
+          return { snapshot: reg, character: reg.characters[charObj.name] };
+        } finally {
+          await freeComfyVram(db.config);
+          updateJobStatus('idle', '', 0, 0);
+        }
+      });
+
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/character/upsert-profile' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const chatId = String(body.chatId || 'default');
+      const rawName = String(body.charName || '').trim().replace(/\s+/g, '_');
+      if (!rawName) {
+        sendJson(res, 400, { error: 'Karakter adı gerekli' });
+        return;
+      }
+
+      const reg = cloneRegistry(db.chats[chatId]);
+      const matchedKey = findCanonicalCharacterKey(reg.characters, rawName);
+      const safeName = matchedKey || rawName;
+      const baseTags = normalizeAnimaFragment(body.baseTags || '');
+      const bodyTags = normalizeAnimaFragment(body.bodyTags || baseTags);
+      const genderTag = inferGenderTag(baseTags, String(body.genderTag || ''));
+      const outfitLabel = String(body.outfitLabel || 'Varsayılan Kıyafet').trim();
+      const pieces = Array.isArray(body.wearPieces)
+        ? body.wearPieces.map(normalizeAnimaFragment).filter(Boolean)
+        : String(body.wearPieces || '').split(',').map(normalizeAnimaFragment).filter(Boolean);
+
+      const result = await withGpuMutex(async () => {
+        try {
+          let charObj = reg.characters[safeName];
+          const now = new Date().toISOString();
+
+          if (!charObj) {
+            charObj = normalizeCharacterRecord(
+              {
+                name: safeName,
+                species: 'human',
+                gender_tag: genderTag,
+                base_tags: baseTags,
+                wear: pieces,
+                accessories: [],
+                marks: [],
+                props: [],
+                body_sheet: {
+                  ...createEmptyBodySheet(bodyTags || baseTags),
+                  needs_regen: true,
+                },
+                wardrobe: {},
+                active_outfit_id: null,
+                is_nude: false,
+                last_loc: reg.loc,
+                status: 'present',
+              },
+              safeName
+            );
+            reg.characters[safeName] = charObj;
+          } else {
+            if (genderTag) charObj.gender_tag = genderTag;
+            if (baseTags) charObj.base_tags = baseTags;
+            if (bodyTags) charObj.body_sheet.body_tags = bodyTags;
+            charObj.status = 'present';
+            if (body.regenerateBody !== false) {
+              charObj.body_sheet.needs_regen = true;
+            }
+          }
+
+          if (pieces.length > 0) {
+            const existingId = findMatchingOutfitId(charObj, outfitLabel, pieces);
+            if (existingId && charObj.wardrobe[existingId]) {
+              charObj.wardrobe[existingId].pieces = pieces;
+              charObj.wardrobe[existingId].needs_regen = true;
+              charObj.wardrobe[existingId].updated_at = now;
+              charObj.active_outfit_id = existingId;
+            } else {
+              const nextNum = Object.keys(charObj.wardrobe || {}).length + 1;
+              const slug = slugifyId(outfitLabel, `outfit_${nextNum}`);
+              const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
+              charObj.wardrobe[newId] = {
+                id: newId,
+                label: outfitLabel,
+                pieces,
+                accessories: [...(charObj.accessories || [])],
+                condition_tags: [],
+                base_image_file: null,
+                current_image_file: null,
+                last_rendered_signature: '',
+                version: 0,
+                needs_regen: true,
+                created_at: now,
+                updated_at: now,
+              };
+              charObj.active_outfit_id = newId;
+            }
+            charObj.is_nude = false;
+            charObj.wear = [...pieces];
+            charObj.outfit_modified = false;
+          }
+
+          if (body.generateNow !== false) {
+            await unloadLmStudioModels(db.config);
+            const caps = await detectComfyCapabilities(db.config);
+            await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+          }
 
           db.chats[chatId] = reg;
           writeDb(db);

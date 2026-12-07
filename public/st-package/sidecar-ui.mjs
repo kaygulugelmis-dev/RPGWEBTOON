@@ -291,10 +291,33 @@ export function renderSidecarHtml() {
           <select id="chat-select" class="input" style="min-width:220px;"></select>
           <span id="chat-meta" class="meta-line mono"></span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button type="button" id="toggle-add-char-btn" class="btn btn-sky">+ Karakter Tanımla / Ekle</button>
           <button type="button" id="toggle-blur-btn" class="btn">Vücut Önizlemelerini Göster</button>
         </div>
       </div>
+      <form id="add-char-form" class="card hidden" style="display:flex;flex-direction:column;gap:12px;border-color:rgba(14,165,233,0.45);">
+        <div class="toolbar">
+          <strong style="font-size:14px;color:#fff;">Yeni Karakter veya Oyuncu Karakteri Tanımla</strong>
+          <span class="meta-line">Tanımlayınca otomatik Vücut Referansı + Gardırop Kartı üretilir</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+          <input name="charName" class="input" required placeholder="Adı (ör. Berk)" />
+          <select name="genderTag" class="input">
+            <option value="1boy">Erkek (1boy)</option>
+            <option value="1girl">Kadın (1girl)</option>
+            <option value="1other">Diğer (1other)</option>
+          </select>
+          <input name="outfitLabel" class="input" placeholder="Başlangıç Kıyafeti Adı (ör. Gece Pelerini)" />
+        </div>
+        <input name="baseTags" class="input mono" required placeholder="Yüz/Saç/Göz (İngilizce, ör. handsome young man, short messy black hair, sharp dark brown eyes, light stubble, fair skin)" />
+        <input name="bodyTags" class="input mono" placeholder="Vücut Yapısı (İngilizce, ör. tall lean athletic muscular build, broad shoulders, toned torso)" />
+        <input name="wearPieces" class="input mono" placeholder="Kıyafet Parçaları (İngilizce virgülle, ör. dark charcoal wool coat, black collared shirt, dark trousers, leather boots)" />
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" id="cancel-add-char-btn" class="btn">İptal</button>
+          <button type="submit" class="primary-btn">Kaydet ve Görselleri Üret</button>
+        </div>
+      </form>
       <div id="vault-characters" style="display:flex;flex-direction:column;gap:20px;"></div>
     </section>
 
@@ -562,6 +585,19 @@ export function renderSidecarHtml() {
                   '<div><span style="color:var(--dim);">İzler &amp; Yaralar:</span> <span class="mono" style="color:var(--warn);">' + esc(marks) + '</span></div>' +
                   '<div><span style="color:var(--dim);">Aksesuarlar:</span> <span class="mono" style="color:#a5b4fc;">' + esc(accs) + '</span></div>' +
                 '</div>' +
+                '<details style="border-top:1px solid var(--border);padding-top:8px;">' +
+                  '<summary style="font-size:12px;color:#7dd3fc;cursor:pointer;">Görünüm / Vücut Etiketlerini Düzenle</summary>' +
+                  '<form class="form-edit-profile" data-char="' + esc(ch.name) + '" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">' +
+                    '<select name="genderTag" class="input">' +
+                      '<option value="1boy"' + (ch.gender_tag === '1boy' ? ' selected' : '') + '>Erkek (1boy)</option>' +
+                      '<option value="1girl"' + (ch.gender_tag === '1girl' ? ' selected' : '') + '>Kadın (1girl)</option>' +
+                      '<option value="1other"' + (ch.gender_tag === '1other' ? ' selected' : '') + '>Diğer (1other)</option>' +
+                    '</select>' +
+                    '<input name="baseTags" class="input mono" value="' + esc(ch.base_tags || '') + '" placeholder="Yüz/Saç/Göz (İngilizce)" />' +
+                    '<input name="bodyTags" class="input mono" value="' + esc((ch.body_sheet && ch.body_sheet.body_tags) || '') + '" placeholder="Vücut Yapısı (İngilizce)" />' +
+                    '<button type="submit" class="btn btn-sky">Güncelle &amp; Vücudu Yeniden Üret</button>' +
+                  '</form>' +
+                '</details>' +
               '</div>' +
               '<div style="display:flex;flex-direction:column;gap:14px;">' +
                 '<div class="toolbar">' +
@@ -821,7 +857,75 @@ export function renderSidecarHtml() {
         }
       });
 
+      document.getElementById('toggle-add-char-btn').addEventListener('click', () => {
+        document.getElementById('add-char-form').classList.toggle('hidden');
+      });
+      document.getElementById('cancel-add-char-btn').addEventListener('click', () => {
+        document.getElementById('add-char-form').classList.add('hidden');
+      });
+
+      document.getElementById('add-char-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const chatId = state.activeChat || 'default';
+        const charName = form.elements.charName.value.trim();
+        if (!charName) return;
+        try {
+          setTimeout(pollStatusOnce, 300);
+          await api('/v1/character/upsert-profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chatId,
+              charName,
+              genderTag: form.elements.genderTag.value,
+              baseTags: form.elements.baseTags.value.trim(),
+              bodyTags: form.elements.bodyTags.value.trim(),
+              outfitLabel: form.elements.outfitLabel.value.trim() || 'Varsayılan Kıyafet',
+              wearPieces: form.elements.wearPieces.value.trim(),
+              regenerateBody: true,
+              generateNow: true
+            })
+          });
+          form.reset();
+          form.classList.add('hidden');
+          if (!state.activeChat) state.activeChat = chatId;
+          showToast(charName + ' oluşturuldu ve görselleri üretildi');
+          await loadAll();
+        } catch (err) {
+          showToast('Hata: ' + err.message);
+        }
+      });
+
       document.getElementById('vault-characters').addEventListener('submit', async (e) => {
+        const editForm = e.target.closest('.form-edit-profile');
+        if (editForm) {
+          e.preventDefault();
+          const charName = editForm.getAttribute('data-char');
+          if (!charName || !state.activeChat) return;
+          try {
+            setTimeout(pollStatusOnce, 300);
+            await api('/v1/character/upsert-profile', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chatId: state.activeChat,
+                charName,
+                genderTag: editForm.elements.genderTag.value,
+                baseTags: editForm.elements.baseTags.value.trim(),
+                bodyTags: editForm.elements.bodyTags.value.trim(),
+                regenerateBody: true,
+                generateNow: true
+              })
+            });
+            showToast(charName + ' görünümü güncellendi');
+            await loadAll();
+          } catch (err) {
+            showToast('Hata: ' + err.message);
+          }
+          return;
+        }
+
         const form = e.target.closest('.form-create-outfit');
         if (!form) return;
         e.preventDefault();

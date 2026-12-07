@@ -39,10 +39,10 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.0.0',
+      version: '6.0.5',
       releasedAt: '2026-12-07',
       defaultRepoOwner: 'kaygulugelmis-dev',
-      defaultRepoName: 'RPG',
+      defaultRepoName: 'RPGWEBTOON',
       defaultBranch: 'main',
       notes: '',
     };
@@ -63,11 +63,36 @@ function execAsync(cmd, args, opts = {}) {
   });
 }
 
+const DEFAULT_COMFY_DIR = 'E:\\AIMODEL\\ComfyUI_windows_portable';
+const DEFAULT_COMFY_SCRIPT = 'advanced\\run_nvidia_gpu_fast_fp16_accumulation.bat';
+
+function stripSurroundingQuotes(v) {
+  return String(v || '').trim().replace(/^["']+|["']+$/g, '');
+}
+
+function normalizeComfyPaths(rawDir, rawScript) {
+  let comfyUiDir = stripSurroundingQuotes(rawDir).replace(/[\\/]+$/, '');
+  if (/^[a-zA-Z]:$/.test(comfyUiDir)) comfyUiDir += '\\';
+  let comfyLaunchScript = stripSurroundingQuotes(rawScript);
+
+  if (comfyUiDir && /[\\/]advanced$/i.test(comfyUiDir)) {
+    const parent = path.dirname(comfyUiDir);
+    if (fs.existsSync(path.join(parent, 'ComfyUI')) || fs.existsSync(path.join(parent, 'python_embeded'))) {
+      comfyUiDir = parent;
+      if (comfyLaunchScript && !/[\\/]/.test(comfyLaunchScript)) {
+        comfyLaunchScript = path.join('advanced', comfyLaunchScript);
+      }
+    }
+  }
+
+  return { comfyUiDir, comfyLaunchScript };
+}
+
 function autoDetectPaths() {
   const detected = {
     sillyTavernDir: '',
     comfyUiDir: '',
-    comfyLaunchScript: 'run_nvidia_gpu.bat',
+    comfyLaunchScript: DEFAULT_COMFY_SCRIPT,
     lmStudioPath: '',
   };
 
@@ -97,7 +122,7 @@ function autoDetectPaths() {
   }
 
   const comfyCandidates = [
-    'E:\\AIMODEL\\ComfyUI_windows_portable',
+    DEFAULT_COMFY_DIR,
     'E:\\AIMODEL\\ComfyUI',
     'D:\\AIMODEL\\ComfyUI_windows_portable',
     'D:\\AIMODEL\\ComfyUI',
@@ -110,7 +135,13 @@ function autoDetectPaths() {
     path.join(home, 'Documents', 'ComfyUI'),
   ];
 
-  const comfyScripts = ['run_nvidia_gpu.bat', 'run_nvidia_gpu_fast_fp16_accumulation.bat', 'run_cpu.bat', 'main.py'];
+  const comfyScripts = [
+    DEFAULT_COMFY_SCRIPT,
+    'run_nvidia_gpu_fast_fp16_accumulation.bat',
+    'run_nvidia_gpu.bat',
+    'run_cpu.bat',
+    'main.py',
+  ];
   for (const c of comfyCandidates) {
     if (!c || !fs.existsSync(c)) continue;
     const foundScript = comfyScripts.find((s) => fs.existsSync(path.join(c, s)));
@@ -137,22 +168,56 @@ function autoDetectPaths() {
   return detected;
 }
 
+const DEFAULT_REPO_OWNER = 'kaygulugelmis-dev';
+const DEFAULT_REPO_NAME = 'RPGWEBTOON';
+
+function normalizeGithubRepoFields(ownerRaw, repoRaw) {
+  let owner = String(ownerRaw || '').trim();
+  let repo = String(repoRaw || '').trim();
+  const combined = /^https?:\/\/github\.com\//i.test(repo) ? repo : /^https?:\/\/github\.com\//i.test(owner) ? owner : '';
+  if (combined) {
+    const parts = combined.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      owner = parts[0];
+      repo = parts[1];
+    }
+  } else if (repo.includes('/')) {
+    const parts = repo.replace(/\.git$/i, '').split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      owner = parts[0];
+      repo = parts[1];
+    }
+  } else if (owner.includes('/')) {
+    const parts = owner.replace(/\.git$/i, '').split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      owner = parts[0];
+      repo = parts[1];
+    }
+  }
+  return {
+    repoOwner: owner || DEFAULT_REPO_OWNER,
+    repoName: repo.replace(/\.git$/i, '') || DEFAULT_REPO_NAME,
+  };
+}
+
 function readLauncherConfig() {
   const ver = readVersionMeta();
   const detected = autoDetectPaths();
   const base = {
     sillyTavernDir: detected.sillyTavernDir || 'E:\\AIMODEL\\SillyTavern',
-    comfyUiDir: detected.comfyUiDir || '',
-    comfyLaunchScript: detected.comfyLaunchScript || 'run_nvidia_gpu.bat',
+    comfyUiDir: detected.comfyUiDir || DEFAULT_COMFY_DIR,
+    comfyLaunchScript: detected.comfyLaunchScript || DEFAULT_COMFY_SCRIPT,
     lmStudioPath: detected.lmStudioPath || '',
     sillyTavernUrl: 'http://127.0.0.1:8000',
     sidecarUrl: 'http://127.0.0.1:3847',
     comfyUrl: 'http://127.0.0.1:8188',
     lmStudioUrl: 'http://127.0.0.1:1234',
-    repoOwner: ver.defaultRepoOwner || '',
-    repoName: ver.defaultRepoName || 'sillytavern-webtoon-rpg',
+    repoOwner: ver.defaultRepoOwner || DEFAULT_REPO_OWNER,
+    repoName: ver.defaultRepoName || DEFAULT_REPO_NAME,
     branch: ver.defaultBranch || 'main',
     autoOpenSt: true,
+    comfyScriptMigratedV604: true,
+    repoMigratedV605: true,
   };
 
   if (!fs.existsSync(CONFIG_PATH)) {
@@ -162,16 +227,66 @@ function readLauncherConfig() {
 
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-    return {
+    const norm = normalizeComfyPaths(
+      raw.comfyUiDir ? raw.comfyUiDir : base.comfyUiDir,
+      raw.comfyLaunchScript || base.comfyLaunchScript
+    );
+    let comfyUiDir = norm.comfyUiDir || base.comfyUiDir;
+    let comfyLaunchScript = norm.comfyLaunchScript || base.comfyLaunchScript;
+    let needsPersist = false;
+
+    const preferredFull = path.join(comfyUiDir, DEFAULT_COMFY_SCRIPT);
+    if (!raw.comfyScriptMigratedV604) {
+      if (
+        fs.existsSync(preferredFull) &&
+        (!raw.comfyLaunchScript ||
+          raw.comfyLaunchScript === 'run_nvidia_gpu.bat' ||
+          raw.comfyLaunchScript === 'run_nvidia_gpu_fast_fp16_accumulation.bat')
+      ) {
+        comfyLaunchScript = DEFAULT_COMFY_SCRIPT;
+      }
+      needsPersist = true;
+    }
+
+    const ghNorm = normalizeGithubRepoFields(
+      raw.repoOwner !== undefined ? raw.repoOwner : base.repoOwner,
+      raw.repoName || base.repoName
+    );
+    let repoOwner = ghNorm.repoOwner;
+    let repoName = ghNorm.repoName;
+
+    if (!raw.repoMigratedV605) {
+      if (!raw.repoName || raw.repoName === 'RPG' || raw.repoName === 'sillytavern-webtoon-rpg') {
+        repoName = ver.defaultRepoName || DEFAULT_REPO_NAME;
+      }
+      if (!raw.repoOwner) {
+        repoOwner = ver.defaultRepoOwner || DEFAULT_REPO_OWNER;
+      }
+      needsPersist = true;
+    }
+
+    const merged = {
       ...base,
       ...raw,
       sillyTavernDir: raw.sillyTavernDir || base.sillyTavernDir,
-      comfyUiDir: raw.comfyUiDir !== undefined ? raw.comfyUiDir : base.comfyUiDir,
+      comfyUiDir,
+      comfyLaunchScript,
       lmStudioPath: raw.lmStudioPath !== undefined ? raw.lmStudioPath : base.lmStudioPath,
-      repoOwner: raw.repoOwner !== undefined ? raw.repoOwner : base.repoOwner,
-      repoName: raw.repoName || base.repoName,
+      repoOwner,
+      repoName,
       branch: raw.branch || base.branch,
+      comfyScriptMigratedV604: true,
+      repoMigratedV605: true,
     };
+
+    if (needsPersist) {
+      try {
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(merged, null, 2), 'utf8');
+      } catch {
+        // ignore write errors
+      }
+    }
+    return merged;
   } catch {
     return base;
   }
@@ -258,6 +373,147 @@ async function waitUntilReachable(url, maxMs = 10000) {
   return false;
 }
 
+async function waitForServiceReady(id, url, maxMs = 25000) {
+  const svc = services[id];
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    const p = await probeUrl(url, 1000);
+    if (p.reachable) return { reachable: true, exitedEarly: false };
+    if (svc && svc.status === 'stopped') {
+      return { reachable: false, exitedEarly: true };
+    }
+    await new Promise((r) => setTimeout(r, 650));
+  }
+  return { reachable: false, exitedEarly: Boolean(svc && svc.status === 'stopped') };
+}
+
+function splitWindowsCmdArgs(line) {
+  const args = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        args.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) args.push(cur);
+  return args;
+}
+
+function isAbsoluteWindowsOrPosix(p) {
+  return path.isAbsolute(p) || /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+function resolveComfyScriptTarget(cfg) {
+  const norm = normalizeComfyPaths(cfg.comfyUiDir || DEFAULT_COMFY_DIR, cfg.comfyLaunchScript || DEFAULT_COMFY_SCRIPT);
+  const comfyDir = norm.comfyUiDir || DEFAULT_COMFY_DIR;
+  const scriptRel = norm.comfyLaunchScript || DEFAULT_COMFY_SCRIPT;
+
+  const candidates = [];
+  if (isAbsoluteWindowsOrPosix(scriptRel)) {
+    candidates.push(scriptRel);
+  } else {
+    candidates.push(path.join(comfyDir, scriptRel));
+    candidates.push(path.join(comfyDir, 'advanced', path.basename(scriptRel)));
+    candidates.push(path.join(path.dirname(comfyDir), scriptRel));
+    candidates.push(path.join(comfyDir, DEFAULT_COMFY_SCRIPT));
+  }
+
+  const found = candidates.find((p) => p && fs.existsSync(p));
+  return {
+    comfyDir,
+    scriptRel,
+    scriptFull: found || candidates[0],
+    exists: Boolean(found),
+  };
+}
+
+function parseComfyBatLaunch(batText, scriptDir, comfyDir) {
+  const extraEnv = {};
+  const lines = String(batText || '').split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(@?echo\b|rem\b|::|pause\b|title\b|setlocal\b|endlocal\b|if\b)/i.test(line)) continue;
+
+    const setMatch = line.match(/^set\s+"?([A-Za-z_][A-Za-z0-9_]*)=(.*?)"?$/i);
+    if (setMatch) {
+      extraEnv[setMatch[1]] = setMatch[2].replace(/%~dp0/gi, scriptDir + path.sep);
+      continue;
+    }
+
+    if (!/python(?:\.exe)?/i.test(line) || !/main\.py/i.test(line)) continue;
+
+    const expanded = line.replace(/%~dp0/gi, scriptDir + path.sep);
+    let tokens = splitWindowsCmdArgs(expanded);
+    if (tokens.length > 1 && /^call$/i.test(tokens[0])) {
+      tokens = tokens.slice(1);
+    }
+    if (tokens.length < 2) continue;
+
+    const rawPy = tokens[0];
+    const mainIdx = tokens.findIndex((t, idx) => idx > 0 && /(?:^|[\\/])main\.py$/i.test(t));
+    if (mainIdx < 1) continue;
+
+    const resolveFromBat = (p) => {
+      if (isAbsoluteWindowsOrPosix(p)) return p;
+      const relScript = path.resolve(scriptDir, p);
+      if (fs.existsSync(relScript)) return relScript;
+      const relComfy = comfyDir ? path.resolve(comfyDir, p) : '';
+      if (relComfy && fs.existsSync(relComfy)) return relComfy;
+      return relScript;
+    };
+
+    let pythonExe = rawPy;
+    if (/[\\/.]/.test(rawPy)) {
+      pythonExe = resolveFromBat(rawPy);
+    } else if (comfyDir && fs.existsSync(path.join(comfyDir, 'python_embeded', 'python.exe'))) {
+      pythonExe = path.join(comfyDir, 'python_embeded', 'python.exe');
+    }
+
+    const mainPy = resolveFromBat(tokens[mainIdx]);
+    const preArgs = tokens.slice(1, mainIdx);
+    const postArgs = tokens.slice(mainIdx + 1);
+    if (!postArgs.some((a) => /^--enable-cors-header(?:=|$)/i.test(a))) {
+      postArgs.push('--enable-cors-header', '*');
+    }
+
+    const portableRoot = path.basename(path.dirname(mainPy)).toLowerCase() === 'comfyui'
+      ? path.dirname(path.dirname(mainPy))
+      : scriptDir;
+
+    return {
+      pythonExe,
+      mainPy,
+      args: [...preArgs, mainPy, ...postArgs],
+      cwd: fs.existsSync(portableRoot) ? portableRoot : scriptDir,
+      extraEnv,
+      filesExist: fs.existsSync(pythonExe) && fs.existsSync(mainPy),
+    };
+  }
+
+  return null;
+}
+
 async function startService(id) {
   const cfg = readLauncherConfig();
   const svc = services[id];
@@ -292,39 +548,105 @@ async function startService(id) {
       appendServiceLog('comfyui', 'ComfyUI (:8188) zaten çalışıyor.');
       return { ok: true, external: true };
     }
-    if (!cfg.comfyUiDir || !fs.existsSync(cfg.comfyUiDir)) {
-      throw new Error('ComfyUI klasörü bulunamadı. Yollar sekmesinden ComfyUI klasörünü seçin.');
+
+    const target = resolveComfyScriptTarget(cfg);
+    if (!target.scriptFull || (!target.comfyDir && !isAbsoluteWindowsOrPosix(target.scriptRel))) {
+      throw new Error('ComfyUI klasörü bulunamadı. Yollar sekmesinden ComfyUI klasörünü veya başlatma dosyasını seçin.');
     }
-    const scriptRel = cfg.comfyLaunchScript || 'run_nvidia_gpu.bat';
-    const scriptFull = path.isAbsolute(scriptRel) ? scriptRel : path.join(cfg.comfyUiDir, scriptRel);
-    if (!fs.existsSync(scriptFull)) {
-      throw new Error(`ComfyUI başlatma dosyası bulunamadı: ${scriptFull}`);
+    if (!target.exists) {
+      throw new Error(`ComfyUI başlatma dosyası bulunamadı: ${target.scriptFull}`);
+    }
+
+    const scriptFull = target.scriptFull;
+    const scriptDir = path.dirname(scriptFull);
+    let comfyCwd = target.comfyDir && fs.existsSync(target.comfyDir) ? target.comfyDir : scriptDir;
+    let batText = '';
+    if (/\.(bat|cmd)$/i.test(scriptFull)) {
+      try {
+        batText = fs.readFileSync(scriptFull, 'utf8');
+      } catch {
+        // ignore
+      }
+      if (/\.\.[\\/](python_embeded|ComfyUI)/i.test(batText)) {
+        comfyCwd = scriptDir;
+      } else {
+        const candidates = [comfyCwd, scriptDir, path.dirname(scriptDir)];
+        const matchedRoot = candidates.find((dir) => dir && (fs.existsSync(path.join(dir, 'python_embeded')) || fs.existsSync(path.join(dir, 'ComfyUI'))));
+        if (matchedRoot) comfyCwd = matchedRoot;
+      }
     }
 
     let child;
-    if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(scriptFull)) {
-      child = spawn('cmd.exe', ['/c', `call "${scriptFull}" --enable-cors-header "*"`], {
-        cwd: cfg.comfyUiDir,
+    const parsedBat = /\.(bat|cmd)$/i.test(scriptFull)
+      ? parseComfyBatLaunch(batText, scriptDir, target.comfyDir)
+      : null;
+
+    if (parsedBat && parsedBat.filesExist) {
+      appendServiceLog('comfyui', `Başlatma betiği okundu: ${scriptFull}`);
+      appendServiceLog('comfyui', `Doğrudan Python başlatılıyor: "${parsedBat.pythonExe}" ${parsedBat.args.join(' ')}`);
+      child = spawn(parsedBat.pythonExe, parsedBat.args, {
+        cwd: parsedBat.cwd,
+        env: { ...process.env, ...parsedBat.extraEnv, PYTHONUNBUFFERED: '1' },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+    } else if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(scriptFull)) {
+      const hasCorsFlag = /--enable-cors-header/i.test(batText);
+      const rawCmd = hasCorsFlag
+        ? `"call "${scriptFull}""`
+        : `"call "${scriptFull}" --enable-cors-header "*""`;
+      appendServiceLog('comfyui', `Batch betiği başlatılıyor (cmd.exe): ${scriptFull} (cwd=${comfyCwd})`);
+      child = spawn('cmd.exe', ['/d', '/s', '/c', rawCmd], {
+        cwd: comfyCwd,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
     } else if (/\.py$/i.test(scriptFull)) {
-      const pyWin = path.join(cfg.comfyUiDir, 'python_embeded', 'python.exe');
+      const pyWin = path.join(comfyCwd, 'python_embeded', 'python.exe');
       const pyCmd = fs.existsSync(pyWin) ? pyWin : 'python';
+      appendServiceLog('comfyui', `Python betiği başlatılıyor: "${pyCmd}" "${scriptFull}" --enable-cors-header *`);
       child = spawn(pyCmd, [scriptFull, '--enable-cors-header', '*'], {
-        cwd: cfg.comfyUiDir,
+        cwd: comfyCwd,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } else {
+      appendServiceLog('comfyui', `Çalıştırılıyor: ${scriptFull}`);
       child = spawn(scriptFull, ['--enable-cors-header', '*'], {
-        cwd: cfg.comfyUiDir,
+        cwd: comfyCwd,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     }
+
+    let exitCode = null;
+    let spawnError = null;
+    child.on('error', (err) => {
+      spawnError = err;
+      appendServiceLog('comfyui', `Süreç başlatma hatası: ${err.message}`);
+      svc.proc = null;
+      svc.pid = null;
+      svc.status = 'stopped';
+    });
+    child.on('exit', (code) => {
+      exitCode = code;
+    });
+
     attachProcessStreams('comfyui', child);
-    await waitUntilReachable(`${cfg.comfyUrl}/system_stats`, 12000);
+    const waitRes = await waitForServiceReady('comfyui', `${cfg.comfyUrl}/system_stats`, 25000);
+
+    if (spawnError || waitRes.exitedEarly) {
+      const tail = svc.logs.slice(-6).join(' | ');
+      throw new Error(`ComfyUI başlatılamadan kapandı (kod=${exitCode ?? '?'}): ${spawnError?.message || tail || 'Log çıktısı yok'}`);
+    }
+    if (!waitRes.reachable) {
+      appendServiceLog('comfyui', 'ComfyUI arka planda yüklenmeye devam ediyor (:8188 henüz yanıt vermedi).');
+      return { ok: true, starting: true, pid: child.pid };
+    }
     return { ok: true, pid: child.pid };
   }
 
@@ -372,9 +694,10 @@ async function startService(id) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } else if (process.platform === 'win32' && fs.existsSync(stBat)) {
-      child = spawn('cmd.exe', ['/c', stBat], {
+      child = spawn('cmd.exe', ['/d', '/s', '/c', `"${stBat}"`], {
         cwd: cfg.sillyTavernDir,
         windowsHide: true,
+        windowsVerbatimArguments: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } else {
@@ -476,9 +799,12 @@ function scanDiskComfyModels(comfyDir) {
   const empty = { customNodes: [], unets: [], clips: [], vaes: [], loras: [] };
   if (!comfyDir || !fs.existsSync(comfyDir)) return empty;
 
+  const parentDir = path.dirname(comfyDir);
   const baseComfy = fs.existsSync(path.join(comfyDir, 'ComfyUI', 'models'))
     ? path.join(comfyDir, 'ComfyUI')
-    : comfyDir;
+    : fs.existsSync(path.join(parentDir, 'ComfyUI', 'models'))
+      ? path.join(parentDir, 'ComfyUI')
+      : comfyDir;
 
   const nodesDir = path.join(baseComfy, 'custom_nodes');
   if (fs.existsSync(nodesDir)) {
@@ -850,7 +1176,7 @@ async function pickWindowsPath({ mode = 'folder', initialDir = '', title = '', f
         '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
         `$dlg.Title = '${safeTitle}'`,
         `$dlg.Filter = '${safeFilter}'`,
-        safeInit ? `if (Test-Path '${safeInit}') { $dlg.InitialDirectory = '${safeInit}' }` : '',
+        safeInit ? `if (Test-Path '${safeInit}' -PathType Leaf) { $dlg.InitialDirectory = Split-Path '${safeInit}' -Parent; $dlg.FileName = Split-Path '${safeInit}' -Leaf } elseif (Test-Path '${safeInit}' -PathType Container) { $dlg.InitialDirectory = '${safeInit}' }` : '',
         '$res = $dlg.ShowDialog($owner)',
         'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }',
         '$owner.Dispose()',
@@ -917,11 +1243,34 @@ function compareSemver(a, b) {
   return 0;
 }
 
+async function fetchGithubRawJson(url, acceptHeader = 'application/json', timeoutMs = 5500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WebtoonRPG-Launcher',
+        Accept: acceptHeader,
+        'Cache-Control': 'no-cache',
+      },
+    });
+    if (!res.ok) return { ok: false, status: res.status, data: null };
+    const text = await res.text();
+    return { ok: true, status: res.status, data: JSON.parse(text) };
+  } catch (err) {
+    return { ok: false, data: null, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkGithubUpdate() {
   const cfg = readLauncherConfig();
   const ver = readVersionMeta();
-  const owner = String(cfg.repoOwner || '').trim();
-  const repo = String(cfg.repoName || '').trim();
+  const gh = normalizeGithubRepoFields(cfg.repoOwner, cfg.repoName);
+  const owner = gh.repoOwner;
+  const repo = gh.repoName;
   const branch = String(cfg.branch || 'main').trim() || 'main';
 
   if (!owner || !repo) {
@@ -932,18 +1281,33 @@ async function checkGithubUpdate() {
     };
   }
 
+  const cb = Date.now();
   const candidates = [
-    `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/public/st-package/version.json`,
-    `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/version.json`,
+    {
+      url: `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/public/st-package/version.json?ref=${encodeURIComponent(branch)}`,
+      accept: 'application/vnd.github.raw',
+    },
+    {
+      url: `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/public/st-package/version.json?t=${cb}`,
+      accept: 'application/json',
+    },
+    {
+      url: `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/version.json?ref=${encodeURIComponent(branch)}`,
+      accept: 'application/vnd.github.raw',
+    },
+    {
+      url: `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/version.json?t=${cb}`,
+      accept: 'application/json',
+    },
   ];
 
   let remoteMeta = null;
   let sourceUrl = '';
-  for (const url of candidates) {
-    const res = await fetchJsonSafe(url, 4500);
+  for (const item of candidates) {
+    const res = await fetchGithubRawJson(item.url, item.accept, 5500);
     if (res.ok && res.data?.version) {
       remoteMeta = res.data;
-      sourceUrl = url;
+      sourceUrl = item.url;
       break;
     }
   }
@@ -954,7 +1318,7 @@ async function checkGithubUpdate() {
       repo: `${owner}/${repo}`,
       branch,
       localVersion: ver.version,
-      error: `GitHub'da version.json okunamadı (${owner}/${repo}@${branch}). Depo public mi ve dosya yayınlandı mı?`,
+      error: `GitHub'da version.json okunamadı (${owner}/${repo}@${branch}). Depo adı ("RPGWEBTOON") ve public/st-package/version.json dosyasını kontrol edin.`,
     };
   }
 
@@ -991,8 +1355,9 @@ function copyDirContentsPreservingData(srcDir, dstDir) {
 
 async function applyGithubUpdate() {
   const cfg = readLauncherConfig();
-  const owner = String(cfg.repoOwner || '').trim();
-  const repo = String(cfg.repoName || '').trim();
+  const gh = normalizeGithubRepoFields(cfg.repoOwner, cfg.repoName);
+  const owner = gh.repoOwner;
+  const repo = gh.repoName;
   const branch = String(cfg.branch || 'main').trim() || 'main';
   if (!owner || !repo) {
     throw new Error('GitHub depo sahibi/adı ayarlı değil.');
@@ -1019,9 +1384,14 @@ async function applyGithubUpdate() {
   let method = 'zip';
   const hasLocalGit = fs.existsSync(path.join(__dirname, '.git'));
   if (hasLocalGit) {
-    const pullRes = await execAsync('git', ['pull', '--ff-only', 'origin', branch], { cwd: __dirname, timeout: 25000 });
-    if (pullRes.ok) {
-      method = 'git_pull';
+    const remoteRes = await execAsync('git', ['remote', 'get-url', 'origin'], { cwd: __dirname, timeout: 4000 });
+    const remoteMatches = remoteRes.ok && new RegExp(`${owner}/${repo}(?:\\.git)?$`, 'i').test(remoteRes.stdout.trim());
+    // Only git pull if this folder itself is a direct clone of a flat package repo (not full AI Studio repo with public/st-package)
+    if (remoteMatches && !fs.existsSync(path.join(__dirname, 'public', 'st-package'))) {
+      const pullRes = await execAsync('git', ['pull', '--ff-only', 'origin', branch], { cwd: __dirname, timeout: 25000 });
+      if (pullRes.ok) {
+        method = 'git_pull';
+      }
     }
   }
 
@@ -1033,8 +1403,11 @@ async function applyGithubUpdate() {
     fs.mkdirSync(extractDir, { recursive: true });
 
     try {
-      const resp = await fetch(zipUrl);
-      if (!resp.ok) throw new Error(`GitHub arşivi indirilemedi (${resp.status})`);
+      const resp = await fetch(zipUrl, {
+        headers: { 'User-Agent': 'WebtoonRPG-Launcher' },
+        redirect: 'follow',
+      });
+      if (!resp.ok) throw new Error(`GitHub arşivi indirilemedi (${resp.status} · ${owner}/${repo}@${branch})`);
       const arr = await resp.arrayBuffer();
       fs.writeFileSync(zipPath, Buffer.from(arr));
 
@@ -1043,10 +1416,10 @@ async function applyGithubUpdate() {
           '-NoProfile',
           '-Command',
           `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-        ], { timeout: 30000 });
+        ], { timeout: 45000 });
         if (!exp.ok) throw new Error(`ZIP açılamadı: ${exp.stderr || exp.error}`);
       } else {
-        const unz = await execAsync('unzip', ['-o', zipPath, '-d', extractDir], { timeout: 30000 });
+        const unz = await execAsync('unzip', ['-o', zipPath, '-d', extractDir], { timeout: 45000 });
         if (!unz.ok) throw new Error(`ZIP açılamadı: ${unz.stderr || unz.error}`);
       }
 
@@ -1055,6 +1428,10 @@ async function applyGithubUpdate() {
       const pkgDir = fs.existsSync(path.join(repoRoot, 'public', 'st-package', 'sidecar-server.mjs'))
         ? path.join(repoRoot, 'public', 'st-package')
         : repoRoot;
+
+      if (!fs.existsSync(path.join(pkgDir, 'launcher.mjs')) && !fs.existsSync(path.join(pkgDir, 'sidecar-server.mjs'))) {
+        throw new Error(`İndirilen GitHub arşivinde paket dosyaları bulunamadı (${owner}/${repo}).`);
+      }
 
       copyDirContentsPreservingData(pkgDir, __dirname);
     } finally {
@@ -1301,7 +1678,8 @@ function renderLauncherHtml() {
             <div>
               <label class="muted">ComfyUI Başlatma Dosyası</label>
               <div class="input-row">
-                <input id="cfg-comfy-script" class="input mono" placeholder="run_nvidia_gpu.bat" />
+                <input id="cfg-comfy-script" class="input mono" placeholder="advanced\\run_nvidia_gpu_fast_fp16_accumulation.bat" />
+                <button type="button" class="btn btn-sm" onclick="browsePath('cfg-comfy-script','file','ComfyUI Başlatma Dosyasını Seçin (.bat / .py)','Batch / Python (*.bat;*.cmd;*.py)|*.bat;*.cmd;*.py|All files (*.*)|*.*')">Seç...</button>
               </div>
             </div>
             <div>
@@ -1333,7 +1711,7 @@ function renderLauncherHtml() {
         <form id="gh-form" class="card">
           <div class="grid-2">
             <div><label class="muted">GitHub Kullanıcı / Organizasyon</label><div class="input-row"><input id="gh-owner" class="input mono" placeholder="kaygulugelmis-dev" /></div></div>
-            <div><label class="muted">Depo Adı (Repo)</label><div class="input-row"><input id="gh-repo" class="input mono" placeholder="RPG" /></div></div>
+            <div><label class="muted">Depo Adı (Repo)</label><div class="input-row"><input id="gh-repo" class="input mono" placeholder="RPGWEBTOON" /></div></div>
             <div><label class="muted">Dal (Branch)</label><div class="input-row"><input id="gh-branch" class="input mono" placeholder="main" /></div></div>
             <div style="display:flex;align-items:flex-end;"><button type="submit" class="btn">Depo Bilgilerini Kaydet</button></div>
           </div>
@@ -1394,12 +1772,18 @@ function renderLauncherHtml() {
       return data;
     }
 
-    window.browsePath = async (inputId, mode, title) => {
+    window.browsePath = async (inputId, mode, title, filter) => {
       const input = document.getElementById(inputId);
-      const currentVal = input ? input.value.trim() : '';
+      let currentVal = input ? input.value.trim() : '';
+      if (inputId === 'cfg-comfy-script' && currentVal && !/^[a-zA-Z]:\\\\/.test(currentVal)) {
+        const comfyRoot = (document.getElementById('cfg-comfy')?.value || '').trim();
+        if (comfyRoot) currentVal = comfyRoot.replace(/[\\\\/]+$/, '') + '\\\\' + currentVal;
+      }
       try {
         notify('Klasör/dosya penceresi açılıyor...', 'ok');
-        const res = await api('/api/pick-path', 'POST', { mode, initialDir: currentVal, title });
+        const payload = { mode, initialDir: currentVal, title };
+        if (filter) payload.filter = filter;
+        const res = await api('/api/pick-path', 'POST', payload);
         if (!res.canceled && res.path && input) {
           input.value = res.path;
           notify('Seçildi: ' + res.path, 'ok');
@@ -1416,7 +1800,7 @@ function renderLauncherHtml() {
       const shortNames = { sidecar: 'Sidecar :3847', comfyui: 'ComfyUI :8188', lmstudio: 'LM Studio :1234', sillytavern: 'SillyTavern :8000' };
       const hints = {
         sidecar: 'Yerel orkestratör & görsel kasa',
-        comfyui: lastConfig.comfyUiDir || 'Klasör tanımlanmadı',
+        comfyui: lastConfig.comfyUiDir ? (lastConfig.comfyUiDir + ' · ' + (lastConfig.comfyLaunchScript || 'advanced\\\\run_nvidia_gpu_fast_fp16_accumulation.bat')) : 'Klasör tanımlanmadı',
         lmstudio: lastConfig.lmStudioPath || 'Port 1234 (lms CLI / masaüstü)',
         sillytavern: lastConfig.sillyTavernDir || 'Klasör tanımlanmadı',
       };
@@ -1484,9 +1868,14 @@ function renderLauncherHtml() {
       try {
         const verb = act === 'start' ? 'başlatılıyor...' : act === 'stop' ? 'durduruluyor...' : 'yeniden başlatılıyor...';
         notify(id + ' ' + verb, 'ok');
-        await api('/api/process/' + id + '/' + act, 'POST', {});
+        const res = await api('/api/process/' + id + '/' + act, 'POST', {});
+        if (res && res.starting) {
+          notify(id + ' arka planda yükleniyor (logları izleyebilirsiniz)...', 'ok');
+        }
         await refreshProcessStatus();
       } catch (e) {
+        selectLog(id);
+        await refreshProcessStatus();
         notify(e.message, 'err');
       }
     };
@@ -1496,9 +1885,15 @@ function renderLauncherHtml() {
     document.getElementById('start-all-btn').addEventListener('click', async () => {
       try {
         notify('Tüm servisler sırayla başlatılıyor...', 'ok');
-        await api('/api/process/start-all', 'POST', {});
+        const res = await api('/api/process/start-all', 'POST', {});
         await refreshProcessStatus();
-        notify('Tüm mevcut servisler başlatıldı.', 'ok');
+        const failed = Object.entries(res?.results || {}).filter(([, r]) => r && r.ok === false);
+        if (failed.length > 0) {
+          selectLog(failed[0][0]);
+          notify(failed[0][0] + ' başlatılamadı: ' + (failed[0][1].error || 'hata'), 'err');
+        } else {
+          notify('Tüm mevcut servisler başlatıldı.', 'ok');
+        }
       } catch (e) { notify(e.message, 'err'); }
     });
 
@@ -1588,10 +1983,10 @@ function renderLauncherHtml() {
       lastConfig = c;
       document.getElementById('cfg-st').value = c.sillyTavernDir || '';
       document.getElementById('cfg-comfy').value = c.comfyUiDir || '';
-      document.getElementById('cfg-comfy-script').value = c.comfyLaunchScript || 'run_nvidia_gpu.bat';
+      document.getElementById('cfg-comfy-script').value = c.comfyLaunchScript || 'advanced\\run_nvidia_gpu_fast_fp16_accumulation.bat';
       document.getElementById('cfg-lms').value = c.lmStudioPath || '';
       document.getElementById('gh-owner').value = c.repoOwner || '';
-      document.getElementById('gh-repo').value = c.repoName || 'RPG';
+      document.getElementById('gh-repo').value = c.repoName || 'RPGWEBTOON';
       document.getElementById('gh-branch').value = c.branch || 'main';
     }
 
@@ -1603,7 +1998,7 @@ function renderLauncherHtml() {
         comfyLaunchScript: document.getElementById('cfg-comfy-script').value.trim(),
         lmStudioPath: document.getElementById('cfg-lms').value.trim(),
       });
-      lastConfig = res.config || lastConfig;
+      await loadConfigIntoForms();
       renderServices();
       notify('Klasör yolları kaydedildi.', 'ok');
     });
@@ -1639,6 +2034,7 @@ function renderLauncherHtml() {
         repoName: document.getElementById('gh-repo').value.trim(),
         branch: document.getElementById('gh-branch').value.trim() || 'main',
       });
+      await loadConfigIntoForms();
       notify('GitHub depo bilgisi kaydedildi.', 'ok');
     });
 
@@ -1656,15 +2052,17 @@ function renderLauncherHtml() {
           '<div class="muted mono" style="margin-top:4px;">Yerel: v' + esc(res.localVersion) + ' · GitHub: v' + esc(res.remoteVersion) + '</div>' +
           (res.notes ? '<div class="muted" style="margin-top:6px;">' + esc(res.notes) + '</div>' : '') +
           '</div>' +
-          (res.updateAvailable
-            ? '<button type="button" id="apply-gh-btn" class="btn btn-primary">Güncellemeyi Çek ve Uygula</button>'
-            : '<span class="ok-txt mono">En güncel sürüm kurulu</span>') +
+          '<div style="display:flex;gap:8px;align-items:center;">' +
+            (res.updateAvailable
+              ? '<button type="button" id="apply-gh-btn" class="btn btn-primary">Güncellemeyi Çek ve Uygula</button>'
+              : '<span class="ok-txt mono">En güncel sürüm kurulu</span><button type="button" id="apply-gh-btn" class="btn btn-sm">Dosyaları Yeniden Eşitle</button>') +
+          '</div>' +
         '</div>';
         document.getElementById('apply-gh-btn')?.addEventListener('click', async () => {
           try {
             notify('GitHub güncellemesi indiriliyor ve uygulanıyor...', 'ok');
             const up = await api('/api/github/update', 'POST', {});
-            notify('Güncelleme tamamlandı (v' + up.version + ' · yöntem: ' + up.method + ').', 'ok');
+            notify('Güncelleme tamamlandı (v' + up.version + ' · yöntem: ' + up.method + '). Yeni Launcher özellikleri için başlatıcıyı yeniden açabilirsiniz.', 'ok');
             document.getElementById('check-gh-btn').click();
           } catch (e) {
             notify(e.message, 'err');
@@ -1719,7 +2117,16 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/api/config' && req.method === 'PUT') {
       const incoming = await readJsonBody(req);
-      const next = { ...readLauncherConfig(), ...incoming };
+      const merged = { ...readLauncherConfig(), ...incoming, comfyScriptMigratedV604: true, repoMigratedV605: true };
+      const norm = normalizeComfyPaths(merged.comfyUiDir, merged.comfyLaunchScript);
+      const gh = normalizeGithubRepoFields(merged.repoOwner, merged.repoName);
+      const next = {
+        ...merged,
+        comfyUiDir: norm.comfyUiDir || DEFAULT_COMFY_DIR,
+        comfyLaunchScript: norm.comfyLaunchScript || DEFAULT_COMFY_SCRIPT,
+        repoOwner: gh.repoOwner,
+        repoName: gh.repoName,
+      };
       writeLauncherConfig(next);
       sendJson(res, 200, { config: next });
       return;

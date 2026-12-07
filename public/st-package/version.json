@@ -1,8 +1,8 @@
 {
-  "version": "6.0.2",
+  "version": "6.0.5",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
-  "defaultRepoName": "RPG",
+  "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.0.2: ModelSamplingFlux (chatrlabs resmi Qwen-Image-2.1 akisi), qwen_image21 GGUF uyari tanisi ve eklentisiz yerel FP8-comfy.safetensors + qwen3vl_8b_fp8_scaled.safetensors varsayilani."
+  "notes": "v6.0.5: GitHub guncelleyici kaygulugelmis-dev/RPGWEBTOON deposuna ayarlandi (onbellek asimi + ZIP yontemi duzeltmesi), lore uretiminde oyuncu karakteri ({{user}}) otomatik gorunum/kiyafet uretimi zorunlu kilindi ve acilista tum cast varliklari (vucut + gardirop) uretilir hale getirildi."
 }

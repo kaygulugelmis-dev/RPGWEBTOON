@@ -119,7 +119,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü, Qwen 2.1 Teşhis & GitHub Güncelleyici (:3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.0.5 (ComfyUI Doğrudan Python Başlatma & GitHub RPGWEBTOON Güncelleyici · :3848)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.0 (Qwen-Image-2.1 Omni, Sanal Giydirme & Kasa · :3847)',
+    role: 'Yerel Sidecar v6.0.5 (Qwen-Image-2.1 Omni, {{user}} Otomatik Karakter Sentezi & Kasa · :3847)',
     changed: true,
   },
   {
@@ -143,7 +143,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'qwen21.json',
     url: '/st-package/qwen21.json',
     targetRelative: 'sidecar\\qwen21.json',
-    role: 'ComfyUI Qwen-Image-2.1 Uncensored Omni İş Akışı (RTX 5080 NVFP4)',
+    role: 'ComfyUI Qwen-Image-2.1 Uncensored Omni İş Akışı (RTX 5080 FP8)',
     changed: true,
   },
   {
@@ -167,7 +167,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.0.2)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.0.5 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -192,7 +192,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
     role: 'SillyTavern Eklentisi v6.0 (/vault Çekmecesi, Swipe & Persona)',
-    changed: false,
+    changed: true,
   },
   {
     id: 'manifest',
@@ -207,8 +207,8 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'RPG.json',
     url: '/st-package/RPG.json',
     targetRelative: 'data\\default-user\\OpenAI Settings\\RPG.json',
-    role: 'Aktif LLM Preseti (Sansürsüz Lore + RPG)',
-    changed: false,
+    role: 'Aktif LLM Preseti (Sansürsüz Lore + {{user}} Otomatik Görünüm Zorunluluğu)',
+    changed: true,
   },
   {
     id: 'qr',
@@ -546,7 +546,7 @@ export default function App() {
   const [selectedPkgId, setSelectedPkgId] = useState<string>('launcher-cmd');
   const [pkgPreview, setPkgPreview] = useState<string>('');
   const [stRootPath, setStRootPath] = useState('E:\\AIMODEL\\SillyTavern');
-  const [githubRepo, setGithubRepo] = useState('kaygulugelmis-dev/RPG');
+  const [githubRepo, setGithubRepo] = useState('kaygulugelmis-dev/RPGWEBTOON');
   const [zipDownloading, setZipDownloading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -1214,7 +1214,7 @@ export default function App() {
                     <input
                       id="gh-repo-input"
                       type="text"
-                      placeholder="kullanici-adin/sillytavern-webtoon-rpg"
+                      placeholder="kaygulugelmis-dev/RPGWEBTOON"
                       value={githubRepo}
                       onChange={(e) => setGithubRepo(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"

@@ -42,10 +42,21 @@ function getCharacterCardContext(ctx) {
 
 function getUserPersonaContext(ctx) {
   try {
-    const persona = ctx?.powerUserSettings?.persona_description || ctx?.persona || '';
+    const pus = ctx?.powerUserSettings || {};
+    const defaultPersonaKey = pus.default_persona || ctx?.user_avatar || '';
+    const personaEntry =
+      (pus.persona_descriptions && defaultPersonaKey && pus.persona_descriptions[defaultPersonaKey]) ||
+      (pus.personas && defaultPersonaKey && pus.personas[defaultPersonaKey]) ||
+      null;
+    const rawDesc =
+      pus.persona_description ||
+      (typeof personaEntry === 'string' ? personaEntry : personaEntry?.description) ||
+      ctx?.chatMetadata?.persona_description ||
+      ctx?.persona ||
+      '';
     return {
-      name: ctx?.name1 || 'Player',
-      description: typeof persona === 'string' ? persona : '',
+      name: ctx?.name1 || pus?.persona_name || 'Player',
+      description: typeof rawDesc === 'string' ? rawDesc.trim() : '',
     };
   } catch {
     return { name: ctx?.name1 || 'Player', description: '' };
@@ -377,6 +388,7 @@ async function runStoryDirector(ideaText) {
       body: JSON.stringify({
         chatId: getChatId(ctx),
         idea: String(ideaText || ''),
+        userName: ctx.name1 || 'Player',
         characterCard: getCharacterCardContext(ctx),
         userPersona: getUserPersonaContext(ctx)
       })
