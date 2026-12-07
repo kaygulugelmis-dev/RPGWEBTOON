@@ -694,7 +694,7 @@ async function startService(id) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } else if (process.platform === 'win32' && fs.existsSync(stBat)) {
-      child = spawn('cmd.exe', ['/d', '/s', '/c', `"${stBat}"`], {
+      child = spawn('cmd.exe', ['/d', '/s', '/c', `"call "${stBat}""`], {
         cwd: cfg.sillyTavernDir,
         windowsHide: true,
         windowsVerbatimArguments: true,

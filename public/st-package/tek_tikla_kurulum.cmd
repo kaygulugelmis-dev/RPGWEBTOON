@@ -44,6 +44,10 @@ echo Hedef Klasor  : "%ST_ROOT%"
 echo Yedek Klasoru : "%BACKUP_DIR%"
 echo.
 
+echo [TEMIZLIK] Calisan eski WebtoonRPG Launcher/Sidecar surecleri kapatiliyor...
+powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Method Post -Uri 'http://127.0.0.1:3848/api/process/stop-all' -Body '{}' -ContentType 'application/json' -TimeoutSec 3 | Out-Null } catch {}; Get-Process -Name 'WebtoonRPG_Launcher' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'launcher\.mjs|sidecar-server\.mjs' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+timeout /t 1 /nobreak >nul
+
 set /a COPIED=0
 set /a MISSING=0
 set /a FAILED=0
