@@ -119,7 +119,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.2.1 (0.0.0.0 Yerel Ağ Desteği, ComfyUI Doğrudan Python Başlatma & Otomatik Yeniden Başlatma · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.2.2 (0.0.0.0 Yerel Ağ Desteği, ComfyUI Doğrudan Python Başlatma & Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.2.1 (0.0.0.0 Telefon/LAN Desteği, Ayakkabı & Çorap Bütünlük Kilidi, Standart 35 Adım/CFG 5.0 · :3847)',
+    role: 'Yerel Sidecar v6.2.2 (4500 Karakter Temiz Prompt & CRITICAL OVERRIDE Koruması, 0.0.0.0 LAN, Ayakkabı/Çorap Kilidi · :3847)',
     changed: true,
   },
   {
@@ -167,7 +167,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.1 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.2 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +191,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.2.1 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v6.2.2 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.2.1',
+    role: 'Eklenti Bildirimi v6.2.2',
     changed: true,
   },
   {

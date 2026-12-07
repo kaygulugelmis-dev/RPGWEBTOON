@@ -46,6 +46,8 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
 7. **Yerel Ağ (Telefon) Erişimi & Ayakkabı/Çorap Bütünlüğü (v6.2.1+)**:
    - `sidecar-server.mjs` (:3847) ve `launcher.mjs` (:3848) varsayılan olarak `0.0.0.0` üzerinde dinler; `index.js` ise `SIDECAR_URL` adresini `window.location.hostname` üzerinden dinamik çözer (telefondan `http://192.168.x.x:8000` ile girildiğinde Sidecar `http://192.168.x.x:3847` olarak hedeflenir).
    - `RPG.json`, `buildCurrentStateInjection`, Pass 2, Director, `ensureCompleteFootwear`, `buildOutfitSheetPrompt` ve `compileScenePrompt` tüm giyinik karakterlerde ayakkabı ve uygun çorap/jartiyer detaylarını korur/tamamlar; lore veya sahne açıkça çıplak ayak (banyo/yatak/sahil/ayakkabı çıkarma) gerektirmediği sürece çıplak ayak çizilmesini engeller.
+8. **Prompt Bütçesi & Temiz Kesme Koruması (v6.2.2+)**:
+   - Qwen-Image-2.1 (Qwen3-VL 8B metin kodlayıcı) sahne promptu limiti `4500` karakter, gövde/kıyafet referansları `3200` karakter, Anima sahne promptu `2800` karakterdir; sert `.slice()` yerine `trimPromptCleanly` kullanılır ve Qwen sahne promptu sonundaki `CRITICAL OVERRIDE` (stüdyo duvarı/dik duruş engelleme) kuyruğu her zaman korunur.
 
 ---
 

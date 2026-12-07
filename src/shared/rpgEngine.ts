@@ -234,6 +234,14 @@ export function extractBalancedJson(rawText: string): string {
   return sliced.replace(/,\s*([}\]])/g, '$1');
 }
 
+function trimPromptCleanly(text: string, maxChars: number): string {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= maxChars) return s;
+  const cut = s.slice(0, maxChars);
+  const lastBreak = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf(', '), cut.lastIndexOf(' '));
+  return (lastBreak > Math.floor(maxChars * 0.65) ? cut.slice(0, lastBreak) : cut).trim();
+}
+
 export function createEmptyBodySheet(bodyTags = ''): BodySheetState {
   return {
     image_file: null,
@@ -1052,7 +1060,7 @@ export function buildBodySheetPrompt(
       : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio reference portrait of one ${noun} standing naturally facing the camera on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed, anatomically accurate. Appearance: ${faceDesc}. Body build: ${bodyDesc}.${marksSentence}${formSentence} Single figure only, centered head-to-toe.`;
 
     return {
-      prompt: prompt.slice(0, 1800),
+      prompt: trimPromptCleanly(prompt, 3200),
       negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, multiple views, turnaround, split screen`,
       width: 768,
       height: 1024,
@@ -1076,7 +1084,7 @@ export function buildBodySheetPrompt(
   ].filter(Boolean);
 
   return {
-    prompt: parts.join(', ').slice(0, 1800),
+    prompt: trimPromptCleanly(parts.join(', '), 2400),
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen`,
     width: 768,
     height: 1024,
@@ -1116,7 +1124,7 @@ export function buildOutfitSheetPrompt(
       : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun} (${charDesc}) wearing ${piecesText}${accText}${condText}. Standing straight facing the camera, centered head-to-toe on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
 
     return {
-      prompt: prompt.slice(0, 1600),
+      prompt: trimPromptCleanly(prompt, 3200),
       negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color`,
       width: 768,
       height: 1024,
@@ -1138,7 +1146,7 @@ export function buildOutfitSheetPrompt(
   ].filter(Boolean);
 
   return {
-    prompt: parts.join(', ').slice(0, 1600),
+    prompt: trimPromptCleanly(parts.join(', '), 2400),
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, alternate colors, concept sheet, crowd, multiple people`,
     width: 768,
     height: 1024,
@@ -1370,7 +1378,10 @@ export function compileAnimaScenePrompt(
       }
     });
 
-    const parts = [
+    const criticalOverrideTail = useRefForScene
+      ? 'CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and neutral front-standing poses of the reference images; render full environmental depth behind them with natural fabric stretch/draping matching their dynamic interlocking body positions.'
+      : '';
+    const mainBody = [
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       `Camera & Framing: ${cameraAngleDesc}, ${shotTag}.`,
@@ -1379,11 +1390,16 @@ export function compileAnimaScenePrompt(
         ? `Unified Physical Interaction & Pose: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'not looking at camera'].filter(Boolean).join(', ')}.`
         : `Dynamic Action & Gaze: ${[actionNorm, layoutNorm, gazeNorm ? `Gaze: ${gazeNorm}` : 'characters engaged in the scene rather than staring at the camera'].filter(Boolean).join(', ')}.`,
       refIntroLines.length ? `Characters: ${refIntroLines.join('; ')}.` : '',
-      useRefForScene
-        ? 'CRITICAL OVERRIDE: Completely discard the plain grey studio backgrounds and neutral front-standing poses of the reference images; render full environmental depth behind them with natural fabric stretch/draping matching their dynamic interlocking body positions.'
-        : '',
-    ].filter(Boolean);
-    finalPrompt = parts.join(' ').slice(0, 2100).trim();
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const maxQwenPrompt = 4500;
+    if (criticalOverrideTail) {
+      const budgetForBody = Math.max(800, maxQwenPrompt - criticalOverrideTail.length - 1);
+      finalPrompt = `${trimPromptCleanly(mainBody, budgetForBody)} ${criticalOverrideTail}`.trim();
+    } else {
+      finalPrompt = trimPromptCleanly(mainBody, maxQwenPrompt);
+    }
   } else {
     let refStitchHint = '';
     if (useRefForScene) {
@@ -1423,16 +1439,16 @@ export function compileAnimaScenePrompt(
       .filter(Boolean)
       .join(', ');
 
-    const maxTotal = 2100;
+    const maxTotal = 2800;
     finalPrompt = envBlock ? `${foregroundBlock} BREAK ${envBlock}` : foregroundBlock;
     if (finalPrompt.length > maxTotal && envBlock) {
-      const reservedEnv = Math.min(envBlock.length, 650);
-      const trimmedEnv = envBlock.slice(0, reservedEnv).trim();
+      const reservedEnv = Math.min(envBlock.length, 750);
+      const trimmedEnv = trimPromptCleanly(envBlock, reservedEnv);
       const maxFg = maxTotal - trimmedEnv.length - 7;
-      const trimmedFg = foregroundBlock.slice(0, Math.max(400, maxFg)).trim();
+      const trimmedFg = trimPromptCleanly(foregroundBlock, Math.max(500, maxFg));
       finalPrompt = `${trimmedFg} BREAK ${trimmedEnv}`;
     } else if (finalPrompt.length > maxTotal) {
-      finalPrompt = finalPrompt.slice(0, maxTotal).trim();
+      finalPrompt = trimPromptCleanly(finalPrompt, maxTotal);
     }
   }
 

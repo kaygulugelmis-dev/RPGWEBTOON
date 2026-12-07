@@ -1,8 +1,8 @@
 {
-  "version": "6.2.1",
+  "version": "6.2.2",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.1: Yerel agdaki telefondan/tabletten baglaninca gorsel uretimi duzeltildi (Sidecar & Launcher 0.0.0.0 LAN yayini + eklentide dinamik host tespiti + 3847 guvenlik duvari kurali); lore ve Pass 2 kiyafet olusturmada ayakkabi/bot/topuklu ve kadin corabi detaylari zorunlu kilindi (lore gerektirmiyorsa ciplak ayak onleyici kilit eklendi)."
+  "notes": "v6.2.2: Qwen-Image-2.1 sahne promptlarinda 2. karakterin kiyafetini ve CRITICAL OVERRIDE kuralini kelime ortasindan kesen 2100 karakterlik sinir kaldirildi (4500 karakter + temiz cumle/kelime siniri kesimi, vucut/kiyafet kartlari 3200 karakter)."
 }
