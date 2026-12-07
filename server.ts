@@ -77,10 +77,11 @@ function ensureDb(): OrchestratorDb {
     if (mergedConfig.engineMode !== 'anima' && mergedConfig.engineMode !== 'qwen21_omni') {
       mergedConfig.engineMode = DEFAULT_ENGINE_CONFIG.engineMode;
     }
-    if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
+    const hasCustomConfig = Boolean((rawCfg as Record<string, unknown>).userCustomizedConfig);
+    if (!hasCustomConfig && isLegacyStylePrefix(mergedConfig.stylePrefix)) {
       mergedConfig.stylePrefix = DEFAULT_ENGINE_CONFIG.stylePrefix;
     }
-    if (!String(mergedConfig.negativePrompt || '').trim()) {
+    if (!hasCustomConfig && !String(mergedConfig.negativePrompt || '').trim()) {
       mergedConfig.negativePrompt = DEFAULT_ENGINE_CONFIG.negativePrompt;
     }
     if (!Number.isFinite(mergedConfig.refSheetSteps) || mergedConfig.refSheetSteps < 4) {
@@ -292,6 +293,7 @@ async function startServer() {
       refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || DEFAULT_ENGINE_CONFIG.refStrengthIntact)),
       refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || DEFAULT_ENGINE_CONFIG.refStrengthModified)),
       refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || DEFAULT_ENGINE_CONFIG.refEnd)),
+      ...({ userCustomizedConfig: true } as Record<string, unknown>),
     };
     appendLog(db, 'Ayarlar', `Motor yapılandırması güncellendi (${db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1 Omni' : 'Anima v1.1'}).`);
     saveDb(db);

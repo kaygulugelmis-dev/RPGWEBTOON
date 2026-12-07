@@ -48,6 +48,9 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
    - `RPG.json`, `buildCurrentStateInjection`, Pass 2, Director, `ensureCompleteFootwear`, `buildOutfitSheetPrompt` ve `compileScenePrompt` tüm giyinik karakterlerde ayakkabı ve uygun çorap/jartiyer detaylarını korur/tamamlar; lore veya sahne açıkça çıplak ayak (banyo/yatak/sahil/ayakkabı çıkarma) gerektirmediği sürece çıplak ayak çizilmesini engeller.
 8. **Prompt Bütçesi & Temiz Kesme Koruması (v6.2.2+)**:
    - Qwen-Image-2.1 (Qwen3-VL 8B metin kodlayıcı) sahne promptu limiti `4500` karakter, gövde/kıyafet referansları `3200` karakter, Anima sahne promptu `2800` karakterdir; sert `.slice()` yerine `trimPromptCleanly` kullanılır ve Qwen sahne promptu sonundaki `CRITICAL OVERRIDE` (stüdyo duvarı/dik duruş engelleme) kuyruğu her zaman korunur.
+9. **Atomik Motor Ayarları Kaydı (v6.2.3+)**:
+   - `sidecar-server.mjs` tüm yapılandırma yazımlarını `saveConfigUpdate`, sohbet yazımlarını `saveChatState` / `deleteChatState` üzerinden atomik (`.tmp` + `rename`) yapar ve `withGpuMutex` içinde güncel `readDb().config` okur; böylece uzun süren GPU turları kaydedilen motor ayarlarını asla ezmez.
+   - `userCustomizedConfig: true` kaydedildikten sonra `readDb()` eski stil/negatif prompt migrasyonlarıyla kullanıcının seçtiği `stylePrefix` (ör. Anime / Manhwa) veya `negativePrompt` değerlerini asla geri çevirmez.
 
 ---
 

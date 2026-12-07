@@ -269,7 +269,7 @@ export function renderSidecarHtml() {
         <button type="button" class="nav-btn active" data-tab="vault">Karakter &amp; Gardırop</button>
         <button type="button" class="nav-btn" data-tab="diag">Sistem Tanısı</button>
         <button type="button" class="nav-btn" data-tab="settings">Motor Ayarları</button>
-        <a href="http://127.0.0.1:3848" target="_blank" rel="noopener noreferrer" class="nav-btn">Başlatıcı Konsolu</a>
+        <a id="launcher-console-link" href="http://127.0.0.1:3848" target="_blank" rel="noopener noreferrer" class="nav-btn">Başlatıcı Konsolu</a>
       </nav>
       <button type="button" id="refresh-all-btn" class="primary-btn">Verileri Yenile</button>
     </div>
@@ -336,7 +336,7 @@ export function renderSidecarHtml() {
     </section>
 
     <section id="tab-settings" class="hidden">
-      <form id="settings-form" class="card" style="display:flex;flex-direction:column;gap:18px;">
+      <form id="settings-form" novalidate class="card" style="display:flex;flex-direction:column;gap:18px;">
         <div class="toolbar" style="border-bottom:1px solid var(--border);padding-bottom:14px;">
           <div>
             <h2 style="margin:0;font-size:16px;color:#fff;">Görsel Motor &amp; Referans Ayarları</h2>
@@ -347,9 +347,10 @@ export function renderSidecarHtml() {
             <button type="button" class="btn preset-engine" data-preset="qwen_nvfp4">Qwen 2.1 · NVFP4</button>
             <button type="button" class="btn preset-engine" data-preset="qwen_gguf">Qwen 2.1 · Q5_K_M (GGUF)</button>
             <button type="button" class="btn preset-engine" data-preset="anima">Anima v1.1 (Eski)</button>
-            <button type="submit" class="primary-btn">Ayarları Kaydet</button>
+            <button type="submit" class="primary-btn settings-save-btn">Ayarları Kaydet</button>
           </div>
         </div>
+        <div id="settings-save-status" class="hidden mono" style="padding:8px 12px;border-radius:8px;font-size:12px;border:1px solid rgba(52,211,153,0.4);background:rgba(52,211,153,0.1);color:var(--ok);"></div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Görsel Motoru
@@ -361,6 +362,10 @@ export function renderSidecarHtml() {
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             LM Studio URL
             <input name="lmStudioUrl" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            LM Studio Model Adı
+            <input name="lmModel" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             ComfyUI URL
@@ -388,15 +393,19 @@ export function renderSidecarHtml() {
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Sahne Steps
-            <input type="number" name="steps" class="input mono" />
+            <input type="number" step="1" name="steps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Vücut/Kıyafet Kartı Steps
-            <input type="number" name="refSheetSteps" class="input mono" />
+            <input type="number" step="1" name="refSheetSteps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             CFG (Standart: 5.0 · Turbo: 1.0)
-            <input type="number" step="0.1" name="cfg" class="input mono" />
+            <input type="number" step="any" name="cfg" class="input mono" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            AuraFlow Shift
+            <input type="number" step="any" name="auraFlowShift" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Sampler / Scheduler
@@ -404,6 +413,14 @@ export function renderSidecarHtml() {
               <input name="samplerName" class="input mono" style="flex:1;min-width:0;" />
               <input name="scheduler" class="input mono" style="flex:1;min-width:0;" />
             </div>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Kadraj Oranı
+            <select name="aspectMode" class="input">
+              <option value="vertical_webtoon">Dikey Webtoon (Önerilen)</option>
+              <option value="portrait_3_4">Portre 3:4</option>
+              <option value="portrait_2_3">Portre 2:3</option>
+            </select>
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Derecelendirme Modu
@@ -437,6 +454,9 @@ export function renderSidecarHtml() {
           Negatif Prompt
           <textarea name="negativePrompt" rows="2" class="input mono"></textarea>
         </label>
+        <div style="display:flex;justify-content:flex-end;border-top:1px solid var(--border);padding-top:14px;">
+          <button type="submit" class="primary-btn settings-save-btn">Ayarları Kaydet</button>
+        </div>
       </form>
     </section>
   </main>
@@ -467,8 +487,13 @@ export function renderSidecarHtml() {
         el._t = setTimeout(() => { el.style.display = 'none'; }, 3000);
       }
 
+      const launcherLink = document.getElementById('launcher-console-link');
+      if (launcherLink && window.location && window.location.hostname) {
+        launcherLink.href = 'http://' + window.location.hostname + ':3848';
+      }
+
       async function api(url, opts) {
-        const res = await fetch(url, opts);
+        const res = await fetch(url, Object.assign({ cache: 'no-store' }, opts || {}));
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
@@ -791,16 +816,23 @@ export function renderSidecarHtml() {
       document.getElementById('settings-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
+        const saveBtns = Array.from(form.querySelectorAll('.settings-save-btn'));
+        const statusEl = document.getElementById('settings-save-status');
         const fd = new FormData(form);
+        const numericKeys = ['steps', 'refSheetSteps', 'cfg', 'auraFlowShift', 'refEnd', 'refStrengthIntact', 'refStrengthModified', 'refGuidanceIntact', 'refGuidanceModified'];
         const payload = {
           useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked)
         };
         fd.forEach((val, key) => {
           if (key === 'useTurboLora') return;
-          payload[key] = ['steps', 'refSheetSteps', 'cfg', 'refEnd', 'refStrengthIntact', 'refStrengthModified'].includes(key)
-            ? Number(val)
-            : val;
+          if (numericKeys.includes(key)) {
+            const parsed = Number(String(val ?? '').trim().replace(',', '.'));
+            if (Number.isFinite(parsed)) payload[key] = parsed;
+          } else {
+            payload[key] = String(val ?? '');
+          }
         });
+        saveBtns.forEach((b) => { b.disabled = true; b.textContent = 'Kaydediliyor...'; });
         try {
           const res = await api('/v1/config', {
             method: 'PUT',
@@ -808,11 +840,28 @@ export function renderSidecarHtml() {
             body: JSON.stringify(payload)
           });
           state.config = res.config;
+          fillSettingsForm();
+          if (statusEl) {
+            statusEl.textContent = 'Ayarlar sidecar-db.json dosyasına kaydedildi (' + new Date().toLocaleTimeString('tr-TR') + ').';
+            statusEl.style.borderColor = 'rgba(52,211,153,0.4)';
+            statusEl.style.background = 'rgba(52,211,153,0.1)';
+            statusEl.style.color = 'var(--ok)';
+            statusEl.classList.remove('hidden');
+          }
           showToast('Motor ayarları kaydedildi');
           state.diag = await api('/v1/diagnostics').catch(() => state.diag);
           renderDiagnostics();
         } catch (err) {
-          showToast(err.message);
+          if (statusEl) {
+            statusEl.textContent = 'Kaydetme hatası: ' + err.message;
+            statusEl.style.borderColor = 'rgba(251,113,133,0.45)';
+            statusEl.style.background = 'rgba(251,113,133,0.1)';
+            statusEl.style.color = 'var(--err)';
+            statusEl.classList.remove('hidden');
+          }
+          showToast('Kaydetme hatası: ' + err.message);
+        } finally {
+          saveBtns.forEach((b) => { b.disabled = false; b.textContent = 'Ayarları Kaydet'; });
         }
       });
 

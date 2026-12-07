@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.2.2';
+  return '6.2.3';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -146,9 +146,31 @@ function isLegacyStylePrefix(rawStyle) {
     /^masterpiece,\s*best quality,\s*newest(?:,\s*safe)?$/i.test(s) ||
     /score_9,\s*webtoon style,\s*manhwa aesthetic/i.test(s) ||
     /soft cel shading/i.test(s) ||
-    /semi-realistic anime illustration,\s*korean webtoon coloring/i.test(s) ||
     /shallow depth of field,\s*soft bokeh background,\s*rich atmospheric lighting$/i.test(s)
   );
+}
+
+function parseNumericConfig(rawVal, fallback, min, max) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return fallback;
+  const normalized = typeof rawVal === 'string' ? rawVal.trim().replace(',', '.') : rawVal;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function writeDbAtomic(db) {
+  ensureStorage();
+  const payload = JSON.stringify(db, null, 2);
+  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    fs.writeFileSync(DB_PATH, payload, 'utf8');
+  }
 }
 
 function readDb() {
@@ -172,21 +194,31 @@ function readDb() {
     if (mergedConfig.engineMode !== 'anima') {
       mergedConfig.engineMode = 'qwen21_omni';
     }
-    if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
+    let needsPersist = false;
+    // One-time v6.2.3 migration for legacy style/negative defaults (never overwrite user-saved settings!)
+    if (!mergedConfig.styleNegativeMigratedV623 && !mergedConfig.userCustomizedConfig) {
+      if (isLegacyStylePrefix(mergedConfig.stylePrefix)) {
+        mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
+      }
+      if (!String(mergedConfig.negativePrompt || '').trim() || /photorealistic, photo, photograph, 3d render/i.test(String(mergedConfig.negativePrompt || ''))) {
+        mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
+      }
+      mergedConfig.styleNegativeMigratedV623 = true;
+      needsPersist = true;
+    } else if (typeof mergedConfig.stylePrefix !== 'string') {
       mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
     }
-    if (!String(mergedConfig.negativePrompt || '').trim() || /photorealistic, photo, photograph, 3d render/i.test(String(mergedConfig.negativePrompt || ''))) {
+    if (typeof mergedConfig.negativePrompt !== 'string') {
       mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
     }
-    if (!Number.isFinite(mergedConfig.refSheetSteps)) {
+    if (!Number.isFinite(Number(mergedConfig.refSheetSteps))) {
       mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
     }
-    if (!Number.isFinite(mergedConfig.auraFlowShift)) {
+    if (!Number.isFinite(Number(mergedConfig.auraFlowShift))) {
       mergedConfig.auraFlowShift = DEFAULT_CONFIG.auraFlowShift;
     }
-    let needsPersist = false;
     // One-time v6.1.0 migration: loosen legacy overly-rigid refStrength/refGuidance defaults for dynamic poses
-    if (!mergedConfig.poseFreedomMigratedV610) {
+    if (!mergedConfig.poseFreedomMigratedV610 && !mergedConfig.userCustomizedConfig) {
       if (mergedConfig.refGuidanceIntact >= 3.4) mergedConfig.refGuidanceIntact = DEFAULT_CONFIG.refGuidanceIntact;
       if (mergedConfig.refStrengthIntact >= 0.78) mergedConfig.refStrengthIntact = DEFAULT_CONFIG.refStrengthIntact;
       if (mergedConfig.refGuidanceModified >= 2.5) mergedConfig.refGuidanceModified = DEFAULT_CONFIG.refGuidanceModified;
@@ -195,7 +227,7 @@ function readDb() {
       needsPersist = true;
     }
     // One-time v6.2.0 migration: enable Standard 35-step / CFG 5.0 mode by default so negative prompts work at full strength
-    if (!mergedConfig.standardModeMigratedV620) {
+    if (!mergedConfig.standardModeMigratedV620 && !mergedConfig.userCustomizedConfig) {
       if (
         mergedConfig.engineMode === 'qwen21_omni' &&
         mergedConfig.useTurboLora === true &&
@@ -216,7 +248,7 @@ function readDb() {
     };
     if (needsPersist) {
       try {
-        fs.writeFileSync(DB_PATH, JSON.stringify(dbObj, null, 2), 'utf8');
+        writeDbAtomic(dbObj);
       } catch {
         // Ignore read-only persistence error
       }
@@ -228,8 +260,28 @@ function readDb() {
 }
 
 function writeDb(db) {
-  ensureStorage();
-  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+  writeDbAtomic(db);
+}
+
+function saveConfigUpdate(updater) {
+  const latest = readDb();
+  latest.config = updater(latest.config);
+  writeDbAtomic(latest);
+  return latest.config;
+}
+
+function saveChatState(chatId, nextSnap) {
+  const latest = readDb();
+  latest.chats[chatId] = nextSnap;
+  writeDbAtomic(latest);
+  return latest;
+}
+
+function deleteChatState(chatId) {
+  const latest = readDb();
+  delete latest.chats[chatId];
+  writeDbAtomic(latest);
+  return latest;
 }
 
 function normalizeAnimaFragment(raw) {
@@ -2718,7 +2770,10 @@ function corsHeaders(extra = {}) {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, corsHeaders({ 'Content-Type': 'application/json; charset=utf-8' }));
+  res.writeHead(status, corsHeaders({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+  }));
   res.end(JSON.stringify(data));
 }
 
@@ -2961,26 +3016,39 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {
       const incoming = await readJsonBody(req);
-      db.config = {
-        ...db.config,
-        ...incoming,
-        engineMode: incoming.engineMode === 'anima' ? 'anima' : (incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : (db.config.engineMode || 'qwen21_omni')),
-        useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(db.config.useTurboLora),
-        auraFlowShift: Math.max(1, Math.min(10, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || DEFAULT_CONFIG.auraFlowShift)),
-        steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || DEFAULT_CONFIG.steps)),
-        refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || DEFAULT_CONFIG.refSheetSteps)),
-        cfg: Math.max(1, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || DEFAULT_CONFIG.cfg)),
-        refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || DEFAULT_CONFIG.refGuidanceIntact)),
-        refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || DEFAULT_CONFIG.refGuidanceModified)),
-        refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || DEFAULT_CONFIG.refStrengthIntact)),
-        refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || DEFAULT_CONFIG.refStrengthModified)),
-        refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || DEFAULT_CONFIG.refEnd)),
-        poseFreedomMigratedV610: true,
-        standardModeMigratedV620: true,
-      };
+      const savedConfig = saveConfigUpdate((prevCfg) => {
+        const cleanLmUrl = typeof incoming.lmStudioUrl === 'string' && incoming.lmStudioUrl.trim()
+          ? incoming.lmStudioUrl.trim().replace(/\/+$/, '')
+          : prevCfg.lmStudioUrl;
+        const cleanComfyUrl = typeof incoming.comfyUrl === 'string' && incoming.comfyUrl.trim()
+          ? incoming.comfyUrl.trim().replace(/\/+$/, '')
+          : prevCfg.comfyUrl;
+        return {
+          ...prevCfg,
+          ...incoming,
+          lmStudioUrl: cleanLmUrl,
+          comfyUrl: cleanComfyUrl,
+          engineMode: incoming.engineMode === 'anima' ? 'anima' : (incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : (prevCfg.engineMode || 'qwen21_omni')),
+          useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(prevCfg.useTurboLora),
+          auraFlowShift: parseNumericConfig(incoming.auraFlowShift, prevCfg.auraFlowShift ?? DEFAULT_CONFIG.auraFlowShift, 1, 10),
+          steps: Math.round(parseNumericConfig(incoming.steps, prevCfg.steps ?? DEFAULT_CONFIG.steps, 4, 60)),
+          refSheetSteps: Math.round(parseNumericConfig(incoming.refSheetSteps, prevCfg.refSheetSteps ?? DEFAULT_CONFIG.refSheetSteps, 4, 45)),
+          cfg: parseNumericConfig(incoming.cfg, prevCfg.cfg ?? DEFAULT_CONFIG.cfg, 1, 10),
+          refGuidanceIntact: parseNumericConfig(incoming.refGuidanceIntact, prevCfg.refGuidanceIntact ?? DEFAULT_CONFIG.refGuidanceIntact, 1, 10),
+          refGuidanceModified: parseNumericConfig(incoming.refGuidanceModified, prevCfg.refGuidanceModified ?? DEFAULT_CONFIG.refGuidanceModified, 1, 10),
+          refStrengthIntact: parseNumericConfig(incoming.refStrengthIntact, prevCfg.refStrengthIntact ?? DEFAULT_CONFIG.refStrengthIntact, 0.1, 1.5),
+          refStrengthModified: parseNumericConfig(incoming.refStrengthModified, prevCfg.refStrengthModified ?? DEFAULT_CONFIG.refStrengthModified, 0.1, 1.5),
+          refEnd: parseNumericConfig(incoming.refEnd, prevCfg.refEnd ?? DEFAULT_CONFIG.refEnd, 0.2, 1.0),
+          stylePrefix: typeof incoming.stylePrefix === 'string' ? incoming.stylePrefix.trim() : prevCfg.stylePrefix,
+          negativePrompt: typeof incoming.negativePrompt === 'string' ? incoming.negativePrompt.trim() : prevCfg.negativePrompt,
+          userCustomizedConfig: true,
+          styleNegativeMigratedV623: true,
+          poseFreedomMigratedV610: true,
+          standardModeMigratedV620: true,
+        };
+      });
       invalidateComfyCapabilitiesCache();
-      writeDb(db);
-      sendJson(res, 200, { config: db.config });
+      sendJson(res, 200, { config: savedConfig });
       return;
     }
 
@@ -3031,12 +3099,10 @@ const server = http.createServer(async (req, res) => {
       const chatId = String(body.chatId || 'default');
       if (body.snapshot && typeof body.snapshot === 'object') {
         const merged = mergeRegistryWithServerAssets(body.snapshot, db.chats[chatId]);
-        db.chats[chatId] = merged;
-        writeDb(db);
+        saveChatState(chatId, merged);
         sendJson(res, 200, { snapshot: merged });
       } else {
-        delete db.chats[chatId];
-        writeDb(db);
+        deleteChatState(chatId);
         sendJson(res, 200, { snapshot: createEmptyRegistry() });
       }
       return;
@@ -3055,14 +3121,14 @@ const server = http.createServer(async (req, res) => {
       const userPersona = body.userPersona || null;
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           updateJobStatus('pass2_llm', 'Pass 2 LLM sahne & kıyafet analizi yapılıyor...', 0, 1);
-          const delta = await runPass2Extraction(db.config, prevSnap, userMessage, assistantMessage, userName, characterCard, userPersona);
+          const delta = await runPass2Extraction(liveCfg, prevSnap, userMessage, assistantMessage, userName, characterCard, userPersona);
           const nextSnap = applyPass2Delta(prevSnap, delta, `${userMessage}\n${assistantMessage}`);
           synthesizeUserCharacterIfNeeded(nextSnap, delta, userName, userPersona, assistantMessage, userMessage);
-          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextSnap, nextSnap.scenes);
-          db.chats[chatId] = nextSnap;
-          writeDb(db);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextSnap, nextSnap.scenes);
+          saveChatState(chatId, nextSnap);
           return { snapshot: nextSnap, images, hasRefAdapter };
         } finally {
           updateJobStatus('idle', '', 0, 0);
@@ -3096,9 +3162,8 @@ const server = http.createServer(async (req, res) => {
 
       const result = await withGpuMutex(async () => {
         try {
-          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, snap, scenes, true);
-          db.chats[chatId] = snap;
-          writeDb(db);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, snap, scenes, true);
+          saveChatState(chatId, snap);
           return { snapshot: snap, images, hasRefAdapter };
         } finally {
           updateJobStatus('idle', '', 0, 0);
@@ -3118,6 +3183,7 @@ const server = http.createServer(async (req, res) => {
       const userName = String(body.userName || userPersona?.name || 'Player').trim();
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           updateJobStatus('director_llm', 'Story Director evren & karakter kadrosunu kuruyor...', 0, 1);
           const cardHints = [`Player Character Name: ${userName}`];
@@ -3130,7 +3196,7 @@ const server = http.createServer(async (req, res) => {
             cardHints.push(`User Persona (${userName}): No Persona description provided — unless the idea explicitly makes ${userName} female, ${userName} is MALE (gender_tag="1boy") with a genre-appropriate male physical appearance, athletic male build, and starting outfit.`);
           }
 
-          const dirRes = await fetch(`${db.config.lmStudioUrl}/v1/chat/completions`, {
+          const dirRes = await fetch(`${liveCfg.lmStudioUrl}/v1/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -3169,7 +3235,7 @@ const server = http.createServer(async (req, res) => {
           if (!dirRes.ok) throw new Error(`Director LLM hatası (${dirRes.status})`);
           const dirJson = await dirRes.json();
           const rawText = dirJson?.choices?.[0]?.message?.content || '{}';
-          const dirData = await parseJsonWithLlmRepair(db.config, rawText, 'rp_director_v5', DIRECTOR_JSON_SCHEMA);
+          const dirData = await parseJsonWithLlmRepair(liveCfg, rawText, 'rp_director_v5', DIRECTOR_JSON_SCHEMA);
 
           const nextReg = createEmptyRegistry();
           nextReg.world = dirData.world || nextReg.world;
@@ -3257,9 +3323,8 @@ const server = http.createServer(async (req, res) => {
           nextReg.scenes = [openingVisual];
           nextReg.last_camera_angle = openingVisual.camera_angle || 'three-quarter-side';
 
-          const { images, hasRefAdapter } = await generateScenesBatch(db.config, chatId, nextReg, nextReg.scenes);
-          db.chats[chatId] = nextReg;
-          writeDb(db);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextReg, nextReg.scenes);
+          saveChatState(chatId, nextReg);
 
           return {
             snapshot: nextReg,
@@ -3288,6 +3353,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           if (typeof body.bodyTags === 'string') {
             charObj.body_sheet.body_tags = normalizeAnimaFragment(body.bodyTags);
@@ -3298,15 +3364,14 @@ const server = http.createServer(async (req, res) => {
           }
           charObj.body_sheet.needs_regen = true;
 
-          await unloadLmStudioModels(db.config);
-          const caps = await detectComfyCapabilities(db.config);
-          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+          await unloadLmStudioModels(liveCfg);
+          const caps = await detectComfyCapabilities(liveCfg);
+          await ensureAssetsForTurn(liveCfg, chatId, reg, [charObj.name], caps);
 
-          db.chats[chatId] = reg;
-          writeDb(db);
+          saveChatState(chatId, reg);
           return { snapshot: reg, character: reg.characters[charObj.name] };
         } finally {
-          await freeComfyVram(db.config);
+          await freeComfyVram(liveCfg);
           updateJobStatus('idle', '', 0, 0);
         }
       });
@@ -3334,6 +3399,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           if (body.revertToOriginal) {
             outfit.condition_tags = [];
@@ -3343,8 +3409,7 @@ const server = http.createServer(async (req, res) => {
               outfit.last_rendered_signature = computeOutfitSignature(outfit);
               outfit.needs_regen = false;
               charObj.outfit_modified = false;
-              db.chats[chatId] = reg;
-              writeDb(db);
+              saveChatState(chatId, reg);
               return { snapshot: reg, character: charObj };
             }
           }
@@ -3354,16 +3419,15 @@ const server = http.createServer(async (req, res) => {
           charObj.wear = [...outfit.pieces];
           outfit.needs_regen = true;
 
-          await unloadLmStudioModels(db.config);
-          const caps = await detectComfyCapabilities(db.config);
-          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+          await unloadLmStudioModels(liveCfg);
+          const caps = await detectComfyCapabilities(liveCfg);
+          await ensureAssetsForTurn(liveCfg, chatId, reg, [charObj.name], caps);
           charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
 
-          db.chats[chatId] = reg;
-          writeDb(db);
+          saveChatState(chatId, reg);
           return { snapshot: reg, character: reg.characters[charObj.name] };
         } finally {
-          await freeComfyVram(db.config);
+          await freeComfyVram(liveCfg);
           updateJobStatus('idle', '', 0, 0);
         }
       });
@@ -3400,8 +3464,7 @@ const server = http.createServer(async (req, res) => {
         charObj.outfit_modified = Boolean(outfit.condition_tags?.length);
       }
 
-      db.chats[chatId] = reg;
-      writeDb(db);
+      saveChatState(chatId, reg);
       sendJson(res, 200, { snapshot: reg, character: charObj });
       return;
     }
@@ -3430,6 +3493,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           const nextNum = Object.keys(charObj.wardrobe || {}).length + 1;
           const slug = slugifyId(label, `outfit_${nextNum}`);
@@ -3455,15 +3519,14 @@ const server = http.createServer(async (req, res) => {
           charObj.wear = [...pieces];
           charObj.outfit_modified = false;
 
-          await unloadLmStudioModels(db.config);
-          const caps = await detectComfyCapabilities(db.config);
-          await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+          await unloadLmStudioModels(liveCfg);
+          const caps = await detectComfyCapabilities(liveCfg);
+          await ensureAssetsForTurn(liveCfg, chatId, reg, [charObj.name], caps);
 
-          db.chats[chatId] = reg;
-          writeDb(db);
+          saveChatState(chatId, reg);
           return { snapshot: reg, character: reg.characters[charObj.name] };
         } finally {
-          await freeComfyVram(db.config);
+          await freeComfyVram(liveCfg);
           updateJobStatus('idle', '', 0, 0);
         }
       });
@@ -3493,6 +3556,7 @@ const server = http.createServer(async (req, res) => {
         : String(body.wearPieces || '').split(',').map(normalizeAnimaFragment).filter(Boolean);
 
       const result = await withGpuMutex(async () => {
+        const liveCfg = readDb().config;
         try {
           let charObj = reg.characters[safeName];
           const now = new Date().toISOString();
@@ -3564,16 +3628,15 @@ const server = http.createServer(async (req, res) => {
           }
 
           if (body.generateNow !== false) {
-            await unloadLmStudioModels(db.config);
-            const caps = await detectComfyCapabilities(db.config);
-            await ensureAssetsForTurn(db.config, chatId, reg, [charObj.name], caps);
+            await unloadLmStudioModels(liveCfg);
+            const caps = await detectComfyCapabilities(liveCfg);
+            await ensureAssetsForTurn(liveCfg, chatId, reg, [charObj.name], caps);
           }
 
-          db.chats[chatId] = reg;
-          writeDb(db);
+          saveChatState(chatId, reg);
           return { snapshot: reg, character: reg.characters[charObj.name] };
         } finally {
-          await freeComfyVram(db.config);
+          await freeComfyVram(liveCfg);
           updateJobStatus('idle', '', 0, 0);
         }
       });

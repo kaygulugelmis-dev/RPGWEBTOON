@@ -1,8 +1,8 @@
 {
-  "version": "6.2.2",
+  "version": "6.2.3",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.2: Qwen-Image-2.1 sahne promptlarinda 2. karakterin kiyafetini ve CRITICAL OVERRIDE kuralini kelime ortasindan kesen 2100 karakterlik sinir kaldirildi (4500 karakter + temiz cumle/kelime siniri kesimi, vucut/kiyafet kartlari 3200 karakter)."
+  "notes": "v6.2.3: Sidecar Orkestrator Motor Ayarlarinin kaydolmamasina yol acan hatalar duzeltildi (readDb eski stil/negatif zorlamasi tek seferlik yapildi, arka plan GPU islemlerinin kaydedilen config'i ezmesi atomik yazimla giderildi, HTML5 adim dogrulama engeli ve tarayici onbellegi kaldirildi)."
 }
