@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.8.0';
+  return '6.8.1';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -3500,6 +3500,10 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
   return safePool[idx];
 }
 
+function extractCharacterHairColorFromText(charName, storyText) {
+  return extractTurkishOrEnglishHairFromContext(charName, storyText);
+}
+
 function healCorruptedCharacterHair(reg) {
   if (!reg || !reg.characters) return;
   const charEntries = Object.entries(reg.characters);
@@ -3517,7 +3521,7 @@ function healCorruptedCharacterHair(reg) {
     const currentHair = extractHairPhrase(c.base_tags || '');
     const currentFam = getHairColorFamily(currentHair);
     if (!currentFam) continue;
-    const loreHair = extractCharacterHairColorFromText(name, loreText);
+    const loreHair = extractTurkishOrEnglishHairFromContext(name, loreText);
     if (loreHair) {
       const loreFam = getHairColorFamily(loreHair);
       if (loreFam && loreFam !== currentFam) {

@@ -735,15 +735,15 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '6.8.0';
+      let pkgVersion = '6.8.1';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
       } catch {
-        // default 6.8.0
+        // default 6.8.1
       }
 
-      const commitMessage = customMessage || `Release v${pkgVersion} — Dynamic SSOT character placement & closed-loop VLM QC prompt repair`;
+      const commitMessage = customMessage || `Release v${pkgVersion} — Fix extractCharacterHairColorFromText & dynamic SSOT placement`;
 
       const packageFileNames = [
         'tek_tikla_kurulum.cmd',
