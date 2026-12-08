@@ -159,6 +159,28 @@ export interface CustomStylePreset {
   negativePrompt?: string;
 }
 
+export type QcStrictness = 'low' | 'medium' | 'high';
+
+export type QcDefectType =
+  | 'extra_limbs'
+  | 'fused_or_double_torso'
+  | 'twisted_anatomy'
+  | 'wrong_character_count'
+  | 'cloned_character'
+  | 'wrong_hair_color'
+  | 'minor_hand_flaw';
+
+export interface QcEvaluationResult {
+  passed: boolean;
+  score: number;
+  threshold: number;
+  personCountDetected: number;
+  expectedPersonCount: number;
+  defects: QcDefectType[];
+  blockingDefects: QcDefectType[];
+  summaryTr: string;
+}
+
 export interface EngineConfig {
   engineMode: EngineMode;
   lmStudioUrl: string;
@@ -187,6 +209,10 @@ export interface EngineConfig {
   stylePrefix: string;
   negativePrompt: string;
   customStylePresets?: CustomStylePreset[];
+  qcEnabled?: boolean;
+  qcStrictness?: QcStrictness;
+  qcMaxRetries?: number;
+  qcVisionModel?: string;
 }
 
 export const DEFAULT_STYLE_PREFIX =
@@ -209,9 +235,9 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 35,
-  refSheetSteps: 30,
-  cfg: 5.0,
+  steps: 28,
+  refSheetSteps: 24,
+  cfg: 4.5,
   samplerName: 'euler',
   scheduler: 'simple',
   useRefAdapter: true,
@@ -226,6 +252,10 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   stylePrefix: DEFAULT_STYLE_PREFIX,
   negativePrompt: DEFAULT_NEGATIVE_PROMPT,
   customStylePresets: [],
+  qcEnabled: false,
+  qcStrictness: 'medium',
+  qcMaxRetries: 1,
+  qcVisionModel: '',
 };
 
 export function extractBalancedJson(rawText: string): string {
@@ -1778,11 +1808,17 @@ function describeCompactCharacterAnchor(charObj: CharacterRecord, shot: ShotType
 
   const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe[charObj.active_outfit_id] : null;
   const activePieces = activeOutfit ? activeOutfit.pieces : (charObj.wear || []);
+  let primaryOutfitAnchor = '';
   let stateOverride = '';
   if (charObj.species !== 'other') {
     if (charObj.is_nude || (activePieces.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
       stateOverride = 'completely nude';
     } else {
+      const topPiece = normalizeAnimaFragment((activePieces || [])[0] || '');
+      if (topPiece) {
+        const shortPiece = topPiece.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+/i)[0].trim();
+        if (shortPiece) primaryOutfitAnchor = `wearing ${shortPiece}`;
+      }
       const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
       if (validConds.length) {
         stateOverride = validConds.join(', ');
@@ -1796,6 +1832,7 @@ function describeCompactCharacterAnchor(charObj: CharacterRecord, shot: ShotType
     eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '',
     speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '',
     activeForm ? normalizeAnimaFragment(activeForm) : '',
+    primaryOutfitAnchor,
     stateOverride,
   ]
     .filter(Boolean)
@@ -1820,17 +1857,17 @@ export function buildRelativeHeightClause(activeNames: string[] = [], characters
   const diff = tallest.cm - shortest.cm;
   if (diff < 8) return '';
 
-  const scaleOrder = sorted.map((p) => `${p.name} (${p.shortLabel})`).join(' > ');
   if (sorted.length === 2) {
     const landmark = diff >= 24
-      ? `; ${shortest.name} has a much smaller body scale (head reaches only ${tallest.name}'s chest/shoulder level when standing)`
+      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level when standing)`
       : diff >= 12
-        ? `; ${shortest.name} is about a head shorter than ${tallest.name}`
+        ? ` (${shortest.name} is about a head shorter than ${tallest.name})`
         : '';
-    return `Height & Body Scale Hierarchy (${scaleOrder}): ${tallest.name} (${tallest.cm}cm) is visibly taller than ${shortest.name} (${shortest.cm}cm)${landmark}.`;
+    return `Height Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier}) is visibly taller and larger than ${shortest.name} (${shortest.cm}cm ${shortest.tier})${landmark}.`;
   }
 
-  return `Height & Body Scale Hierarchy (${scaleOrder}): ${tallest.name} (${tallest.cm}cm) is tallest and largest, while ${shortest.name} (${shortest.cm}cm) has a much smaller, compact head-and-torso scale.`;
+  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm ${p.tier})`).join(' > ');
+  return `Height Scale: ${hierarchy} in body size.`;
 }
 
 export function buildDistinctIdentityClause(activeNames: string[] = [], characters: Record<string, CharacterRecord> = {}): string {
@@ -1845,6 +1882,35 @@ export function buildDistinctIdentityClause(activeNames: string[] = [], characte
     })
     .filter(Boolean);
   return `Anti-Clone Identity Lock: ${summaries.join(' vs. ')} — never copy one character's hair color, face, or outfit onto another.`;
+}
+
+export function injectImageTokensIntoSceneText(
+  text: string,
+  activeNames: string[] = [],
+  characterRefEntries: CharacterRefEntry[] = []
+): string {
+  let out = String(text || '').trim();
+  if (!out || !activeNames.length || !characterRefEntries.length) return out;
+
+  for (const name of activeNames) {
+    const refIdx = characterRefEntries.findIndex((e) => e.name === name);
+    if (refIdx < 0) continue;
+    const tag = `<image${refIdx + 1}>`;
+    const cleanName = String(name).replace(/_/g, ' ').trim();
+    const firstWord = cleanName.split(/\s+/)[0] || cleanName;
+    if (!firstWord || firstWord.length < 2) continue;
+    const escapedFull = cleanName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const escapedFirst = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const pattern = escapedFull !== escapedFirst ? `(?:${escapedFull}|${escapedFirst})` : escapedFirst;
+    const re = new RegExp(`\\b(${pattern})\\b(?!'s|\\s*\\(\\s*<image\\d+>)`, 'gi');
+    let count = 0;
+    out = out.replace(re, (m) => {
+      count++;
+      return count === 1 ? `${m} (${tag})` : m;
+    });
+  }
+
+  return out;
 }
 
 function detectContactParticipantSet(scene: SceneBeat, activeNames: string[] = []): Set<string> {
@@ -2245,7 +2311,7 @@ const CAMERA_ANGLE_DESCRIPTORS: Record<CameraAngle, string> = {
   'over-the-shoulder': 'cinematic over-the-shoulder dialogue shot framing past one character foreground shoulder toward the facing partner',
   'three-quarter-side': 'clean cinematic three-quarter side angle capturing full natural body silhouettes and deep environmental perspective',
   'dutch-tilt': 'subtle dynamic angled action shot with natural grounded balance and spatial depth',
-  'eye-level-profile': 'clean eye-level side-profile cinematic shot clearly showing both bodies and posture alignment from the side',
+  'eye-level-profile': 'clean eye-level side-profile cinematic shot clearly showing full body silhouettes and natural posture alignment from the side',
   'top-down': 'high angled overhead establishing shot looking down across the room with clear natural body orientation',
   'from-behind': 'rear three-quarter angle following characters walking forward into the scene ahead, backs turned naturally without twisting heads backward',
 };
@@ -2292,6 +2358,13 @@ export function resolveSceneCameraAngle(
     if (raw === 'eye-level-profile' || raw === 'three-quarter-side') return raw;
     if (raw === 'high-angle' && /\b(bed|lying|missionary|cowgirl|floor|couch|sofa)\b/i.test(combined)) return 'high-angle';
     return /\b(doggy|hands and knees|oral|kneeling|standing)\b/i.test(combined) ? 'eye-level-profile' : 'three-quarter-side';
+  }
+
+  if (activeNames.length >= 3) {
+    if (raw === 'three-quarter-side' || raw === 'high-angle' || raw === 'low-angle') {
+      return raw;
+    }
+    return 'three-quarter-side';
   }
 
   if (isContact) {
@@ -2433,7 +2506,7 @@ export function compileAnimaScenePrompt(
       const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
       if (imgTag) {
         refIntroLines.push(
-          `${idx + 1}. ${name} (${zone}, single ${noun} from ${imgTag}: ${compactAnchor})`
+          `${idx + 1}. ${name} (${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
         );
       } else {
         refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
@@ -2447,15 +2520,27 @@ export function compileAnimaScenePrompt(
         ? `Cast Lock (SOLO — EXACTLY 1 PERSON — ${genderCount}; 1 head, 1 torso, 2 arms, 2 legs): ${refIntroLines[0]}.`
         : '';
 
+    const highestImgTag = charRefEntries.length > 0 ? `<image${Math.min(4, charRefEntries.length)}>` : '<image1>';
+    const refRangeLabel = charRefEntries.length > 1 ? `<image1>..${highestImgTag}` : '<image1>';
     const criticalOverrideTail = useRefForScene
       ? isExplicitIntimate
-        ? 'Override studio backgrounds and standing poses of <image1>..<imageN> with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.'
-        : 'Override studio backgrounds and standing poses of <image1>..<imageN> with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.'
+        ? `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.`
+        : `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.`
       : '';
 
+    const boundLayout = useRefForScene
+      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, charRefEntries)
+      : layoutNorm;
+    const boundAction = useRefForScene
+      ? injectImageTokensIntoSceneText(actionNorm, activeNames, charRefEntries)
+      : actionNorm;
+    const boundGaze = useRefForScene
+      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, charRefEntries)
+      : gazeNorm;
+
     const poseClause = isContact && activeNames.length >= 2
-      ? `${isExplicitIntimate ? 'Intimate Pose' : 'Interaction & Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : ''].filter(Boolean).join('. ')}.`
-      : `Pose & Expression: ${[layoutNorm, actionNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : '')].filter(Boolean).join('. ')}.`;
+      ? `${isExplicitIntimate ? 'Intimate Pose' : 'Interaction & Pose'}: ${[boundLayout, boundAction, boundGaze ? `Gaze: ${boundGaze}` : ''].filter(Boolean).join('. ')}.`
+      : `Pose & Expression: ${[boundLayout, boundAction, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (boundGaze ? `Gaze: ${boundGaze}` : '')].filter(Boolean).join('. ')}.`;
 
     const mainBody = [
       styleNorm,
@@ -2539,8 +2624,11 @@ export function compileAnimaScenePrompt(
 
   let width = 768;
   let height = 1152;
-  if (activeNames.length >= 3) {
-    width = 1216;
+  if (activeNames.length >= 4) {
+    width = 1344;
+    height = 832;
+  } else if (activeNames.length === 3) {
+    width = 1280;
     height = 832;
   } else if (activeNames.length === 2) {
     if (isHorizontalIntimate) {
@@ -2615,8 +2703,21 @@ export function buildAnimaApiWorkflow(
   if (isQwenOmni) {
     const isGguf = /\.gguf$/i.test(cfg.unetName || '');
     const useTurbo = Boolean(cfg.useTurboLora && cfg.turboLoraName);
-    const effectiveSteps = stepsOverride || (useTurbo ? Math.min(cfg.steps || 8, 12) : (cfg.steps || 35));
-    const effectiveCfg = useTurbo ? 1.0 : (cfg.cfg > 1.5 ? cfg.cfg : 5.0);
+    const refsSlice = entries.slice(0, 4);
+    const refCount = refsSlice.length;
+    const baseSteps = stepsOverride || cfg.steps || (useTurbo ? 8 : 28);
+    const multiRefStepCap = refCount >= 3 ? Math.min(baseSteps, 24) : refCount === 2 ? Math.min(baseSteps, 26) : baseSteps;
+    const effectiveSteps = useTurbo
+      ? Math.max(4, Math.min(baseSteps, 12))
+      : Math.max(18, multiRefStepCap < 16 ? 26 : multiRefStepCap);
+    const rawCfg = cfg.cfg > 1.5 ? cfg.cfg : 4.5;
+    const effectiveCfg = useTurbo
+      ? 1.0
+      : refCount >= 3
+        ? Math.min(rawCfg, 4.2)
+        : refCount === 2
+          ? Math.min(rawCfg, 4.5)
+          : rawCfg;
 
     const graph: Record<string, unknown> = {
       '1': isGguf
@@ -2651,24 +2752,11 @@ export function buildAnimaApiWorkflow(
       modelOut = ['10', 0];
     }
 
-    graph['12'] = {
-      class_type: 'QwenImage21Cache',
-      inputs: {
-        model: modelOut,
-        device: 'auto',
-        dtype: 'default',
-      },
-    };
-    modelOut = ['12', 0];
-
     graph['11'] = {
-      class_type: 'ModelSamplingFlux',
+      class_type: 'ModelSamplingAuraFlow',
       inputs: {
         model: modelOut,
-        max_shift: 0.6935483870967742,
-        base_shift: 0.5,
-        width: compiled.width,
-        height: compiled.height,
+        shift: Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0,
       },
     };
 
@@ -2677,11 +2765,10 @@ export function buildAnimaApiWorkflow(
       prompt: compiled.prompt,
       negative_prompt: useTurbo ? ' ' : (compiled.negativePrompt || ' '),
       vae: ['3', 0],
-      resolution: 1024,
+      resolution: compiled.isDirectEdit ? 768 : refCount <= 1 ? 640 : 512,
     };
 
     let nextId = 20;
-    const refsSlice = entries.slice(0, 4);
     refsSlice.forEach((entry, idx) => {
       const loadId = String(nextId++);
       graph[loadId] = {
@@ -2951,3 +3038,221 @@ export const PASS2_EXTRACTION_SCHEMA = {
     },
   },
 };
+
+export function getQcThresholdForStrictness(strictness: QcStrictness = 'medium'): number {
+  if (strictness === 'low') return 60;
+  if (strictness === 'high') return 88;
+  return 75;
+}
+
+export function evaluateQcPass(
+  rawResult: {
+    score?: number;
+    person_count_detected?: number;
+    has_wrong_character_count?: boolean;
+    has_cloned_character?: boolean;
+    has_fused_or_double_torso?: boolean;
+    has_extra_or_missing_limbs?: boolean;
+    has_twisted_anatomy?: boolean;
+    has_wrong_hair_color?: boolean;
+    has_hand_or_finger_flaw?: boolean;
+    defects?: QcDefectType[];
+    summary_tr?: string;
+  },
+  expectedPersonCount: number,
+  strictness: QcStrictness = 'medium'
+): QcEvaluationResult {
+  const rawScore = Math.max(0, Math.min(100, Number(rawResult?.score ?? 82)));
+  const personCountDetected = Number.isFinite(Number(rawResult?.person_count_detected))
+    ? Number(rawResult.person_count_detected)
+    : expectedPersonCount;
+  const rawDefects = Array.isArray(rawResult?.defects) ? rawResult.defects : [];
+  const defectsSet = new Set<QcDefectType>(rawDefects);
+
+  if (rawResult?.has_wrong_character_count === true || (expectedPersonCount > 0 && personCountDetected !== expectedPersonCount)) {
+    defectsSet.add('wrong_character_count');
+  }
+  if (rawResult?.has_cloned_character === true) {
+    defectsSet.add('cloned_character');
+  }
+  if (rawResult?.has_fused_or_double_torso === true) {
+    defectsSet.add('fused_or_double_torso');
+  }
+  if (rawResult?.has_extra_or_missing_limbs === true) {
+    defectsSet.add('extra_limbs');
+  }
+  if (rawResult?.has_twisted_anatomy === true) {
+    defectsSet.add('twisted_anatomy');
+  }
+  if (rawResult?.has_wrong_hair_color === true) {
+    defectsSet.add('wrong_hair_color');
+  }
+  if (rawResult?.has_hand_or_finger_flaw === true) {
+    defectsSet.add('minor_hand_flaw');
+  }
+
+  let rubricCap = 100;
+  let penaltySum = 0;
+  if (defectsSet.has('fused_or_double_torso')) {
+    penaltySum += 50;
+    rubricCap = Math.min(rubricCap, 45);
+  }
+  if (defectsSet.has('cloned_character')) {
+    penaltySum += 50;
+    rubricCap = Math.min(rubricCap, 45);
+  }
+  if (defectsSet.has('wrong_character_count')) {
+    penaltySum += 45;
+    rubricCap = Math.min(rubricCap, 50);
+  }
+  if (defectsSet.has('twisted_anatomy')) {
+    penaltySum += 45;
+    rubricCap = Math.min(rubricCap, 50);
+  }
+  if (defectsSet.has('extra_limbs')) {
+    penaltySum += 35;
+    rubricCap = Math.min(rubricCap, 62);
+  }
+  if (defectsSet.has('wrong_hair_color')) {
+    penaltySum += 28;
+    rubricCap = Math.min(rubricCap, 68);
+  }
+  if (defectsSet.has('minor_hand_flaw')) {
+    penaltySum += 20;
+    rubricCap = Math.min(rubricCap, 78);
+  }
+
+  const score = Math.max(0, Math.min(rawScore, rubricCap, 100 - penaltySum));
+
+  const blockingDefects: QcDefectType[] = [];
+  for (const d of defectsSet) {
+    if (d === 'fused_or_double_torso' || d === 'cloned_character' || d === 'wrong_character_count' || d === 'twisted_anatomy') {
+      blockingDefects.push(d);
+    } else if (d === 'extra_limbs') {
+      if (strictness !== 'low' || score < 72) {
+        blockingDefects.push(d);
+      }
+    } else if (d === 'wrong_hair_color') {
+      if (strictness !== 'low') {
+        blockingDefects.push(d);
+      }
+    } else if (d === 'minor_hand_flaw') {
+      if (strictness === 'high') {
+        blockingDefects.push(d);
+      }
+    }
+  }
+
+  const threshold = getQcThresholdForStrictness(strictness);
+  const passed = score >= threshold && blockingDefects.length === 0;
+  return {
+    passed,
+    score,
+    threshold,
+    personCountDetected,
+    expectedPersonCount,
+    defects: [...defectsSet],
+    blockingDefects,
+    summaryTr: String(rawResult?.summary_tr || (passed ? 'Anatomi ve karakterler uygun' : `Kusur tespit edildi: ${[...defectsSet].join(', ')}`)).trim(),
+  };
+}
+
+export function applyQcRemediationToCompiledScene(
+  compiled: CompiledScenePrompt,
+  qcEval: QcEvaluationResult,
+  reg: RpRegistry,
+  activeNames: string[] = [],
+  attemptIndex = 1
+): CompiledScenePrompt {
+  const next: CompiledScenePrompt = {
+    ...compiled,
+  };
+
+  const defects = new Set<QcDefectType>(qcEval?.defects || []);
+  const positiveFixes: string[] = [];
+  const negativeFixes: string[] = [];
+
+  if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
+    negativeFixes.push(
+      '(extra arms:1.45)',
+      '(extra legs:1.45)',
+      '(three arms:1.5)',
+      '(three legs:1.5)',
+      '(double torso:1.55)',
+      '(two torsos:1.55)',
+      '(conjoined twins:1.55)',
+      '(fused limbs:1.45)',
+      '(twisted neck:1.45)',
+      '(backwards head:1.5)',
+      '(dislocated shoulder:1.4)'
+    );
+    positiveFixes.push(
+      'STRICT ANATOMY CORRECTION: each character has strictly ONE head, ONE torso, TWO natural arms, and TWO natural legs with anatomically grounded joints and clear limb separation'
+    );
+    if (next.cameraAngle === 'low-angle' || next.cameraAngle === 'dutch-tilt' || next.cameraAngle === 'from-behind' || next.cameraAngle === 'top-down') {
+      next.cameraAngle = 'three-quarter-side';
+      next.prompt = next.prompt.replace(
+        /Camera & Framing:[^.]+/i,
+        `Camera & Framing: ${CAMERA_ANGLE_DESCRIPTORS['three-quarter-side']}`
+      );
+    }
+  }
+
+  if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+    const count = activeNames.length || 1;
+    negativeFixes.push(
+      '(cloned character:1.5)',
+      '(duplicate person:1.5)',
+      '(twins:1.45)',
+      '(identical faces:1.45)',
+      '(identical hair:1.45)',
+      count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.5)`
+    );
+    const distinctDesc = activeNames
+      .map((name, idx) => {
+        const c = reg?.characters?.[name];
+        const hp = extractHairPhrase(c?.base_tags || '') || 'distinct hair';
+        const g = (c?.gender_tag || '1person').includes('girl') ? 'woman' : 'man';
+        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>: ${g} with ${hp})`;
+      })
+      .join(' vs ');
+    positiveFixes.push(
+      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face or hair color`
+    );
+    next.refGuidance = Math.min(4.0, Number((next.refGuidance + 0.35).toFixed(2)));
+  }
+
+  if (defects.has('wrong_hair_color')) {
+    const hairLocks = activeNames
+      .map((name, idx) => {
+        const c = reg?.characters?.[name];
+        const hp = extractHairPhrase(c?.base_tags || '');
+        if (!hp) return '';
+        const fam = getHairColorFamily(hp);
+        if (fam && fam !== 'black') {
+          negativeFixes.push('(black hair:1.35)', '(dark brown hair:1.25)');
+        }
+        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>) MUST have ${hp}`;
+      })
+      .filter(Boolean);
+    if (hairLocks.length) {
+      positiveFixes.push(`HAIR COLOR CORRECTION: ${hairLocks.join('; ')}`);
+    }
+  }
+
+  if (defects.has('minor_hand_flaw')) {
+    negativeFixes.push('(bad hands:1.4)', '(mutated hands:1.4)', '(extra fingers:1.4)', '(fused fingers:1.4)', '(malformed hands:1.4)');
+    positiveFixes.push('clean natural five-fingered hands with natural resting finger posture');
+  }
+
+  if (positiveFixes.length > 0) {
+    next.prompt = `${positiveFixes.join('. ')}. ${next.prompt}`;
+  }
+  if (negativeFixes.length > 0) {
+    next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
+  }
+
+  void attemptIndex;
+  return next;
+}
+

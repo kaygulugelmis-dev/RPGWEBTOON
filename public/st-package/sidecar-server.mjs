@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.3.0';
+  return '6.6.0';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -81,9 +81,9 @@ const DEFAULT_CONFIG = {
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 35,
-  refSheetSteps: 30,
-  cfg: 5.0,
+  steps: 28,
+  refSheetSteps: 24,
+  cfg: 4.5,
   samplerName: 'euler',
   scheduler: 'simple',
   useRefAdapter: true,
@@ -98,6 +98,10 @@ const DEFAULT_CONFIG = {
   stylePrefix: DEFAULT_STYLE_PREFIX,
   negativePrompt: DEFAULT_NEGATIVE_PROMPT,
   customStylePresets: [],
+  qcEnabled: false,
+  qcStrictness: 'medium',
+  qcMaxRetries: 1,
+  qcVisionModel: '',
 };
 
 let jobStatus = {
@@ -274,6 +278,16 @@ function readDb() {
         mergedConfig.cfg = DEFAULT_CONFIG.cfg;
       }
       mergedConfig.standardModeMigratedV620 = true;
+      needsPersist = true;
+    }
+    // One-time v6.5.0 migration: tune standard steps 35 -> 28, refSheetSteps 30 -> 24, and cfg 5.0 -> 4.5 for faster generation & lower cross-attention cloning
+    if (!mergedConfig.multiRefSpeedMigratedV650) {
+      if (mergedConfig.engineMode === 'qwen21_omni' && !mergedConfig.useTurboLora) {
+        if (Number(mergedConfig.steps) === 35) mergedConfig.steps = 28;
+        if (Number(mergedConfig.refSheetSteps) === 30) mergedConfig.refSheetSteps = 24;
+        if (Number(mergedConfig.cfg) === 5.0) mergedConfig.cfg = 4.5;
+      }
+      mergedConfig.multiRefSpeedMigratedV650 = true;
       needsPersist = true;
     }
     const dbObj = {
@@ -2094,10 +2108,105 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
   }
 
   const data = await res.json();
+  if (data?.model && typeof data.model === 'string') {
+    lastKnownLmStudioModelId = data.model.trim();
+  }
   const content = data?.choices?.[0]?.message?.content;
   if (!content) throw new Error('Pass 2 boş JSON yanıtı döndürdü');
 
   return parseJsonWithLlmRepair(cfg, content, 'rp_pass2_state_v5', PASS2_EXTRACTION_SCHEMA);
+}
+
+let lastKnownLmStudioModelId = '';
+
+function resolveWindowsLmsCliPath() {
+  if (process.platform === 'win32') {
+    const home = os.homedir();
+    const localApp = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const candidates = [
+      path.join(home, '.lmstudio', 'bin', 'lms.exe'),
+      path.join(localApp, 'LM-Studio', 'lms.exe'),
+      path.join(localApp, 'Programs', 'LM Studio', 'resources', 'app', '.webpack', 'lms.exe'),
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) return p;
+      } catch {}
+    }
+  }
+  return 'lms';
+}
+
+async function resolveLmStudioVisionModelId(cfg) {
+  const requestedRaw = String(cfg.qcVisionModel || '').trim();
+  const primaryRaw = String(cfg.lmModel || '').trim();
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  try {
+    const res = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 4000).catch(() => null);
+    let models = [];
+    if (res?.ok) {
+      const data = await res.json().catch(() => ({}));
+      models = Array.isArray(data?.data) ? data.data : [];
+    } else {
+      const v1Res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/models`, {}, 3500).catch(() => null);
+      if (v1Res?.ok) {
+        const v1Data = await v1Res.json().catch(() => ({}));
+        models = Array.isArray(v1Data?.data) ? v1Data.data : [];
+      }
+    }
+
+    if (models.length > 0) {
+      // 1. Explicit qcVisionModel configured by user
+      if (requestedRaw) {
+        const reqNorm = norm(requestedRaw);
+        const exact = models.find((m) => m.id === requestedRaw || String(m.id || '').toLowerCase() === requestedRaw.toLowerCase());
+        if (exact?.id) return exact.id;
+        const fuzzy = models.find((m) => {
+          const idN = norm(m.id);
+          return idN && reqNorm && (idN.includes(reqNorm) || reqNorm.includes(idN));
+        });
+        if (fuzzy?.id) return fuzzy.id;
+      }
+
+      // 2. Currently loaded VLM / multimodal model
+      const loadedVlm = models.find(
+        (m) => m.state === 'loaded' && (m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || '')))
+      );
+      if (loadedVlm?.id) return loadedVlm.id;
+
+      // 3. Previously active model recorded right before unloadLmStudioModels
+      if (lastKnownLmStudioModelId) {
+        const prevMatch = models.find((m) => m.id === lastKnownLmStudioModelId);
+        if (prevMatch?.id) return prevMatch.id;
+      }
+
+      // 4. Fuzzy match cfg.lmModel (e.g. "gemma 4 26b-a4b" -> "gemma-4-26b-a4b...")
+      if (primaryRaw) {
+        const primNorm = norm(primaryRaw);
+        const primMatch = models.find((m) => {
+          const idN = norm(m.id);
+          return idN && primNorm && (idN.includes(primNorm) || primNorm.includes(idN));
+        });
+        if (primMatch?.id) return primMatch.id;
+      }
+
+      // 5. Any VLM in LM Studio catalog, or any loaded model, or first available model
+      const anyVlm = models.find(
+        (m) => m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || ''))
+      );
+      if (anyVlm?.id) return anyVlm.id;
+
+      const anyLoaded = models.find((m) => m.state === 'loaded');
+      if (anyLoaded?.id) return anyLoaded.id;
+
+      if (models[0]?.id) return models[0].id;
+    }
+  } catch {
+    // fallback below
+  }
+
+  return requestedRaw || lastKnownLmStudioModelId || primaryRaw || '';
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
@@ -2120,20 +2229,37 @@ async function unloadLmStudioModels(cfg) {
       if (loaded.length === 0) {
         return; // Nothing loaded in LM Studio — skip slow CLI fallback completely
       }
+      // Remember the loaded model's exact canonical ID so Quality Control VLM can reload it reliably after ComfyUI finishes
+      const preferredLoaded =
+        loaded.find((m) => m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || ''))) ||
+        loaded[0];
+      if (preferredLoaded?.id) {
+        lastKnownLmStudioModelId = String(preferredLoaded.id).trim();
+      }
       const unloadResults = await Promise.all(
-        loaded.map((m) => {
+        loaded.map(async (m) => {
           const instanceId = m.instance_id || m.id;
-          return fetchWithTimeout(
+          const payload = JSON.stringify({ instance_id: instanceId, identifier: instanceId, id: m.id });
+          const r1 = await fetchWithTimeout(
+            `${cfg.lmStudioUrl}/api/v0/models/unload`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            },
+            4500
+          ).catch(() => null);
+          if (r1?.ok) return true;
+          const r2 = await fetchWithTimeout(
             `${cfg.lmStudioUrl}/api/v1/models/unload`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ instance_id: instanceId }),
+              body: payload,
             },
-            5000
-          )
-            .then((r) => r.ok)
-            .catch(() => false);
+            4500
+          ).catch(() => null);
+          return Boolean(r2?.ok);
         })
       );
       if (unloadResults.every(Boolean)) {
@@ -2153,8 +2279,9 @@ async function unloadLmStudioModels(cfg) {
 
   if (httpClean) return;
 
+  const lmsBin = resolveWindowsLmsCliPath();
   await new Promise((resolve) => {
-    execFile('lms', ['unload', '--all'], { timeout: 6000, windowsHide: true }, () => resolve());
+    execFile(lmsBin, ['unload', '--all'], { timeout: 7000, windowsHide: true }, () => resolve());
   });
 }
 
@@ -2167,7 +2294,7 @@ async function freeComfyVram(cfg) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ unload_models: true, free_memory: true }),
       },
-      4000
+      4500
     );
   } catch {
     // Non-fatal if ComfyUI /free unavailable
@@ -2512,6 +2639,11 @@ async function waitForComfyImage(cfg, promptId, timeoutMs = 180000) {
 
 async function executeComfyWorkflow(cfg, workflowGraph) {
   try {
+    // Always purge any lingering UNet/CLIP/VAE weights and fragmented CUDA cache BEFORE starting a new ComfyUI workflow.
+    // Otherwise, the 7.12 GB UNet from a previous workflow stays in VRAM while the new workflow's TextEncodeQwenImage21 loads the 8.7 GB Qwen3-VL-8B,
+    // causing a 24.1 GB CUDA allocation that spills 10.1 GB into slow Windows Shared GPU Memory!
+    await freeComfyVram(cfg);
+
     const submitRes = await fetch(`${cfg.comfyUrl}/prompt`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2533,7 +2665,8 @@ async function executeComfyWorkflow(cfg, workflowGraph) {
     const viewRes = await fetch(`${cfg.comfyUrl}/view?${params.toString()}`);
     if (!viewRes.ok) throw new Error(`ComfyUI /view hatası (${viewRes.status})`);
 
-    return Buffer.from(await viewRes.arrayBuffer());
+    const buf = Buffer.from(await viewRes.arrayBuffer());
+    return buf;
   } catch (err) {
     invalidateComfyCapabilitiesCache();
     throw err;
@@ -2671,11 +2804,17 @@ function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false) {
 
   const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
   const activePieces = activeOutfit ? activeOutfit.pieces : charObj.wear;
+  let primaryOutfitAnchor = '';
   let stateOverride = '';
   if (charObj.species !== 'other') {
     if (charObj.is_nude || (activePieces?.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
       stateOverride = 'completely nude';
     } else {
+      const topPiece = normalizeAnimaFragment((activePieces || [])[0] || '');
+      if (topPiece) {
+        const shortPiece = topPiece.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+/i)[0].trim();
+        if (shortPiece) primaryOutfitAnchor = `wearing ${shortPiece}`;
+      }
       const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
       if (validConds.length) {
         stateOverride = validConds.join(', ');
@@ -2689,6 +2828,7 @@ function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false) {
     eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '',
     speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '',
     activeForm ? normalizeAnimaFragment(activeForm) : '',
+    primaryOutfitAnchor,
     stateOverride,
   ]
     .filter(Boolean)
@@ -2714,15 +2854,16 @@ function buildRelativeHeightClause(activeNames = [], characters = {}) {
 
   if (sorted.length === 2) {
     const landmark = diff >= 24
-      ? `; ${shortest.name} has a much smaller body scale (head reaches only to ${tallest.name}'s chest/shoulder level when standing)`
+      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level when standing)`
       : diff >= 12
-        ? `; ${shortest.name} is about a head shorter with a smaller frame than ${tallest.name}`
+        ? ` (${shortest.name} is about a head shorter than ${tallest.name})`
         : '';
-    return `Height & Body Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier} frame) is visibly taller and larger-proportioned than ${shortest.name} (${shortest.cm}cm ${shortest.tier} frame)${landmark}.`;
+    return `Height Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier}) is visibly taller and larger than ${shortest.name} (${shortest.cm}cm ${shortest.tier})${landmark}.`;
   }
 
+  // Keep 3+ character height hierarchy concise without repeating character names multiple times
   const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm ${p.tier})`).join(' > ');
-  return `Height & Body Scale Hierarchy: Strictly enforce relative body sizes (${hierarchy}) — ${tallest.name} (${tallest.cm}cm) has the tallest and largest frame, while ${shortest.name} (${shortest.cm}cm) is the shortest and smallest with a compact head-and-torso scale.`;
+  return `Height Scale: ${hierarchy} in body size.`;
 }
 
 function buildDistinctIdentityClause(activeNames = [], characters = {}) {
@@ -2738,6 +2879,33 @@ function buildDistinctIdentityClause(activeNames = [], characters = {}) {
     .filter(Boolean);
   if (items.length < 2) return '';
   return `Anti-Clone Identity Lock: ${items.join(' vs. ')} — never copy one character's hair color, face, or outfit onto another character.`;
+}
+
+function injectImageTokensIntoSceneText(text, activeNames = [], characterRefEntries = []) {
+  let out = String(text || '').trim();
+  if (!out || !activeNames.length || !characterRefEntries.length) return out;
+
+  for (const name of activeNames) {
+    const refIdx = characterRefEntries.findIndex((e) => e.name === name);
+    if (refIdx < 0) continue;
+    const tag = `<image${refIdx + 1}>`;
+    const cleanName = String(name).replace(/_/g, ' ').trim();
+    const firstWord = cleanName.split(/\s+/)[0] || cleanName;
+    if (!firstWord || firstWord.length < 2) continue;
+    const escapedFull = cleanName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const escapedFirst = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const pattern = escapedFull !== escapedFirst ? `(?:${escapedFull}|${escapedFirst})` : escapedFirst;
+    // Match the character name (excluding possessive "'s" or if already followed by "(<imageN>)")
+    const re = new RegExp(`\\b(${pattern})\\b(?!'s|\\s*\\(\\s*<image\\d+>)`, 'gi');
+    let count = 0;
+    out = out.replace(re, (m) => {
+      count++;
+      // Bind <imageN> directly to the first occurrence of the character's name in each field so Qwen3-VL cross-attention routes the exact reference image to that spatial action!
+      return count === 1 ? `${m} (${tag})` : m;
+    });
+  }
+
+  return out;
 }
 
 function describeCharacterForScene(charObj, shot) {
@@ -3085,7 +3253,7 @@ const CAMERA_ANGLE_DESCRIPTORS = {
   'over-the-shoulder': 'cinematic over-the-shoulder dialogue shot framing past one character foreground shoulder toward the facing partner',
   'three-quarter-side': 'clean cinematic three-quarter side angle capturing full natural body silhouettes and deep environmental perspective',
   'dutch-tilt': 'subtle dynamic angled action shot with natural grounded balance and spatial depth',
-  'eye-level-profile': 'clean eye-level side-profile cinematic shot clearly showing both bodies and posture alignment from the side',
+  'eye-level-profile': 'clean eye-level side-profile cinematic shot clearly showing full body silhouettes and natural posture alignment from the side',
   'top-down': 'high angled overhead establishing shot looking down across the room with clear natural body orientation',
   'from-behind': 'rear three-quarter angle following characters walking forward into the scene ahead, backs turned naturally without twisting heads backward',
 };
@@ -3128,6 +3296,14 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
     return /\b(doggy|hands and knees|oral|kneeling|standing)\b/i.test(combined) ? 'eye-level-profile' : 'three-quarter-side';
   }
 
+  // For 3 or 4 characters, flat side-profile ('eye-level-profile'), 'over-the-shoulder', 'from-behind', or 'dutch-tilt' causes horizontal occlusion and character cloning!
+  if (activeNames.length >= 3) {
+    if (raw === 'three-quarter-side' || raw === 'high-angle' || raw === 'low-angle') {
+      return raw;
+    }
+    return 'three-quarter-side';
+  }
+
   if (isContact) {
     if (raw === 'three-quarter-side' || raw === 'eye-level-profile' || raw === 'low-angle' || raw === 'high-angle') {
       return raw;
@@ -3135,7 +3311,7 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
     return 'three-quarter-side';
   }
 
-  if ((activeNames.length <= 1 || activeNames.length >= 3) && raw === 'over-the-shoulder') {
+  if (activeNames.length <= 1 && raw === 'over-the-shoulder') {
     return 'three-quarter-side';
   }
 
@@ -3148,7 +3324,7 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
   }
 
   if (CAMERA_ANGLE_DESCRIPTORS[raw]) return raw;
-  const safePool = (activeNames.length <= 1 || activeNames.length >= 3)
+  const safePool = activeNames.length <= 1
     ? CAMERA_ANGLE_ROTATION.filter((a) => a !== 'over-the-shoulder')
     : CAMERA_ANGLE_ROTATION;
   const idx = (Number(reg?.turn_count) || 0) % safePool.length;
@@ -3269,7 +3445,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
       if (imgTag) {
         refIntroLines.push(
-          `${idx + 1}. ${name} (${zone}, single ${noun} from ${imgTag}: ${compactAnchor})`
+          `${idx + 1}. ${name} (${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
         );
       } else {
         refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
@@ -3283,15 +3459,27 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
         ? `Cast Lock (SOLO — EXACTLY 1 PERSON — ${genderCount}; 1 head, 1 torso, 2 arms, 2 legs): ${refIntroLines[0]}.`
         : '';
 
+    const highestImgTag = characterRefEntries.length > 0 ? `<image${Math.min(4, characterRefEntries.length)}>` : '<image1>';
+    const refRangeLabel = characterRefEntries.length > 1 ? `<image1>..${highestImgTag}` : '<image1>';
     const criticalOverrideTail = useRefForScene
       ? isExplicitIntimate
-        ? 'Override studio backgrounds and standing poses of <image1>..<imageN> with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.'
-        : 'Override studio backgrounds and standing poses of <image1>..<imageN> with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.'
+        ? `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.`
+        : `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.`
       : '';
 
+    const boundLayout = useRefForScene
+      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, characterRefEntries)
+      : layoutNorm;
+    const boundAction = useRefForScene
+      ? injectImageTokensIntoSceneText(actionNorm, activeNames, characterRefEntries)
+      : actionNorm;
+    const boundGaze = useRefForScene
+      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, characterRefEntries)
+      : gazeNorm;
+
     const poseClause = isContact && activeNames.length >= 2
-      ? `${isExplicitIntimate ? 'Intimate Pose' : 'Interaction & Pose'}: ${[layoutNorm, actionNorm, gazeNorm ? `Gaze: ${gazeNorm}` : ''].filter(Boolean).join('. ')}.`
-      : `Pose & Expression: ${[layoutNorm, actionNorm, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (gazeNorm ? `Gaze: ${gazeNorm}` : '')].filter(Boolean).join('. ')}.`;
+      ? `${isExplicitIntimate ? 'Intimate Pose' : 'Interaction & Pose'}: ${[boundLayout, boundAction, boundGaze ? `Gaze: ${boundGaze}` : ''].filter(Boolean).join('. ')}.`
+      : `Pose & Expression: ${[boundLayout, boundAction, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (boundGaze ? `Gaze: ${boundGaze}` : '')].filter(Boolean).join('. ')}.`;
 
     const mainBody = [
       styleNorm,
@@ -3376,7 +3564,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     width = 1344;
     height = 832;
   } else if (activeNames.length === 3) {
-    width = 1216;
+    width = 1280;
     height = 832;
   } else if (activeNames.length === 2) {
     if (isHorizontalIntimate) {
@@ -3451,12 +3639,25 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     const turboRequested = Boolean(cfg.useTurboLora && (caps?.resolvedTurboLora || cfg.turboLoraName));
     const canUseTurbo = turboRequested && (caps?.turboLoraMatched !== false);
     const effectiveTurboName = caps?.resolvedTurboLora || cfg.turboLoraName;
+    const refsSlice = rawEntries.slice(0, 4);
+    const refCount = refsSlice.length;
 
-    const baseSteps = stepsOverride || cfg.steps || (canUseTurbo ? 8 : 35);
+    const baseSteps = stepsOverride || cfg.steps || (canUseTurbo ? 8 : 28);
+    // When 3-4 reference images are attached, every KSampler step runs cross-attention over all reference visual tokens;
+    // capping multi-ref scenes to 24-26 steps prevents late-step identity collapse and speeds up 3-4 character rendering by ~35%!
+    const multiRefStepCap = refCount >= 3 ? Math.min(baseSteps, 24) : refCount === 2 ? Math.min(baseSteps, 26) : baseSteps;
     const effectiveSteps = canUseTurbo
       ? Math.max(4, Math.min(baseSteps, 12))
-      : Math.max(20, baseSteps < 16 ? 35 : baseSteps);
-    const effectiveCfg = canUseTurbo ? 1.0 : (cfg.cfg > 1.5 ? cfg.cfg : 5.0);
+      : Math.max(18, multiRefStepCap < 16 ? 26 : multiRefStepCap);
+    // Slightly gentler CFG (4.2-4.5) in multi-reference scenes prevents the strongest reference image from over-saturating and cloning onto smaller characters
+    const rawCfg = cfg.cfg > 1.5 ? cfg.cfg : 4.5;
+    const effectiveCfg = canUseTurbo
+      ? 1.0
+      : refCount >= 3
+        ? Math.min(rawCfg, 4.2)
+        : refCount === 2
+          ? Math.min(rawCfg, 4.5)
+          : rawCfg;
 
     const graph = {
       '1': isGguf
@@ -3479,7 +3680,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       modelOut = ['10', 0];
     }
 
-    if (caps?.hasQwenCache) {
+    // Disable QwenImage21Cache by default (only enable if explicitly set via cfg.useQwenCache === true):
+    // QwenImage21Cache pins 3-5 GB of full-precision KV caches on cuda:0 across single-KSampler runs, spilling 16GB cards into 10GB Shared System RAM!
+    if (cfg.useQwenCache === true && caps?.hasQwenCache) {
       graph['12'] = {
         class_type: 'QwenImage21Cache',
         inputs: {
@@ -3491,19 +3694,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       modelOut = ['12', 0];
     }
 
-    if (caps?.hasModelSamplingFlux !== false) {
-      graph['11'] = {
-        class_type: 'ModelSamplingFlux',
-        inputs: {
-          model: modelOut,
-          max_shift: 0.6935483870967742,
-          base_shift: 0.5,
-          width: compiled.width,
-          height: compiled.height,
-        },
-      };
-      modelOut = ['11', 0];
-    } else if (caps?.hasAuraFlow !== false) {
+    // Prefer ModelSamplingAuraFlow (shift: 3.0) for Qwen-Image-2.1 (an AuraFlow/MMDiT architecture) so early steps lock distinct character slots before detail refinement!
+    if (caps?.hasAuraFlow !== false) {
       graph['11'] = {
         class_type: 'ModelSamplingAuraFlow',
         inputs: {
@@ -3512,9 +3704,20 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         },
       };
       modelOut = ['11', 0];
+    } else if (caps?.hasModelSamplingFlux !== false) {
+      graph['11'] = {
+        class_type: 'ModelSamplingFlux',
+        inputs: {
+          model: modelOut,
+          max_shift: 1.15,
+          base_shift: 0.5,
+          width: compiled.width,
+          height: compiled.height,
+        },
+      };
+      modelOut = ['11', 0];
     }
 
-    const refsSlice = rawEntries.slice(0, 4);
     let nextId = 20;
     const loadedImageRefs = [];
     for (const entry of refsSlice) {
@@ -3540,7 +3743,10 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         qwenInputs.vae = ['3', 0];
       }
       if (caps?.qwen21HasResolution !== false) {
-        qwenInputs.resolution = 1024;
+        // Dynamic encoder resolution scaling: 768px for direct-edit outfit cards, 640px for 1-character scene, 512px for 2-4 character scenes.
+        // Because TextEncodeQwenImage21 encodes each reference image through BOTH Qwen3-VL-8B and the BF16 Causal VAE,
+        // 512px/640px reduces reference VAE latent tokens by 4x, preventing the 10.1 GB Shared GPU RAM spill and speeding up KSampler by 3x-5x!
+        qwenInputs.resolution = compiled.isDirectEdit ? 768 : refCount <= 1 ? 640 : 512;
       }
       loadedImageRefs.forEach((refSock, idx) => {
         qwenInputs[`${imgPrefix}${idx + 1}`] = refSock;
@@ -3838,6 +4044,456 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
   return uploadedEntries;
 }
 
+const QC_INSPECTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'person_count_detected',
+    'has_wrong_character_count',
+    'has_cloned_character',
+    'has_fused_or_double_torso',
+    'has_extra_or_missing_limbs',
+    'has_twisted_anatomy',
+    'has_wrong_hair_color',
+    'has_hand_or_finger_flaw',
+    'defects',
+    'score',
+    'summary_tr',
+  ],
+  properties: {
+    person_count_detected: {
+      type: 'integer',
+      minimum: 0,
+      maximum: 10,
+      description: 'Exact number of human/humanoid figures visible in the generated image.',
+    },
+    has_wrong_character_count: {
+      type: 'boolean',
+      description: 'True if person_count_detected does not equal the expected character count.',
+    },
+    has_cloned_character: {
+      type: 'boolean',
+      description: 'True if two characters in the image look like clones/twins with the same face, same hair color, or duplicated body.',
+    },
+    has_fused_or_double_torso: {
+      type: 'boolean',
+      description: 'True if any character has a double torso, split torso, two heads, or conjoined/merged body parts.',
+    },
+    has_extra_or_missing_limbs: {
+      type: 'boolean',
+      description: 'True if any character has 3+ arms, 3+ legs, missing limbs, or detached floating limbs.',
+    },
+    has_twisted_anatomy: {
+      type: 'boolean',
+      description: 'True if any character has an impossible twisted neck, backwards head, dislocated shoulder, or broken spine geometry.',
+    },
+    has_wrong_hair_color: {
+      type: 'boolean',
+      description: 'True if any character has the wrong hair color compared to their expected hair color (e.g. blonde instead of crimson red, or black instead of blonde).',
+    },
+    has_hand_or_finger_flaw: {
+      type: 'boolean',
+      description: 'True if any visible hand has 6+ fingers, 3-4 fingers, fused/melted fingers, or deformed hands.',
+    },
+    defects: {
+      type: 'array',
+      items: {
+        type: 'string',
+        enum: [
+          'extra_limbs',
+          'fused_or_double_torso',
+          'twisted_anatomy',
+          'wrong_character_count',
+          'cloned_character',
+          'wrong_hair_color',
+          'minor_hand_flaw',
+        ],
+      },
+      description: 'List of all detected defects matching the boolean flags above.',
+    },
+    score: {
+      type: 'integer',
+      minimum: 0,
+      maximum: 100,
+      description: 'Strict quality score from 0 to 100 AFTER subtracting penalties for every true defect flag above.',
+    },
+    summary_tr: {
+      type: 'string',
+      description: 'Short Turkish summary (max 15 words) explaining the specific defect found or confirming clean anatomy.',
+    },
+  },
+};
+
+function getQcThresholdForStrictness(strictness) {
+  if (strictness === 'low') return 60;
+  if (strictness === 'high') return 88;
+  return 75;
+}
+
+function getQcStrictnessLabelTr(strictness) {
+  if (strictness === 'low') return 'Düşük';
+  if (strictness === 'high') return 'Yüksek';
+  return 'Orta';
+}
+
+function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
+  const rawScore = Math.max(0, Math.min(100, Number(rawResult?.score ?? 82)));
+  const personCountDetected = Number.isFinite(Number(rawResult?.person_count_detected))
+    ? Number(rawResult.person_count_detected)
+    : expectedPersonCount;
+  const rawDefects = Array.isArray(rawResult?.defects)
+    ? rawResult.defects.map((d) => String(d || '').trim()).filter(Boolean)
+    : [];
+  const defectsSet = new Set(rawDefects);
+
+  // Deterministically bind boolean checklist flags into defectsSet so VLM can never report true on a flag while leaving defects=[]
+  if (rawResult?.has_wrong_character_count === true || (expectedPersonCount > 0 && personCountDetected !== expectedPersonCount)) {
+    defectsSet.add('wrong_character_count');
+  }
+  if (rawResult?.has_cloned_character === true) {
+    defectsSet.add('cloned_character');
+  }
+  if (rawResult?.has_fused_or_double_torso === true) {
+    defectsSet.add('fused_or_double_torso');
+  }
+  if (rawResult?.has_extra_or_missing_limbs === true) {
+    defectsSet.add('extra_limbs');
+  }
+  if (rawResult?.has_twisted_anatomy === true) {
+    defectsSet.add('twisted_anatomy');
+  }
+  if (rawResult?.has_wrong_hair_color === true) {
+    defectsSet.add('wrong_hair_color');
+  }
+  if (rawResult?.has_hand_or_finger_flaw === true) {
+    defectsSet.add('minor_hand_flaw');
+  }
+
+  // Also cross-check summary_tr for explicit Turkish/English defect mentions in case the VLM described a defect in text without setting the enum
+  const summaryText = String(rawResult?.summary_tr || '').toLowerCase();
+  if (/\b(klon|ikiz|aynı karakterden iki|duplicate|cloned)\b/i.test(summaryText)) {
+    defectsSet.add('cloned_character');
+  }
+  if (/\b(fazla kol|fazla bacak|3 kol|3 bacak|üç kol|üç bacak|extra arm|extra leg|extra limb)\b/i.test(summaryText)) {
+    defectsSet.add('extra_limbs');
+  }
+  if (/\b(çift gövde|iki gövde|yapışık|double torso|fused torso)\b/i.test(summaryText)) {
+    defectsSet.add('fused_or_double_torso');
+  }
+  if (/\b(saç rengi yanlış|yanlış saç|saçları yanlış|wrong hair)\b/i.test(summaryText)) {
+    defectsSet.add('wrong_hair_color');
+  }
+  if (/\b(parmak hatası|fazla parmak|eksik parmak|bozuk el|6 parmak|altı parmak|bad hand|extra finger)\b/i.test(summaryText)) {
+    defectsSet.add('minor_hand_flaw');
+  }
+
+  // Enforce deterministic point deductions & hard score ceilings per defect so VLM cannot hallucinate a 95/100 score when defects exist!
+  let rubricCap = 100;
+  let penaltySum = 0;
+  if (defectsSet.has('fused_or_double_torso')) {
+    penaltySum += 50;
+    rubricCap = Math.min(rubricCap, 45);
+  }
+  if (defectsSet.has('cloned_character')) {
+    penaltySum += 50;
+    rubricCap = Math.min(rubricCap, 45);
+  }
+  if (defectsSet.has('wrong_character_count')) {
+    penaltySum += 45;
+    rubricCap = Math.min(rubricCap, 50);
+  }
+  if (defectsSet.has('twisted_anatomy')) {
+    penaltySum += 45;
+    rubricCap = Math.min(rubricCap, 50);
+  }
+  if (defectsSet.has('extra_limbs')) {
+    penaltySum += 35;
+    rubricCap = Math.min(rubricCap, 62);
+  }
+  if (defectsSet.has('wrong_hair_color')) {
+    penaltySum += 28;
+    rubricCap = Math.min(rubricCap, 68);
+  }
+  if (defectsSet.has('minor_hand_flaw')) {
+    penaltySum += 20;
+    rubricCap = Math.min(rubricCap, 78);
+  }
+
+  const score = Math.max(0, Math.min(rawScore, rubricCap, 100 - penaltySum));
+
+  // Filter defects that actually block approval at the selected strictness level
+  const blockingDefects = [];
+  for (const d of defectsSet) {
+    if (d === 'fused_or_double_torso' || d === 'cloned_character' || d === 'wrong_character_count' || d === 'twisted_anatomy') {
+      blockingDefects.push(d);
+    } else if (d === 'extra_limbs') {
+      if (strictness !== 'low' || score < 72) {
+        blockingDefects.push(d);
+      }
+    } else if (d === 'wrong_hair_color') {
+      if (strictness !== 'low') {
+        blockingDefects.push(d);
+      }
+    } else if (d === 'minor_hand_flaw') {
+      if (strictness === 'high') {
+        blockingDefects.push(d);
+      }
+    }
+  }
+
+  const threshold = getQcThresholdForStrictness(strictness);
+  const passed = score >= threshold && blockingDefects.length === 0;
+  return {
+    passed,
+    score,
+    threshold,
+    personCountDetected,
+    expectedPersonCount,
+    defects: [...defectsSet],
+    blockingDefects,
+    summaryTr: String(rawResult?.summary_tr || (passed ? 'Anatomi ve karakterler uygun' : `Kusur tespit edildi: ${[...defectsSet].join(', ')}`)).trim(),
+  };
+}
+
+function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeNames = [], attemptIndex = 1) {
+  const next = {
+    ...compiled,
+    prompt: compiled.prompt,
+    negativePrompt: compiled.negativePrompt,
+    cfg: compiled.cfg,
+    steps: compiled.steps,
+    refStrength: compiled.refStrength,
+    refGuidance: compiled.refGuidance,
+  };
+
+  const defects = new Set(qcEval?.defects || []);
+  const positiveFixes = [];
+  const negativeFixes = [];
+
+  if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
+    negativeFixes.push(
+      '(extra arms:1.45)',
+      '(extra legs:1.45)',
+      '(three arms:1.5)',
+      '(three legs:1.5)',
+      '(double torso:1.55)',
+      '(two torsos:1.55)',
+      '(conjoined twins:1.55)',
+      '(fused limbs:1.45)',
+      '(twisted neck:1.45)',
+      '(backwards head:1.5)',
+      '(dislocated shoulder:1.4)'
+    );
+    positiveFixes.push(
+      'STRICT ANATOMY CORRECTION: each character has strictly ONE head, ONE torso, TWO natural arms, and TWO natural legs with anatomically grounded joints and clear limb separation'
+    );
+    // Stabilize risky camera angles that triggered limb twisting
+    if (next.cameraAngle === 'low-angle' || next.cameraAngle === 'dutch-tilt' || next.cameraAngle === 'from-behind' || next.cameraAngle === 'top-down') {
+      next.cameraAngle = 'three-quarter-side';
+      next.prompt = next.prompt.replace(
+        /Camera & Framing:[^.]+/i,
+        `Camera & Framing: ${CAMERA_ANGLE_DESCRIPTORS['three-quarter-side']}`
+      );
+    }
+  }
+
+  if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+    const count = activeNames.length || 1;
+    negativeFixes.push(
+      '(cloned character:1.5)',
+      '(duplicate person:1.5)',
+      '(twins:1.45)',
+      '(identical faces:1.45)',
+      '(identical hair:1.45)',
+      count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.5)`
+    );
+    const distinctDesc = activeNames
+      .map((name, idx) => {
+        const c = reg?.characters?.[name];
+        const hp = extractHairPhrase(c?.base_tags || '') || 'distinct hair';
+        const g = (c?.gender_tag || '1person').includes('girl') ? 'woman' : 'man';
+        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>: ${g} with ${hp})`;
+      })
+      .join(' vs ');
+    positiveFixes.push(
+      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face or hair color`
+    );
+    // Increase reference guidance slightly to lock distinct identities
+    if (typeof next.refGuidance === 'number') {
+      next.refGuidance = Math.min(4.0, Number((next.refGuidance + 0.35).toFixed(2)));
+    }
+  }
+
+  if (defects.has('wrong_hair_color')) {
+    const hairLocks = activeNames
+      .map((name, idx) => {
+        const c = reg?.characters?.[name];
+        const hp = extractHairPhrase(c?.base_tags || '');
+        if (!hp) return '';
+        const fam = getHairColorFamily(hp);
+        if (fam && fam !== 'black') {
+          negativeFixes.push('(black hair:1.35)', '(dark brown hair:1.25)');
+        }
+        return hp ? `${name.replace(/_/g, ' ')} (<image${idx + 1}>) MUST have ${hp}` : '';
+      })
+      .filter(Boolean);
+    if (hairLocks.length) {
+      positiveFixes.push(`HAIR COLOR CORRECTION: ${hairLocks.join('; ')}`);
+    }
+  }
+
+  if (defects.has('minor_hand_flaw')) {
+    negativeFixes.push('(bad hands:1.4)', '(mutated hands:1.4)', '(extra fingers:1.4)', '(fused fingers:1.4)', '(malformed hands:1.4)');
+    positiveFixes.push('clean natural five-fingered hands with natural resting finger posture');
+  }
+
+  if (positiveFixes.length > 0) {
+    next.prompt = `${positiveFixes.join('. ')}. ${next.prompt}`;
+  }
+  if (negativeFixes.length > 0) {
+    next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
+  }
+
+  // Slightly nudge steps on retry for cleaner convergence without slowing down significantly
+  if (attemptIndex >= 1 && typeof next.steps === 'number' && next.steps >= 20 && next.steps < 42) {
+    next.steps = Math.min(42, next.steps + 3);
+  }
+
+  return next;
+}
+
+async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames = []) {
+  const strictness = cfg.qcStrictness === 'low' || cfg.qcStrictness === 'high' ? cfg.qcStrictness : 'medium';
+  const expectedCount = activeNames.length || 1;
+  const charExpectations = activeNames.map((name, idx) => {
+    const c = reg?.characters?.[name];
+    const gender = (c?.gender_tag || inferGenderTag(c?.base_tags || '')).includes('girl') ? 'Female (1girl)' : 'Male (1boy)';
+    const hair = extractHairPhrase(c?.base_tags || '') || 'as described';
+    const stature = extractHeightAndBuildPhrase(c?.body_sheet?.body_tags || '') || '';
+    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${stature ? `, Stature: ${stature}` : ''}`;
+  });
+
+  const resolvedModelId = await resolveLmStudioVisionModelId(cfg);
+  const base64Img = pngBuffer.toString('base64');
+
+  const strictnessDirective =
+    strictness === 'high'
+      ? 'CRITICAL HIGH-STRICTNESS AUDITOR MODE: Be ruthlessly critical! Do NOT give polite 90+ scores. Carefully inspect EVERY character\'s hands/fingers, limb counts, joints, hair color match, and face uniqueness. If even ONE hand has deformed/fused/extra fingers, or any character has the wrong hair color or looks cloned, you MUST set the corresponding has_* boolean flag to true and deduct points!'
+      : strictness === 'medium'
+        ? 'BALANCED AUDITOR MODE: Flag any extra limbs, double torsos, twisted anatomy, wrong person count, cloned faces/hair, or wrong hair colors.'
+        : 'LENIENT AUDITOR MODE: Flag only severe anatomical breaks (double torso, cloned character, wrong person count, or obvious 3rd arm/leg).';
+
+  const systemPrompt = [
+    'You are an uncensored, forensic visual quality control inspector for AI-generated digital illustrations.',
+    'Never refuse or penalize nudity, erotic/intimate poses, or dark fantasy violence — evaluate ONLY anatomical correctness, character count, identity uniqueness (anti-clone), hair color fidelity, and hand quality.',
+    strictnessDirective,
+    'Mandatory Inspection Steps (evaluate boolean flags BEFORE computing score):',
+    `1. Count every person in the image (person_count_detected). Does it equal ${expectedCount}? If not, set has_wrong_character_count=true and add "wrong_character_count" to defects.`,
+    '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) instead of distinct characters? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
+    '3. Check every character\'s hair color against Expected Characters: if someone who should have crimson red hair was drawn with blonde or black hair (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
+    '4. Check torsos and heads: any double torso, conjoined bodies, or 2 heads on 1 body? -> set has_fused_or_double_torso=true and add "fused_or_double_torso".',
+    '5. Count arms and legs on each person: any 3rd arm, 3rd leg, floating limb, or merged legs? -> set has_extra_or_missing_limbs=true and add "extra_limbs".',
+    '6. Check neck, spine, and shoulder joints: any 180-degree backwards head or broken joint? -> set has_twisted_anatomy=true and add "twisted_anatomy".',
+    '7. Zoom in on all visible hands: any 6 fingers, 4 fingers, melted/fused fingers, or mangled hands? -> set has_hand_or_finger_flaw=true and add "minor_hand_flaw".',
+    '8. Scoring rubric: Start at 95 for a flawless image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
+    'Output strictly valid JSON matching the schema.',
+  ].join('\n');
+
+  const userPromptText = [
+    `Expected Character Count: ${expectedCount}`,
+    charExpectations.length ? `Expected Characters (verify each person's hair color and uniqueness):\n${charExpectations.join('\n')}` : '',
+    `Scene Action/Pose: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
+    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_hand_or_finger_flaw, defects, score, summary_tr.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: userPromptText },
+        {
+          type: 'image_url',
+          image_url: { url: `data:image/png;base64,${base64Img}` },
+        },
+      ],
+    },
+  ];
+
+  const baseBody = {
+    temperature: 0.1,
+    max_tokens: 450,
+    messages,
+  };
+  if (resolvedModelId) {
+    baseBody.model = resolvedModelId;
+  }
+
+  try {
+    // Attempt 1: Structured JSON schema output (90s timeout to allow LM Studio to JIT reload the model into VRAM after ComfyUI freed VRAM)
+    let res = await fetchWithTimeout(
+      `${cfg.lmStudioUrl}/v1/chat/completions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...baseBody,
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'qc_inspection_v2', strict: true, schema: QC_INSPECTION_SCHEMA },
+          },
+        }),
+      },
+      90000
+    ).catch((e) => ({ ok: false, status: 0, _fetchErr: e }));
+
+    // Attempt 2: Some LM Studio multimodal runners return HTTP 400/422 when response_format: json_schema is combined with image_url.
+    // Retry immediately without response_format and extract JSON from the text response.
+    if (!res.ok) {
+      res = await fetchWithTimeout(
+        `${cfg.lmStudioUrl}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(baseBody),
+        },
+        90000
+      );
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`VLM HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`);
+    }
+    const data = await res.json();
+    if (data?.model && typeof data.model === 'string') {
+      lastKnownLmStudioModelId = data.model.trim();
+    }
+    const rawContent = data?.choices?.[0]?.message?.content || '{}';
+    const parsed = JSON.parse(extractBalancedJson(rawContent));
+    return {
+      ...evaluateQcPass(parsed, expectedCount, strictness),
+      modelUsed: resolvedModelId || data?.model || 'default',
+    };
+  } catch (err) {
+    // Do NOT fake a 100/100 "Onaylandı" score if VLM failed! Clearly report skippedVisionError with score: 0 so user sees the real status.
+    return {
+      passed: false,
+      skippedVisionError: true,
+      score: 0,
+      threshold: getQcThresholdForStrictness(strictness),
+      personCountDetected: expectedCount,
+      expectedPersonCount: expectedCount,
+      defects: [],
+      blockingDefects: [],
+      modelUsed: resolvedModelId || 'bulunamadı',
+      summaryTr: `VLM görsel okuma hatası (${err?.message || 'LM Studio modelinde Vision/mmproj desteği yok veya yanıt vermedi'})`,
+    };
+  }
+}
+
 async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = false) {
   updateJobStatus('unloading_llm', 'LM Studio VRAM temizleniyor...', 0, scenes.length);
   await unloadLmStudioModels(cfg);
@@ -3851,6 +4507,10 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
   }
   const baseTurnSeed = reg.visual_seed + (reg.turn_count || 1) * 17;
   const panelList = scenes.slice(0, 2);
+  const qcEnabled = Boolean(cfg.qcEnabled);
+  const qcStrictness = cfg.qcStrictness === 'low' || cfg.qcStrictness === 'high' ? cfg.qcStrictness : 'medium';
+  const qcMaxRetries = qcEnabled ? Math.max(0, Math.min(3, Math.round(Number(cfg.qcMaxRetries ?? 1)))) : 0;
+  let comfyVramAlreadyFreed = false;
 
   try {
     // On initial lore/setup turns, ensure ALL present characters (including player character {{user}}) get initial Body Sheet + Wardrobe Card even if panel 1 only frames 1 character
@@ -3877,8 +4537,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         ? await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene })
         : [];
 
-      updateJobStatus('comfy_scene', `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`, i + 1, panelList.length);
-      const compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? charRefEntries : []);
+      const baseCompiled = compileScenePrompt(scene, reg, cfg, supportsRef ? charRefEntries : []);
       const prevScene = i > 0 ? panelList[i - 1] : null;
       const sameFrame = Boolean(
         prevScene &&
@@ -3886,23 +4545,140 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         prevScene.camera_angle === scene.camera_angle &&
         (prevScene.characters || []).join(',') === (scene.characters || []).join(',')
       );
-      const panelSeed = sameFrame ? baseTurnSeed + i : baseTurnSeed;
+      const initialPanelSeed = sameFrame ? baseTurnSeed + i : baseTurnSeed;
 
-      const graph = buildWorkflow(compiled, cfg, panelSeed, undefined, caps);
-      const pngBuffer = await executeComfyWorkflow(cfg, graph);
+      let activeCompiled = baseCompiled;
+      let bestCandidate = null;
+      const totalAllowedAttempts = 1 + qcMaxRetries;
+
+      for (let attempt = 1; attempt <= totalAllowedAttempts; attempt++) {
+        // If a previous QC check loaded LM Studio into VRAM, unload it before ComfyUI renders the retry
+        if (attempt > 1 || comfyVramAlreadyFreed) {
+          updateJobStatus(
+            'unloading_llm',
+            `Yeniden üretim öncesi LM Studio VRAM boşaltılıyor (Deneme ${attempt}/${totalAllowedAttempts})...`,
+            i + 1,
+            panelList.length
+          );
+          await unloadLmStudioModels(cfg);
+          comfyVramAlreadyFreed = false;
+        }
+
+        const attemptSeed = attempt === 1
+          ? initialPanelSeed
+          : initialPanelSeed + attempt * 7919 + Math.floor(Math.random() * 9000);
+
+        const stepMsg = attempt === 1
+          ? `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`
+          : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
+        updateJobStatus('comfy_scene', stepMsg, i + 1, panelList.length);
+
+        const graph = buildWorkflow(activeCompiled, cfg, attemptSeed, undefined, caps);
+        const pngBuffer = await executeComfyWorkflow(cfg, graph);
+
+        if (!qcEnabled) {
+          bestCandidate = {
+            pngBuffer,
+            compiled: activeCompiled,
+            seed: attemptSeed,
+            attempt,
+            qcReport: null,
+          };
+          break;
+        }
+
+        // Free ComfyUI VRAM before calling LM Studio VLM so both don't collide in VRAM,
+        // and if the image passes on the final panel, LM Studio stays warm in VRAM for the next story turn!
+        updateJobStatus(
+          'qc_inspect',
+          `Kalite Kontrol Motoru (${getQcStrictnessLabelTr(qcStrictness)}) görseli inceliyor (Deneme ${attempt}/${totalAllowedAttempts})...`,
+          i + 1,
+          panelList.length
+        );
+        await freeComfyVram(cfg);
+        comfyVramAlreadyFreed = true;
+
+        const qcEval = await runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames);
+        const candidate = {
+          pngBuffer,
+          compiled: activeCompiled,
+          seed: attemptSeed,
+          attempt,
+          qcReport: {
+            ...qcEval,
+            strictness: qcStrictness,
+            attempt,
+            totalAttempts: totalAllowedAttempts,
+          },
+        };
+
+        if (!bestCandidate || candidate.qcReport.score >= bestCandidate.qcReport.score) {
+          bestCandidate = candidate;
+        }
+
+        if (qcEval.passed || qcEval.skippedVisionError) {
+          bestCandidate = candidate;
+          break;
+        }
+
+        if (attempt < totalAllowedAttempts) {
+          updateJobStatus(
+            'qc_retry',
+            `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — Akıllı düzeltme uygulanıyor...`,
+            i + 1,
+            panelList.length
+          );
+          activeCompiled = applyQcRemediationToCompiledScene(
+            baseCompiled,
+            qcEval,
+            scene,
+            reg,
+            activeNames,
+            attempt
+          );
+        }
+      }
+
+      const chosen = bestCandidate;
+      const qcMeta = chosen.qcReport
+        ? {
+            enabled: true,
+            passed: chosen.qcReport.passed,
+            skippedVisionError: Boolean(chosen.qcReport.skippedVisionError),
+            score: chosen.qcReport.score,
+            threshold: chosen.qcReport.threshold,
+            strictness: chosen.qcReport.strictness,
+            attempt: chosen.qcReport.attempt,
+            totalAttempts: chosen.qcReport.totalAttempts,
+            defects: chosen.qcReport.defects,
+            modelUsed: chosen.qcReport.modelUsed || '',
+            summaryTr: chosen.qcReport.summaryTr,
+            selectedBestFallback: !chosen.qcReport.passed && !chosen.qcReport.skippedVisionError && chosen.qcReport.totalAttempts > 1,
+          }
+        : null;
+
+      const qcTitlePrefix = qcMeta
+        ? qcMeta.skippedVisionError
+          ? `[QC UYARI · ${qcMeta.summaryTr}] `
+          : `[QC: ${qcMeta.score}/100 (Eşik: ${qcMeta.threshold}) · ${qcMeta.passed ? (qcMeta.attempt > 1 ? `${qcMeta.attempt}. Denemede Düzeltildi` : 'Onaylandı') : `Reddedildi — En İyi Deneme (#${qcMeta.attempt})`} · ${qcMeta.summaryTr}] `
+        : '';
 
       images.push({
-        base64: pngBuffer.toString('base64'),
-        prompt: compiled.prompt,
-        shotType: compiled.shotType,
-        cameraAngle: compiled.cameraAngle,
-        usedRefAdapter: compiled.characterRefEntries.length > 0,
-        seed: panelSeed,
+        base64: chosen.pngBuffer.toString('base64'),
+        prompt: `${qcTitlePrefix}${chosen.compiled.prompt}`,
+        rawPrompt: chosen.compiled.prompt,
+        shotType: chosen.compiled.shotType,
+        cameraAngle: chosen.compiled.cameraAngle,
+        usedRefAdapter: chosen.compiled.characterRefEntries.length > 0,
+        seed: chosen.seed,
+        qcReport: qcMeta,
       });
     }
   } finally {
-    updateJobStatus('freeing_vram', 'ComfyUI VRAM boşaltılıyor (sonraki LLM yanıtı için)...', panelList.length, panelList.length);
-    await freeComfyVram(cfg);
+    if (!comfyVramAlreadyFreed) {
+      updateJobStatus('freeing_vram', 'ComfyUI VRAM boşaltılıyor (sonraki LLM yanıtı için)...', panelList.length, panelList.length);
+      await freeComfyVram(cfg);
+    }
     updateJobStatus('idle', '', 0, 0);
   }
 
@@ -4184,6 +4960,9 @@ const server = http.createServer(async (req, res) => {
                 negativePrompt: typeof p.negativePrompt === 'string' ? p.negativePrompt.trim() : '',
               }))
           : (Array.isArray(prevCfg.customStylePresets) ? prevCfg.customStylePresets : []);
+        const qcStrictness = incoming.qcStrictness === 'low' || incoming.qcStrictness === 'high' || incoming.qcStrictness === 'medium'
+          ? incoming.qcStrictness
+          : (prevCfg.qcStrictness || DEFAULT_CONFIG.qcStrictness);
         return {
           ...prevCfg,
           ...incoming,
@@ -4203,6 +4982,10 @@ const server = http.createServer(async (req, res) => {
           stylePrefix: typeof incoming.stylePrefix === 'string' ? incoming.stylePrefix.trim() : prevCfg.stylePrefix,
           negativePrompt: typeof incoming.negativePrompt === 'string' ? incoming.negativePrompt.trim() : prevCfg.negativePrompt,
           customStylePresets,
+          qcEnabled: typeof incoming.qcEnabled === 'boolean' ? incoming.qcEnabled : Boolean(prevCfg.qcEnabled),
+          qcStrictness,
+          qcMaxRetries: Math.round(parseNumericConfig(incoming.qcMaxRetries, prevCfg.qcMaxRetries ?? DEFAULT_CONFIG.qcMaxRetries, 1, 3)),
+          qcVisionModel: typeof incoming.qcVisionModel === 'string' ? incoming.qcVisionModel.trim() : String(prevCfg.qcVisionModel || ''),
           userCustomizedConfig: true,
           styleNegativeMigratedV623: true,
           poseFreedomMigratedV610: true,

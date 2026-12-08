@@ -17,6 +17,7 @@ import {
   Shirt,
   Terminal,
   Trash2,
+  UploadCloud,
   User,
 } from 'lucide-react';
 import type {
@@ -119,7 +120,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.2.6 (0.0.0.0 Yerel Ağ Desteği, ComfyUI Doğrudan Python Başlatma & Otomatik Yeniden Başlatma · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.6.0 (0.0.0.0 Ağ Desteği, ComfyUI VRAM Rezervli Başlatma & Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -127,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.2.6 (1-4 Karakter Senkronu & Anti-Clone Kilidi, Boy Hiyerarşisi, Gereksiz Referans Çizimi Önleyici & Kompakt Prompt · :3847)',
+    role: 'Yerel Sidecar v6.6.0 (VRAM Sızıntı Koruması, Dinamik Çözünürlük, Çalışan VLM Kalite Kontrol Motoru & Katı Rubrik · :3847)',
     changed: true,
   },
   {
@@ -135,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Yerleşik Canlı Web Kasa & Motor Ayar Arayüzü v6.2.6 (:3847)',
+    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.6.0 (:3847)',
     changed: true,
   },
   {
@@ -167,7 +168,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.3.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.4.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +192,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.3.0 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v6.4.0 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -199,7 +200,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.3.0',
+    role: 'Eklenti Bildirimi v6.4.0',
     changed: true,
   },
   {
@@ -547,6 +548,25 @@ export default function App() {
   const [pkgPreview, setPkgPreview] = useState<string>('');
   const [stRootPath, setStRootPath] = useState('E:\\AIMODEL\\SillyTavern');
   const [githubRepo, setGithubRepo] = useState('kaygulugelmis-dev/RPGWEBTOON');
+  const [ghToken, setGhToken] = useState(() => {
+    try {
+      return (typeof window !== 'undefined' && window.localStorage?.getItem('webtoon_rpg_gh_token')) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showGhToken, setShowGhToken] = useState(false);
+  const [ghBranch, setGhBranch] = useState('main');
+  const [ghCommitMsg, setGhCommitMsg] = useState('');
+  const [ghPushing, setGhPushing] = useState(false);
+  const [ghPushResult, setGhPushResult] = useState<{
+    ok: boolean;
+    commitUrl?: string;
+    commitSha?: string;
+    filesCount?: number;
+    error?: string;
+  } | null>(null);
+
   const [zipDownloading, setZipDownloading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -795,6 +815,48 @@ export default function App() {
       setNewOutfitForms((prev) => ({ ...prev, [charName]: { label: '', pieces: '' } }));
     } finally {
       setBusyAssetKey(null);
+    }
+  };
+
+  const handleDirectGithubPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ghToken.trim()) {
+      setGhPushResult({ ok: false, error: 'GitHub Personal Access Token gereklidir.' });
+      return;
+    }
+    setGhPushing(true);
+    setGhPushResult(null);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('webtoon_rpg_gh_token', ghToken.trim());
+      }
+      const res = await fetch('/api/github/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: githubRepo.trim(),
+          branch: ghBranch.trim() || 'main',
+          token: ghToken.trim(),
+          commitMessage: ghCommitMsg.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGhPushResult({ ok: false, error: data?.error || `HTTP ${res.status} hatası` });
+      } else {
+        setGhPushResult({
+          ok: true,
+          commitUrl: data.commitUrl,
+          commitSha: data.commitSha,
+          filesCount: data.filesCount,
+        });
+        await loadState();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGhPushResult({ ok: false, error: msg });
+    } finally {
+      setGhPushing(false);
     }
   };
 
@@ -1235,6 +1297,131 @@ export default function App() {
                     {copiedKey === 'ps-script' ? 'Script Kopyalandı' : 'PowerShell Komutu'}
                   </button>
                 </div>
+              </div>
+
+              {/* 1-Click Direct GitHub Push Panel (Bypasses AI Studio toolbar push button issues) */}
+              <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <UploadCloud className="h-4 w-4 text-sky-400" />
+                    <span className="text-xs font-semibold text-white">
+                      GitHub&apos;a Doğrudan Push Et (AI Studio Butonu Basmıyorsa Tek Tıkla Çözüm)
+                    </span>
+                    <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
+                      v6.6.0
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    AI Studio üst barındaki GitHub butonu devre dışı kalsa bile REST API ile doğrudan commit atar.
+                  </p>
+                </div>
+
+                <form onSubmit={handleDirectGithubPush} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                  <div className="md:col-span-4 space-y-1">
+                    <label htmlFor="gh-token-input" className="block text-[11px] font-medium text-slate-300">
+                      GitHub Personal Access Token (PAT)
+                    </label>
+                    <div className="relative flex items-center">
+                      <input
+                        id="gh-token-input"
+                        type={showGhToken ? 'text' : 'password'}
+                        placeholder="ghp_... veya github_pat_..."
+                        value={ghToken}
+                        onChange={(e) => setGhToken(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 pr-9 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowGhToken(!showGhToken)}
+                        className="absolute right-2 text-slate-400 hover:text-slate-200"
+                        title={showGhToken ? 'Gizle' : 'Göster'}
+                      >
+                        {showGhToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-2 space-y-1">
+                    <label htmlFor="gh-branch-input" className="block text-[11px] font-medium text-slate-300">
+                      Dal (Branch)
+                    </label>
+                    <input
+                      id="gh-branch-input"
+                      type="text"
+                      value={ghBranch}
+                      onChange={(e) => setGhBranch(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-3 space-y-1">
+                    <label htmlFor="gh-commit-msg-input" className="block text-[11px] font-medium text-slate-300">
+                      Özel Commit Mesajı (İsteğe bağlı)
+                    </label>
+                    <input
+                      id="gh-commit-msg-input"
+                      type="text"
+                      placeholder="Release v6.6.0 — VRAM leak fix & QC rubric"
+                      value={ghCommitMsg}
+                      onChange={(e) => setGhCommitMsg(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={ghPushing || !ghToken.trim()}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors cursor-pointer"
+                    >
+                      {ghPushing ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          GitHub&apos;a Yükleniyor...
+                        </>
+                      ) : (
+                        <>
+                          <UploadCloud className="h-3.5 w-3.5" />
+                          GitHub&apos;a Pushla (v6.6.0)
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+
+                {ghPushResult && (
+                  <div
+                    className={`rounded-lg px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      ghPushResult.ok
+                        ? 'border border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
+                        : 'border border-rose-500/30 bg-rose-950/30 text-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {ghPushResult.ok ? (
+                        <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <span className="font-semibold text-rose-400">Hata:</span>
+                      )}
+                      <span>
+                        {ghPushResult.ok
+                          ? `Başarılı! ${ghPushResult.filesCount || 30} dosya ${githubRepo}@${ghBranch} dalına aktarıldı (${ghPushResult.commitSha?.slice(0, 7)}).`
+                          : ghPushResult.error}
+                      </span>
+                    </div>
+                    {ghPushResult.ok && ghPushResult.commitUrl && (
+                      <a
+                        href={ghPushResult.commitUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-sky-400 hover:text-sky-300 underline"
+                      >
+                        Commiti Görüntüle
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-slate-800 pt-4 space-y-2.5">
@@ -1840,9 +2027,9 @@ export default function App() {
                       useTurboLora: false,
                       turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
                       auraFlowShift: 3.0,
-                      steps: 35,
-                      refSheetSteps: 30,
-                      cfg: 5.0,
+                      steps: 28,
+                      refSheetSteps: 24,
+                      cfg: 4.5,
                       samplerName: 'euler',
                       scheduler: 'simple',
                     })
@@ -1894,9 +2081,9 @@ export default function App() {
                       useTurboLora: false,
                       turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
                       auraFlowShift: 3.0,
-                      steps: 35,
-                      refSheetSteps: 30,
-                      cfg: 5.0,
+                      steps: 28,
+                      refSheetSteps: 24,
+                      cfg: 4.5,
                       samplerName: 'euler',
                       scheduler: 'simple',
                     })
@@ -2064,9 +2251,9 @@ export default function App() {
                           setConfig({
                             ...config,
                             useTurboLora: on,
-                            steps: on ? 8 : 35,
-                            refSheetSteps: on ? 8 : 30,
-                            cfg: on ? 1.0 : 5.0,
+                            steps: on ? 8 : 28,
+                            refSheetSteps: on ? 8 : 24,
+                            cfg: on ? 1.0 : 4.5,
                           });
                         }}
                       />
@@ -2083,7 +2270,7 @@ export default function App() {
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
                     <p className="text-[11px] text-slate-500">
-                      Varsayılan mod Standart 35 adım / CFG 5.0 (negatif prompt tam aktif). Hız için 8-Adım Turbo LoRA açılabilir.
+                      Varsayılan mod Standart 28 adım / CFG 4.5 (negatif prompt tam aktif, çoklu karakterde otomatik 24 adım / CFG 4.2). Hız için 8-Adım Turbo LoRA açılabilir.
                     </p>
                   </div>
 
@@ -2173,6 +2360,62 @@ export default function App() {
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                       />
                     </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 border border-sky-500/35 rounded-xl bg-[#111620] p-5 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Otomatik Görsel Kalite Kontrol (QC) Motoru</h2>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. Kontrolden geçmezse tespit edilen hataya göre promptu düzeltip yeni seed ile tekrar üretim emri verir.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-sky-500/45 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.qcEnabled)}
+                      onChange={(e) => setConfig({ ...config, qcEnabled: e.target.checked })}
+                    />
+                    Kalite Kontrol Motoru Aktif
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-slate-400">Kontrol Sertlik Seviyesi</label>
+                    <select
+                      value={config.qcStrictness || 'medium'}
+                      onChange={(e) => setConfig({ ...config, qcStrictness: e.target.value as EngineConfig['qcStrictness'] })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                    >
+                      <option value="low">Düşük · Esnek (Eşik: 60/100 · Ufak hatalara onay verir)</option>
+                      <option value="medium">Orta · Dengeli (Eşik: 75/100 · Önerilen)</option>
+                      <option value="high">Yüksek · Titiz (Eşik: 88/100 · El/parmak dahil sıkı kontrol)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-400">Maksimum Yeniden Üretim Hakkı</label>
+                    <select
+                      value={config.qcMaxRetries ?? 1}
+                      onChange={(e) => setConfig({ ...config, qcMaxRetries: Number(e.target.value) })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                    >
+                      <option value={1}>1 Tekrar (En Hızlı · Maks. 2 Deneme)</option>
+                      <option value={2}>2 Tekrar (Dengeli · Maks. 3 Deneme)</option>
+                      <option value={3}>3 Tekrar (Maksimum Kalite · Maks. 4 Deneme)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-400">Özel Vision (VLM) Model Adı (İsteğe Bağlı)</label>
+                    <input
+                      type="text"
+                      value={config.qcVisionModel || ''}
+                      onChange={(e) => setConfig({ ...config, qcVisionModel: e.target.value })}
+                      placeholder="Boşsa ana LM Studio modeli kullanılır"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                    />
                   </div>
                 </div>
               </div>

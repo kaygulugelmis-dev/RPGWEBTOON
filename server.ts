@@ -705,9 +705,233 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.6.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
+  });
+
+  app.post('/api/github/push', async (req, res) => {
+    try {
+      const rawRepo = String(req.body?.repo || 'kaygulugelmis-dev/RPGWEBTOON')
+        .trim()
+        .replace(/^https?:\/\/github\.com\//i, '')
+        .replace(/\.git$/i, '')
+        .replace(/^\/+|\/+$/g, '');
+      const [owner = '', repoName = ''] = rawRepo.split('/');
+      const branch = String(req.body?.branch || 'main').trim() || 'main';
+      const token = String(req.body?.token || '').trim();
+      const customMessage = String(req.body?.commitMessage || '').trim();
+
+      if (!owner || !repoName) {
+        res.status(400).json({ error: 'Geçerli bir GitHub depo adı girin (ör. kaygulugelmis-dev/RPGWEBTOON).' });
+        return;
+      }
+      if (!token) {
+        res.status(400).json({ error: 'GitHub Personal Access Token (ghp_... veya github_pat_...) gerekli.' });
+        return;
+      }
+
+      const pkgDir = path.join(__dirname, 'public', 'st-package');
+      let pkgVersion = '6.6.0';
+      try {
+        const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
+        if (vParsed?.version) pkgVersion = String(vParsed.version);
+      } catch {
+        // default 6.6.0
+      }
+
+      const commitMessage = customMessage || `Release v${pkgVersion} — VRAM leak fix, working VLM Quality Control & 1-click GitHub sync`;
+
+      const packageFileNames = [
+        'tek_tikla_kurulum.cmd',
+        'WebtoonRPG_Launcher.cmd',
+        'github_yayinla.cmd',
+        'baslat.bat',
+        'launcher.mjs',
+        'launcher-host.cs',
+        'sidecar-server.mjs',
+        'sidecar-ui.mjs',
+        'merge-st-settings.mjs',
+        'version.json',
+        '.gitignore',
+        'index.js',
+        'manifest.json',
+        'settings.json',
+        'RPG.json',
+        'Default.json',
+        'qwen21.json',
+        'anima.json',
+      ];
+
+      const rootProjectFiles = [
+        'package.json',
+        'tsconfig.json',
+        'vite.config.ts',
+        'index.html',
+        'metadata.json',
+        'PROJECT_GUIDE.md',
+        '.gitignore',
+        'server.ts',
+        'src/main.tsx',
+        'src/App.tsx',
+        'src/index.css',
+        'src/shared/rpgEngine.ts',
+      ];
+
+      const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; content: string }> = [];
+
+      for (const relPath of rootProjectFiles) {
+        const full = path.join(__dirname, relPath);
+        if (fs.existsSync(full)) {
+          treeItems.push({
+            path: relPath.replace(/\\/g, '/'),
+            mode: '100644',
+            type: 'blob',
+            content: fs.readFileSync(full, 'utf8'),
+          });
+        }
+      }
+
+      for (const filename of packageFileNames) {
+        const full = path.join(pkgDir, filename);
+        if (!fs.existsSync(full)) continue;
+        let content = fs.readFileSync(full, 'utf8');
+        if (filename === 'version.json') {
+          try {
+            const vObj = JSON.parse(content);
+            vObj.defaultRepoOwner = owner;
+            vObj.defaultRepoName = repoName;
+            content = JSON.stringify(vObj, null, 2) + '\n';
+          } catch {
+            // keep as is
+          }
+        }
+        treeItems.push({
+          path: `public/st-package/${filename}`,
+          mode: '100644',
+          type: 'blob',
+          content,
+        });
+      }
+
+      const ghHeaders = {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'WebtoonRPG-Studio-Publisher',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+
+      const apiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
+
+      // 1. Get current branch HEAD ref
+      let targetBranch = branch;
+      let refRes = await fetch(`${apiBase}/git/ref/heads/${encodeURIComponent(targetBranch)}`, { headers: ghHeaders });
+      if (refRes.status === 404 && targetBranch === 'main') {
+        const masterRes = await fetch(`${apiBase}/git/ref/heads/master`, { headers: ghHeaders });
+        if (masterRes.ok) {
+          refRes = masterRes;
+          targetBranch = 'master';
+        }
+      }
+
+      if (!refRes.ok) {
+        const errBody = await refRes.text().catch(() => '');
+        res.status(refRes.status).json({
+          error: `GitHub dalı okunamadı (${owner}/${repoName}@${targetBranch} · HTTP ${refRes.status}). Token yetkilerini (repo / contents:write) ve depo adını kontrol edin. Detay: ${errBody.slice(0, 180)}`,
+        });
+        return;
+      }
+
+      const refData = (await refRes.json()) as { object?: { sha?: string } };
+      const headCommitSha = String(refData?.object?.sha || '').trim();
+      if (!headCommitSha) {
+        res.status(500).json({ error: 'GitHub HEAD commit SHA alınamadı.' });
+        return;
+      }
+
+      // 2. Get base tree SHA from current HEAD commit
+      const commitRes = await fetch(`${apiBase}/git/commits/${headCommitSha}`, { headers: ghHeaders });
+      if (!commitRes.ok) {
+        const errBody = await commitRes.text().catch(() => '');
+        res.status(commitRes.status).json({ error: `GitHub mevcut commit okunamadı: ${errBody.slice(0, 180)}` });
+        return;
+      }
+      const commitData = (await commitRes.json()) as { tree?: { sha?: string } };
+      const baseTreeSha = String(commitData?.tree?.sha || '').trim();
+
+      // 3. Create new Git tree with all updated files
+      const treeRes = await fetch(`${apiBase}/git/trees`, {
+        method: 'POST',
+        headers: ghHeaders,
+        body: JSON.stringify({
+          base_tree: baseTreeSha,
+          tree: treeItems,
+        }),
+      });
+      if (!treeRes.ok) {
+        const errBody = await treeRes.text().catch(() => '');
+        res.status(treeRes.status).json({ error: `GitHub tree oluşturulamadı (HTTP ${treeRes.status}): ${errBody.slice(0, 200)}` });
+        return;
+      }
+      const treeData = (await treeRes.json()) as { sha?: string };
+      const newTreeSha = String(treeData?.sha || '').trim();
+
+      // 4. Create commit
+      const newCommitRes = await fetch(`${apiBase}/git/commits`, {
+        method: 'POST',
+        headers: ghHeaders,
+        body: JSON.stringify({
+          message: commitMessage,
+          tree: newTreeSha,
+          parents: [headCommitSha],
+        }),
+      });
+      if (!newCommitRes.ok) {
+        const errBody = await newCommitRes.text().catch(() => '');
+        res.status(newCommitRes.status).json({ error: `GitHub commit oluşturulamadı (HTTP ${newCommitRes.status}): ${errBody.slice(0, 200)}` });
+        return;
+      }
+      const newCommitData = (await newCommitRes.json()) as { sha?: string; html_url?: string };
+      const newCommitSha = String(newCommitData?.sha || '').trim();
+
+      // 5. Update branch reference
+      const updateRefRes = await fetch(`${apiBase}/git/refs/heads/${encodeURIComponent(targetBranch)}`, {
+        method: 'PATCH',
+        headers: ghHeaders,
+        body: JSON.stringify({
+          sha: newCommitSha,
+          force: false,
+        }),
+      });
+      if (!updateRefRes.ok) {
+        const errBody = await updateRefRes.text().catch(() => '');
+        res.status(updateRefRes.status).json({ error: `GitHub branch ref güncellenemedi (HTTP ${updateRefRes.status}): ${errBody.slice(0, 200)}` });
+        return;
+      }
+
+      const db = ensureDb();
+      appendLog(
+        db,
+        'GitHub Push',
+        `v${pkgVersion} (${treeItems.length} dosya) doğrudan ${owner}/${repoName}@${targetBranch} deposuna pushlandı (${newCommitSha.slice(0, 7)}).`,
+        'ok'
+      );
+      saveDb(db);
+
+      res.json({
+        ok: true,
+        version: pkgVersion,
+        repo: `${owner}/${repoName}`,
+        branch: targetBranch,
+        commitSha: newCommitSha,
+        commitUrl: `https://github.com/${owner}/${repoName}/commit/${newCommitSha}`,
+        filesCount: treeItems.length,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `GitHub push hatası: ${msg}` });
+    }
   });
 
   app.use('/st-package', express.static(path.join(__dirname, 'public', 'st-package')));

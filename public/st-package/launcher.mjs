@@ -39,8 +39,8 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.3.0',
-      releasedAt: '2026-12-07',
+      version: '6.6.0',
+      releasedAt: '2026-12-08',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
       defaultBranch: 'main',
@@ -511,6 +511,10 @@ function parseComfyBatLaunch(batText, scriptDir, comfyDir) {
     if (!postArgs.some((a) => /^--enable-cors-header(?:=|$)/i.test(a))) {
       postArgs.push('--enable-cors-header', '*');
     }
+    if (!postArgs.some((a) => /^--(reserve-vram|lowvram|novram)(?:=|$)/i.test(a))) {
+      // Reserve 3.5 GB VRAM headroom so 16GB GPUs (e.g. RTX 5080) immediately offload the 8.7 GB Qwen3-VL-8B text encoder before loading the 7.12 GB Qwen-Image-2.1 UNet!
+      postArgs.push('--reserve-vram', '3.5');
+    }
 
     const portableRoot = path.basename(path.dirname(mainPy)).toLowerCase() === 'comfyui'
       ? path.dirname(path.dirname(mainPy))
@@ -607,9 +611,14 @@ async function startService(id) {
       });
     } else if (process.platform === 'win32' && /\.(bat|cmd)$/i.test(scriptFull)) {
       const hasCorsFlag = /--enable-cors-header/i.test(batText);
-      const rawCmd = hasCorsFlag
-        ? `"call "${scriptFull}""`
-        : `"call "${scriptFull}" --enable-cors-header "*""`;
+      const hasReserveFlag = /--(reserve-vram|lowvram)/i.test(batText);
+      const extraFlags = [
+        !hasCorsFlag ? '--enable-cors-header "*"' : '',
+        !hasReserveFlag ? '--reserve-vram 3.5' : '',
+      ].filter(Boolean).join(' ');
+      const rawCmd = extraFlags
+        ? `"call "${scriptFull}" ${extraFlags}"`
+        : `"call "${scriptFull}""`;
       appendServiceLog('comfyui', `Batch betiği başlatılıyor (cmd.exe): ${scriptFull} (cwd=${comfyCwd})`);
       child = spawn('cmd.exe', ['/d', '/s', '/c', rawCmd], {
         cwd: comfyCwd,
@@ -621,8 +630,8 @@ async function startService(id) {
     } else if (/\.py$/i.test(scriptFull)) {
       const pyWin = path.join(comfyCwd, 'python_embeded', 'python.exe');
       const pyCmd = fs.existsSync(pyWin) ? pyWin : 'python';
-      appendServiceLog('comfyui', `Python betiği başlatılıyor: "${pyCmd}" "${scriptFull}" --enable-cors-header *`);
-      child = spawn(pyCmd, [scriptFull, '--enable-cors-header', '*'], {
+      appendServiceLog('comfyui', `Python betiği başlatılıyor: "${pyCmd}" "${scriptFull}" --enable-cors-header * --reserve-vram 3.5`);
+      child = spawn(pyCmd, [scriptFull, '--enable-cors-header', '*', '--reserve-vram', '3.5'], {
         cwd: comfyCwd,
         env: { ...process.env, PYTHONUNBUFFERED: '1' },
         windowsHide: true,

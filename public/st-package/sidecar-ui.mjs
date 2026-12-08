@@ -400,7 +400,7 @@ export function renderSidecarHtml() {
             <input type="number" step="1" name="refSheetSteps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            CFG (Standart: 5.0 · Turbo: 1.0)
+            CFG (Standart: 4.5 · Turbo: 1.0)
             <input type="number" step="any" name="cfg" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
@@ -437,6 +437,42 @@ export function renderSidecarHtml() {
             Anima Ref LoRA (Yalnızca Anima Modu)
             <input name="refAdapterLora" class="input mono" />
           </label>
+        </div>
+        <div style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
+          <div class="toolbar">
+            <div>
+              <strong style="font-size:13px;color:#fff;">Otomatik Görsel Kalite Kontrol (QC) Motoru</strong>
+              <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
+                Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. Kontrolden geçemezse tespit edilen hataya göre promptu düzeltip yeni seed ile tekrar üretim emri verir.
+              </p>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.14);border:1px solid rgba(14,165,233,0.45);padding:6px 12px;border-radius:8px;">
+              <input type="checkbox" name="qcEnabled" />
+              <span>Kalite Kontrol Motoru Aktif</span>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+              Kontrol Sertlik Seviyesi
+              <select name="qcStrictness" class="input">
+                <option value="low">Düşük · Esnek (Eşik: 60/100 · Ufak hatalara onay verir)</option>
+                <option value="medium">Orta · Dengeli (Eşik: 75/100 · Önerilen)</option>
+                <option value="high">Yüksek · Titiz (Eşik: 88/100 · El/parmak dahil sıkı kontrol)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+              Maksimum Yeniden Üretim Hakkı
+              <select name="qcMaxRetries" class="input mono">
+                <option value="1">1 Tekrar (En Hızlı · Maks. 2 Deneme)</option>
+                <option value="2">2 Tekrar (Dengeli · Maks. 3 Deneme)</option>
+                <option value="3">3 Tekrar (Maksimum Kalite · Maks. 4 Deneme)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+              Özel Vision (VLM) Model Adı (İsteğe Bağlı)
+              <input name="qcVisionModel" class="input mono" placeholder="Boşsa ana LM Studio modeli kullanılır" />
+            </label>
+          </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
           <div class="toolbar">
@@ -679,7 +715,7 @@ export function renderSidecarHtml() {
               { title: 'TextEncodeQwenImage21 Düğümü', ok: Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus), detail: d.hasQwen21Encoder ? 'Yerel Qwen-Image-2.1 Omni düğümü aktif' : (d.hasQwenEditPlus ? 'Yedek TextEncodeQwenImageEditPlus aktif (ComfyUI güncellemeniz önerilir)' : 'Eksik: ComfyUI sürümünü güncelleyin') },
               { title: 'Qwen-Image-2.1 UNet', ok: d.unetMatched && !/\.gguf$/i.test(d.resolvedUnet || ''), detail: d.unetMatched ? ('Eşleşti: ' + (d.resolvedUnet || '') + (/\.gguf$/i.test(d.resolvedUnet || '') ? ' (UYARI: ComfyUI-GGUF qwen_image21 hatası verir — FP8-comfy.safetensors önerilir)' : '')) : 'Bulunamadı (models/diffusion_models/)' },
               { title: 'Qwen3-VL 8B CLIP & 2.1 VAE', ok: Boolean(d.clipMatched && d.vaeMatched), detail: 'CLIP: ' + (d.clipMatched ? d.resolvedClip : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? d.resolvedVae : 'Eksik') },
-              { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 35 adım / CFG 5.0 standart kalite kullanılır)' }
+              { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 28 adım / CFG 4.5 standart kalite kullanılır)' }
             ]
           : [
               { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
@@ -962,9 +998,9 @@ export function renderSidecarHtml() {
             form.elements.vaeName.value = 'qwen_image_2.1_vae_bf16.safetensors';
             form.elements.turboLoraName.value = 'chatrlabs-omni-turbo-8step-fp32.safetensors';
             form.elements.useTurboLora.checked = key === 'qwen_nvfp4';
-            form.elements.steps.value = key === 'qwen_nvfp4' ? 8 : 35;
-            form.elements.refSheetSteps.value = key === 'qwen_nvfp4' ? 8 : 30;
-            form.elements.cfg.value = key === 'qwen_nvfp4' ? 1.0 : 5.0;
+            form.elements.steps.value = key === 'qwen_nvfp4' ? 8 : 28;
+            form.elements.refSheetSteps.value = key === 'qwen_nvfp4' ? 8 : 24;
+            form.elements.cfg.value = key === 'qwen_nvfp4' ? 1.0 : 4.5;
             form.elements.samplerName.value = 'euler';
             form.elements.scheduler.value = 'simple';
           } else if (key === 'anima') {
@@ -989,10 +1025,10 @@ export function renderSidecarHtml() {
           const form = document.getElementById('settings-form');
           if (!form || form.elements.engineMode.value === 'anima') return;
           const on = Boolean(turboCheckbox.checked);
-          form.elements.steps.value = on ? 8 : 35;
-          form.elements.refSheetSteps.value = on ? 8 : 30;
-          form.elements.cfg.value = on ? 1.0 : 5.0;
-          showToast(on ? 'Turbo 8 adım / CFG 1.0 seçildi — Kaydetmeyi unutmayın' : 'Standart 35 adım / CFG 5.0 (negatif prompt aktif) seçildi — Kaydetmeyi unutmayın');
+          form.elements.steps.value = on ? 8 : 28;
+          form.elements.refSheetSteps.value = on ? 8 : 24;
+          form.elements.cfg.value = on ? 1.0 : 4.5;
+          showToast(on ? 'Turbo 8 adım / CFG 1.0 seçildi — Kaydetmeyi unutmayın' : 'Standart 28 adım / CFG 4.5 (negatif prompt aktif) seçildi — Kaydetmeyi unutmayın');
         });
       }
 
@@ -1002,13 +1038,14 @@ export function renderSidecarHtml() {
         const saveBtns = Array.from(form.querySelectorAll('.settings-save-btn'));
         const statusEl = document.getElementById('settings-save-status');
         const fd = new FormData(form);
-        const numericKeys = ['steps', 'refSheetSteps', 'cfg', 'auraFlowShift', 'refEnd', 'refStrengthIntact', 'refStrengthModified', 'refGuidanceIntact', 'refGuidanceModified'];
+        const numericKeys = ['steps', 'refSheetSteps', 'cfg', 'auraFlowShift', 'refEnd', 'refStrengthIntact', 'refStrengthModified', 'refGuidanceIntact', 'refGuidanceModified', 'qcMaxRetries'];
         const payload = {
           useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked),
+          qcEnabled: Boolean(form.elements.qcEnabled && form.elements.qcEnabled.checked),
           customStylePresets: Array.isArray(state.config && state.config.customStylePresets) ? state.config.customStylePresets : []
         };
         fd.forEach((val, key) => {
-          if (key === 'useTurboLora') return;
+          if (key === 'useTurboLora' || key === 'qcEnabled') return;
           if (numericKeys.includes(key)) {
             const parsed = Number(String(val ?? '').trim().replace(',', '.'));
             if (Number.isFinite(parsed)) payload[key] = parsed;
