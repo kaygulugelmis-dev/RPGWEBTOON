@@ -120,7 +120,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.11.0 (Hata Ayıklama & Prompt Müfettişi, AI Kanıt Paketi, 0.0.0.0 Ağ Desteği · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.12.0 (Hata Ayıklama & Prompt Müfettişi, AI Kanıt Paketi, 0.0.0.0 Ağ Desteği · :3848)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.11.0 (Son 50 Üretim Prompt/QC İz Kayıtçısı, Qwen Doğrudan Görsel Düzenleme QC · :3847)',
+    role: 'Yerel Sidecar v6.12.0 (Anti-Klon Prompt İzolasyonu, Referans Destekli QC Edit & Ping-Pong Kırıcı · :3847)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.11.0 (:3847)',
+    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.12.0 (:3847)',
     changed: true,
   },
   {
@@ -1321,7 +1321,7 @@ export default function App() {
                       ✓ Entegre Token Aktif
                     </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v6.11.0
+                      v6.12.0
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1377,7 +1377,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v6.11.0 — Launcher Hata Ayıklama & Prompt Müfettişi (AI Kanıt Paketi)"
+                      placeholder="Release v6.12.0 — Anti-Klon Prompt İzolasyonu & Referans Destekli QC Direct Edit"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1398,7 +1398,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v6.11.0)
+                          GitHub&apos;a Pushla (v6.12.0)
                         </>
                       )}
                     </button>

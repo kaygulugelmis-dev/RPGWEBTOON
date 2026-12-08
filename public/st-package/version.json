@@ -1,8 +1,8 @@
 {
-  "version": "6.11.0",
+  "version": "6.12.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.11.0: Launcher Hata Ayıklama & Prompt Müfettişi (AI Kanıt Paketi) — Launcher (:3848) arayüzüne yeni Hata Ayıklama sekmesi eklendi; sahne, vücut/kıyafet kartı ve tüm QC edit denemelerinin (son 50 üretim) gerçek dosya adları, modele giden birebir pozitif/negatif promptları, LLM vs. hardcode kırılımı, <image1>..4 referans slotları, VLM QC raporu ve QC edit komutları kalıcı olarak kaydedilir ve tek tıkla AI Kanıt Paketi olarak kopyalanabilir veya JSON indirilebilir."
+  "notes": "v6.12.0: Anti-Klon Prompt İzolasyonu, Referans Destekli QC Direct Edit & Ping-Pong Engelleyici — Çakışan pozlarda başka karakterin <imageN> ve saç rengi etiketinin komşu karaktere sızması engellendi; negatif prompttan hedef saç rengini baskılayan 'two blondes / two redheads' etiketleri temizlendi; kıyafet kilidi çorap/ayakkabı (4 parça) ve yetişkin yaş belirtecini koruyacak şekilde genişletildi; VLM QC Türkçe 'aynı saç rengi' tespiti ve pozitif saç koruma kilidi güçlendirildi; Qwen QC Direct Edit artık yalnızca bozuk <image1> ile değil <image2..4> gerçek karakter referans kartlarıyla kimlik onarımı yapıyor ve ping-pong tespitinde baştan temiz yeniden üretime geçiyor."
 }

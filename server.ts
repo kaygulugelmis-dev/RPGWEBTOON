@@ -735,15 +735,15 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '6.11.0';
+      let pkgVersion = '6.12.0';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
       } catch {
-        // default 6.11.0
+        // default 6.12.0
       }
 
-      const commitMessage = customMessage || `Release v${pkgVersion} — Launcher Hata Ayiklama & Prompt Mufettisi (AI Kanit Paketi)`;
+      const commitMessage = customMessage || `Release v${pkgVersion} — Anti-Klon Prompt Izolasyonu & Referans Destekli QC Direct Edit`;
 
       const packageFileNames = [
         'tek_tikla_kurulum.cmd',
