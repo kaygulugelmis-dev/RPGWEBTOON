@@ -229,10 +229,31 @@ export const DEFAULT_STYLE_PREFIX =
   'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
 
 export const DEFAULT_NEGATIVE_PROMPT =
-  'deformed anatomy, double torso, two torsos, two heads, extra head, conjoined twins, siamese twins, multiple poses of same character, extra arms, extra legs, three legs, extra limbs, three arms, extra hands, extra fingers, missing fingers, bad hands, mutated limbs, fused limbs, twisted neck, backwards head, backwards torso, contorted spine, dislocated shoulders, impossible pose, blurry, low quality, watermark, text, signature, duplicate person, collage, split screen';
+  'deformed anatomy, double torso, extra head, extra arms, extra legs, extra limbs, extra fingers, missing fingers, bad hands, fused limbs, twisted neck, backwards head, duplicate person, cloned character, blurry, low quality, watermark, text, signature, collage, split screen';
 
 export const SCENE_POSE_BLEED_NEGATIVE_TAGS =
-  'character sheet, turnaround, two views, split screen, standing straight, rigid pose, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, blank white wall, seamless studio backdrop, mugshot, staring at camera, symmetrical lineup, double torso, two torsos, split torso, two heads, extra head, second head, conjoined twins, siamese twins, multiple poses of same character, ghosting, upper body growing from lower body, three legs, four legs on one person, extra arms, extra legs, extra limbs, three arms, backwards head, backwards arms, dislocated shoulder, twisted neck, impossible pose, contorted anatomy';
+  'character sheet, turnaround, two views, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, mugshot, staring at camera, symmetrical lineup';
+
+export function dedupeNegativeTags(...chunks: Array<string | null | undefined>): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    for (const raw of String(chunk).split(',')) {
+      const clean = raw.replace(/\s+/g, ' ').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out.join(', ');
+}
+
+function stripTrailingPunct(text: string): string {
+  return String(text || '').replace(/[\s.,;:]+$/, '').trim();
+}
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   engineMode: 'qwen21_omni',
@@ -1568,22 +1589,25 @@ export function buildBodySheetPrompt(
   const faceDesc = normalizeAnimaFragment(charObj.base_tags || '') || bodyDesc;
   const hairPhrase = extractHairPhrase(faceDesc) || extractHairPhrase(bodyDesc);
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
-  const hairLead = hairPhrase ? ` with distinct ${hairPhrase}` : '';
-  const hairEmphasis = hairPhrase ? ` Hair MUST be rendered strictly as ${hairPhrase}.` : '';
-  const extraHairNeg = opposingHairNeg ? `, ${opposingHairNeg}` : '';
-
   const heightProfile = getCharacterHeightProfile(charObj);
 
   if (cfg.engineMode !== 'anima') {
-    const marksSentence = allMarks.length ? ` Visible permanent body marks: ${allMarks.join(', ')}.` : '';
-    const formSentence = activeForm ? ` Special physical traits: ${normalizeAnimaFragment(activeForm)}.` : '';
+    const marksSentence = allMarks.length ? ` Permanent body marks: ${allMarks.join(', ')}.` : '';
+    const formSentence = activeForm ? ` Special traits: ${normalizeAnimaFragment(activeForm)}.` : '';
+    const buildClause = bodyDesc && bodyDesc.toLowerCase() !== faceDesc.toLowerCase()
+      ? ` Body build: ${bodyDesc} (${heightProfile.refFramingHint}).`
+      : ` Proportions: ${heightProfile.refFramingHint}.`;
     const prompt = existingRefImage
-      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference of one ${noun}${hairLead} (${heightProfile.shortLabel}). Keep the exact same ${noun} from <image1> with identical face, ${hairPhrase ? `exact ${hairPhrase}` : 'hair color, hairstyle'}, eyes, skin tone, and body proportions (${heightProfile.refFramingHint}). Appearance: ${faceDesc}.${hairEmphasis} Single full-body front studio portrait, standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned, completely nude and unclothed bare skin without underwear or censoring, plain neutral light grey studio background, clean even soft studio lighting.${marksSentence}${formSentence}`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Uncensored explicit anatomical studio reference. Single full-body front studio reference portrait of one ${noun}${hairLead} (${faceDesc}, ${heightProfile.shortLabel}).${hairEmphasis} Standing naturally facing the camera with two arms relaxed at sides and two legs naturally aligned on a plain solid neutral light grey studio background with clean even soft studio lighting. Completely nude and unclothed bare skin, visible anatomically accurate nudity without any underwear or censoring. Body build: ${bodyDesc} (${heightProfile.refFramingHint}).${marksSentence}${formSentence} Single figure only, full head-to-toe framing.`;
+      ? `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Uncensored explicit anatomical studio reference of one ${noun} (${heightProfile.shortLabel}). Preserve exact face, ${hairPhrase || 'hair'}, eyes, skin tone, and body proportions from <image1>. Appearance: ${faceDesc}.${buildClause} Single full-body front studio portrait, standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence}`
+      : `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Uncensored explicit anatomical studio reference. Single full-body front portrait of one ${noun} (${faceDesc}, ${heightProfile.shortLabel}).${buildClause} Standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence} Single figure only, full head-to-toe framing.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
-      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, covered chest, covered groin, multiple views, turnaround, split screen${extraHairNeg}`,
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+        'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, covered chest, covered groin, multiple views, turnaround',
+        opposingHairNeg
+      ),
       width: 768,
       height: 1024,
       refImage: existingRefImage || null,
@@ -1598,18 +1622,21 @@ export function buildBodySheetPrompt(
     'nsfw, explicit',
     gTag,
     'solo',
-    hairPhrase,
     heightProfile.shortLabel,
-    `single character only, single full-body front studio reference portrait, standing naturally facing viewer, ${heightProfile.refFramingHint}`,
-    'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even studio lighting',
-    `a ${noun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}`,
+    `single full-body front studio reference portrait, standing naturally facing viewer, ${heightProfile.refFramingHint}`,
+    'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even lighting',
+    `a ${noun} with ${faceDesc}${bodyDesc && bodyDesc !== faceDesc ? `, ${bodyDesc}` : ''}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
     allMarks.length ? allMarks.join(', ') : '',
   ].filter(Boolean);
 
   return {
     prompt: trimPromptCleanly(parts.join(', '), 2400),
-    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen${extraHairNeg}`,
+    negativePrompt: dedupeNegativeTags(
+      cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      'clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround',
+      opposingHairNeg
+    ),
     width: 768,
     height: 1024,
     refImage: existingRefImage || null,
@@ -1641,20 +1668,23 @@ export function buildOutfitSheetPrompt(
   const heightProfile = getCharacterHeightProfile(charObj);
   const hairPhrase = extractHairPhrase(charDesc);
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
-  const extraHairNeg = opposingHairNeg ? `, ${opposingHairNeg}` : '';
   const hairLockPhrase = hairPhrase ? `exact ${hairPhrase}` : 'exact hair color and hairstyle';
   const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes';
-  const accText = outfit.accessories?.length ? `, wearing accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
-  const condText = outfit.condition_tags?.length ? `. Clothing condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
+  const accText = outfit.accessories?.length ? `, accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
+  const condText = outfit.condition_tags?.length ? `. Condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
 
   if (cfg.engineMode !== 'anima') {
     const prompt = bodyLockAnchor
-      ? `${normalizeAnimaFragment(cfg.stylePrefix)}. Edit <image1> by dressing the exact same ${noun}${hairPhrase ? ` with ${hairPhrase}` : ''} (${heightProfile.shortLabel}) from <image1> head-to-toe in this complete outfit: ${piecesText}${accText}${condText}. Strictly preserve the exact face, ${hairLockPhrase}, eye color, skin tone, and body proportions (${heightProfile.refFramingHint}) of the person in <image1> without changing their identity or darkening their hair. Single full-body front view standing straight with natural human anatomy (two arms, two legs), full head-to-toe framing showing feet/footwear on a plain neutral light grey studio background, clean even lighting, natural realistic fabric folds. Single person only, no extra variants or side views.`
-      : `${normalizeAnimaFragment(cfg.stylePrefix)}. Single full-body front studio portrait of one ${noun}${hairPhrase ? ` with distinct ${hairPhrase}` : ''} (${charDesc}, ${heightProfile.shortLabel}, ${heightProfile.refFramingHint}) wearing complete head-to-toe attire: ${piecesText}${accText}${condText}. Standing straight facing the camera with natural human anatomy, full head-to-toe framing showing feet/footwear on a plain neutral light grey studio background, clean even studio lighting. Single person only.`;
+      ? `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Edit <image1> by dressing the exact same ${noun} (${heightProfile.shortLabel}) head-to-toe in: ${piecesText}${accText}${condText}. Strictly preserve face, ${hairLockPhrase}, eye color, skin tone, and body proportions (${heightProfile.refFramingHint}) from <image1>. Single full-body front view standing straight, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting, realistic fabric folds. Single person only.`
+      : `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Single full-body front studio portrait of one ${noun} (${charDesc}, ${heightProfile.shortLabel}, ${heightProfile.refFramingHint}) wearing: ${piecesText}${accText}${condText}. Standing straight facing camera, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting. Single person only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
-      negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color${extraHairNeg}`,
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+        'nude, naked, multiple outfits, outfit variations, grid layout, turnaround, two views, changed face, different hair color',
+        opposingHairNeg
+      ),
       width: 768,
       height: 1024,
       refImage: bodyLockAnchor,
@@ -1669,16 +1699,19 @@ export function buildOutfitSheetPrompt(
     ratingTag,
     gTag,
     'solo',
-    hairPhrase,
     heightProfile.shortLabel,
-    `single character only, single full-body front view standing straight, ${heightProfile.refFramingHint}, plain solid light grey studio background, clean even lighting, full head-to-toe portrait`,
-    bodyLockAnchor ? `matching exact face, ${hairLockPhrase}, eyes and body proportions from reference image wearing one exact outfit` : '',
+    `single full-body front view standing straight, ${heightProfile.refFramingHint}, plain solid light grey studio background, clean even lighting, full head-to-toe portrait`,
+    bodyLockAnchor ? `matching exact face, ${hairLockPhrase}, eyes and body proportions from reference image` : '',
     `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${piecesText}${accText}${condText})`,
   ].filter(Boolean);
 
   return {
     prompt: trimPromptCleanly(parts.join(', '), 2400),
-    negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, alternate colors, concept sheet, crowd, multiple people${extraHairNeg}`,
+    negativePrompt: dedupeNegativeTags(
+      cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      'multiple outfits, outfit variations, grid layout, multiple views, turnaround, two views, side view, back view, palette swap, concept sheet, crowd, multiple people',
+      opposingHairNeg
+    ),
     width: 768,
     height: 1024,
     refImage: bodyLockAnchor,
@@ -1934,31 +1967,12 @@ export function buildRelativeHeightClause(activeNames: string[] = [], characters
   return `Height Scale: ${hierarchy}.`;
 }
 
-export function buildDistinctIdentityClause(
-  activeNames: string[] = [],
-  characters: Record<string, CharacterRecord> = {},
-  characterRefEntries: CharacterRefEntry[] = []
-): string {
-  if (activeNames.length < 2) return '';
-  const summaries = activeNames
-    .map((name) => {
-      const c = characters[name];
-      if (!c) return '';
-      const refIdx = characterRefEntries.findIndex((e) => e.name === name);
-      const tag = refIdx >= 0 ? ` (<image${refIdx + 1}>)` : '';
-      const hp = extractHairPhrase(c.base_tags || '') || extractHairPhrase(c.body_sheet?.body_tags || '') || 'distinct hair';
-      const { outfitLock } = extractCompactOutfitLock(c);
-      return `${name}${tag} ONLY has ${hp}${outfitLock ? ` and ${outfitLock}` : ''}`;
-    })
-    .filter(Boolean);
-  return `Identity & Outfit Separation Lock: ${summaries.join(' | ')} — NEVER copy one character's hair color, face, or clothing onto another character.`;
-}
-
 export function injectImageTokensIntoSceneText(
   text: string,
   activeNames: string[] = [],
   characterRefEntries: CharacterRefEntry[] = [],
-  characters: Record<string, CharacterRecord> = {}
+  characters: Record<string, CharacterRecord> = {},
+  excludeNames: string[] = []
 ): string {
   let out = String(text || '').trim();
   if (!out || !activeNames.length) return out;
@@ -1966,7 +1980,10 @@ export function injectImageTokensIntoSceneText(
     .replace(/\b([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+and\s+([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+are\s+both\s+/g, '$1 and $2 are each ')
     .replace(/\bboth\s+looking\b/gi, 'each looking');
 
+  const excludeSet = new Set(excludeNames.map((n) => String(n).toLowerCase()));
+
   for (const name of activeNames) {
+    if (excludeSet.has(String(name).toLowerCase())) continue;
     const refIdx = characterRefEntries.findIndex((e) => e.name === name);
     const c = characters?.[name];
     const hp = c ? extractHairPhrase(c.base_tags || '') : '';
@@ -2077,51 +2094,46 @@ function buildUnifiedScenePlacementBlock(
     for (const name of activeNames) {
       const p = placementByCanonical.get(name);
       if (!p) continue;
-      const c = characters[name];
       const refIdx = charRefEntries.findIndex((e) => e.name === name);
       const imgTag = useRefForScene && refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const hp = extractHairPhrase(c?.base_tags || '');
-      const tagMeta = [imgTag, hp].filter(Boolean).join(', ');
-      const header = `${name.replace(/_/g, ' ')}${tagMeta ? ` (${tagMeta})` : ''}`;
-      const posBound = useRefForScene
-        ? injectImageTokensIntoSceneText(p.posClean, activeNames, charRefEntries, characters)
-        : p.posClean;
-      const exprBound = useRefForScene
-        ? injectImageTokensIntoSceneText(p.exprClean, activeNames, charRefEntries, characters)
-        : p.exprClean;
+      const header = `${name.replace(/_/g, ' ')}${imgTag ? ` (${imgTag})` : ''}`;
+      const posBound = stripTrailingPunct(
+        useRefForScene ? injectImageTokensIntoSceneText(p.posClean, activeNames, charRefEntries, characters, [name]) : p.posClean
+      );
+      const exprBound = stripTrailingPunct(
+        useRefForScene ? injectImageTokensIntoSceneText(p.exprClean, activeNames, charRefEntries, characters, [name]) : p.exprClean
+      );
       const body = [posBound, exprBound].filter(Boolean).join('; ');
       perCharLines.push(`${header}: ${body}`);
     }
 
     const allCovered = placementByCanonical.size >= activeNames.length;
     const pieces: string[] = [];
-    if (boundLayout && !allCovered) {
-      pieces.push(boundLayout);
-    } else if (boundLayout && perCharLines.length >= 2) {
-      pieces.push(`Overall staging: ${boundLayout}`);
+    if (!allCovered && boundLayout) {
+      pieces.push(stripTrailingPunct(boundLayout));
     }
     if (perCharLines.length > 0) {
       pieces.push(perCharLines.join(' | '));
     }
     if (!allCovered && boundAction) {
-      pieces.push(boundAction);
+      pieces.push(stripTrailingPunct(boundAction));
     }
     if (cameraAngleKey === 'from-behind') {
       pieces.push('backs naturally facing camera looking forward into the scene');
     } else if (!allCovered && boundGaze) {
-      pieces.push(`Gaze: ${boundGaze}`);
+      pieces.push(`Gaze: ${stripTrailingPunct(boundGaze)}`);
     }
-    return `${sectionLabel} (single frozen instant — each character appears ONCE ONLY at their exact dynamic position below): ${pieces.filter(Boolean).join('. ')}.`;
+    return `${sectionLabel} (each character appears ONCE ONLY): ${pieces.filter(Boolean).join('. ')}.`;
   }
 
   const fallbackParts = [
-    boundLayout,
-    boundAction,
+    stripTrailingPunct(boundLayout),
+    stripTrailingPunct(boundAction),
     cameraAngleKey === 'from-behind'
       ? 'backs naturally facing camera looking forward into the scene'
-      : (boundGaze ? `Gaze: ${boundGaze}` : ''),
+      : (boundGaze ? `Gaze: ${stripTrailingPunct(boundGaze)}` : ''),
   ].filter(Boolean);
-  return `${sectionLabel} (single frozen instant — each character appears ONCE ONLY as staged below): ${fallbackParts.join('. ')}.`;
+  return `${sectionLabel} (each character appears ONCE ONLY): ${fallbackParts.join('. ')}.`;
 }
 
 function describeCharacterForScene(charObj: CharacterRecord, shot: ShotType): string {
@@ -2349,114 +2361,52 @@ export function buildSceneCountNegativeTags(
     }
   }
 
-  const tags: string[] = [
-    'double torso',
-    'two torsos',
-    'split torso',
-    'two heads',
-    'extra head',
-    'second head',
-    'duplicate head',
-    'conjoined twins',
-    'siamese twins',
-    'duplicate body',
-    'multiple poses of same character',
-    'ghosting',
-    'upper body growing from lower body',
-    'three legs',
-    'four legs on one person',
-    'extra arms',
-    'extra legs',
-    'three arms',
-    'backwards head',
-    'twisted neck',
-    'clone',
-    'cloned person',
-    'identical twins',
-    'same height',
-  ];
+  // Strictly count, gender-count, and anti-clone tags ONLY (base anatomy tags live in DEFAULT_NEGATIVE_PROMPT)
+  const tags: string[] = [];
 
   const total = activeNames.length;
   if (total <= 1) {
-    tags.push('2people', '3people', '4people', 'multiple people', 'two people', 'second person', 'duo', 'couple', 'crowd');
+    tags.push('2people', '3people', 'multiple people', 'second person', 'crowd');
   } else if (total === 2) {
-    tags.push(
-      '3people',
-      '4people',
-      '5people',
-      'three people',
-      'third person',
-      'extra person',
-      'crowd',
-      'identical outfits',
-      'cloned face',
-      'swapped clothes',
-      'merged heads',
-      'fused bodies',
-      'fused limbs',
-      'tangled limbs'
-    );
+    tags.push('3people', '4people', 'third person', 'extra person', 'crowd', 'identical twins', 'cloned face', 'swapped clothes', 'merged bodies');
     if (!isContact) {
-      tags.push('overlapping legs', 'tangled legs', 'intersecting limbs', 'merged legs');
+      tags.push('tangled limbs');
     }
   } else if (total === 3) {
-    tags.push(
-      '4people',
-      '5people',
-      'four people',
-      'fourth person',
-      'extra person',
-      'crowd',
-      'cloned face',
-      'cloned hair',
-      'identical girls',
-      'identical women',
-      'duplicate character',
-      'merged bodies',
-      'fused limbs'
-    );
+    tags.push('4people', '5people', 'fourth person', 'extra person', 'crowd', 'identical twins', 'cloned face', 'cloned hair', 'swapped clothes', 'merged bodies');
   } else if (total >= 4) {
-    tags.push(
-      `${total + 1}people`,
-      `${total + 2}people`,
-      'extra person',
-      'crowd',
-      'cloned face',
-      'cloned hair',
-      'duplicate character',
-      'merged bodies'
-    );
+    tags.push(`${total + 1}people`, 'extra person', 'crowd', 'identical twins', 'cloned face', 'cloned hair', 'merged bodies');
   }
 
   if (femaleCount === 0 && total > 0) {
-    tags.push('1girl', '2girls', 'woman', 'female');
+    tags.push('1girl', '2girls', 'woman');
   } else if (femaleCount === 1) {
-    tags.push('2girls', '3girls', 'multiple girls', 'two women', 'two females', 'duplicate woman', 'cloned woman');
+    tags.push('2girls', '3girls', 'two women', 'duplicate woman');
   } else if (femaleCount === 2) {
-    tags.push('3girls', '4girls', 'three girls', 'three women', 'duplicate woman', 'cloned woman', 'twin sisters', 'identical faces');
+    tags.push('3girls', '4girls', 'three women', 'duplicate woman', 'twin sisters');
   } else if (femaleCount === 3) {
-    tags.push('4girls', '5girls', 'four girls', 'duplicate woman', 'cloned woman');
+    tags.push('4girls', '5girls', 'duplicate woman');
   }
 
   if (maleCount === 0 && total > 0) {
-    tags.push('1boy', '2boys', 'man', 'male');
+    tags.push('1boy', '2boys', 'man');
   } else if (maleCount === 1) {
-    tags.push('2boys', '3boys', 'multiple boys', 'two men', 'two males', 'duplicate man', 'cloned man');
+    tags.push('2boys', '3boys', 'two men', 'duplicate man');
   } else if (maleCount === 2) {
-    tags.push('3boys', '4boys', 'three men', 'duplicate man', 'cloned man');
+    tags.push('3boys', '4boys', 'duplicate man');
   }
 
   if (blondeCount === 1 && total >= 2) {
-    tags.push('two blondes', 'two blonde women', 'two blonde girls', 'cloned blonde hair');
+    tags.push('two blondes', 'cloned blonde hair');
   }
   if (redheadCount === 1 && total >= 2) {
-    tags.push('two redheads', 'two red-haired women', 'cloned red hair');
+    tags.push('two redheads', 'cloned red hair');
   }
   if (silverCount === 1 && total >= 2) {
-    tags.push('two silver-haired women', 'two white-haired women', 'cloned silver hair');
+    tags.push('two silver-haired women', 'cloned silver hair');
   }
 
-  return `, ${tags.join(', ')}`;
+  return tags.join(', ');
 }
 
 export interface CharacterRefEntry {
@@ -2489,14 +2439,14 @@ export interface CompiledScenePrompt {
 }
 
 const CAMERA_ANGLE_DESCRIPTORS: Record<CameraAngle, string> = {
-  'low-angle': 'natural low-angle cinematic shot slightly below waist level looking gently upward with grounded proportions',
-  'high-angle': 'natural elevated high-angle cinematic shot looking gently down at a 30-degree angle across the scene',
-  'over-the-shoulder': 'cinematic over-the-shoulder dialogue shot framing past one character foreground shoulder toward the facing partner',
-  'three-quarter-side': 'clean cinematic three-quarter side angle capturing full natural body silhouettes and deep environmental perspective',
-  'dutch-tilt': 'subtle dynamic angled action shot with natural grounded balance and spatial depth',
-  'eye-level-profile': 'clean eye-level side-profile cinematic shot clearly showing full body silhouettes and natural posture alignment from the side',
-  'top-down': 'high angled overhead establishing shot looking down across the room with clear natural body orientation',
-  'from-behind': 'rear three-quarter angle following characters walking forward into the scene ahead, backs turned naturally without twisting heads backward',
+  'low-angle': 'low-angle shot looking gently upward',
+  'high-angle': 'elevated high-angle shot looking down at 30 degrees',
+  'over-the-shoulder': 'over-the-shoulder dialogue framing',
+  'three-quarter-side': 'three-quarter side angle',
+  'dutch-tilt': 'subtle dynamic tilted action angle',
+  'eye-level-profile': 'eye-level side-profile angle',
+  'top-down': 'high angled overhead shot',
+  'from-behind': 'rear three-quarter angle following characters walking forward',
 };
 
 const CAMERA_ANGLE_ROTATION: CameraAngle[] = [
@@ -2611,12 +2561,12 @@ export function compileAnimaScenePrompt(
   const genderCount = buildGenderCounts(activeNames, reg.characters);
   const shotTag =
     shot === 'wide'
-      ? 'cinematic wide environmental shot showing full bodies, relative height scale, and deep atmospheric surroundings'
+      ? 'wide environmental full-body shot with deep atmospheric perspective'
       : shot === 'close-up'
-        ? 'intimate close-up framing on upper bodies and expressive faces, shallow cinematic depth of field'
+        ? 'close-up framing on upper bodies and expressive faces, shallow depth of field'
         : isExplicitIntimate
-          ? 'clear cinematic medium-wide shot framing complete bodies, hip/pelvis alignment, and natural limb placement within the environment'
-          : 'dynamic medium shot framing active body language and interaction within deep surroundings';
+          ? 'medium-wide shot framing complete bodies and natural limb placement'
+          : 'medium shot framing active body language and surroundings';
 
   const charRefEntries: CharacterRefEntry[] = [];
   if (hasRefAdapter || isQwenOmni) {
@@ -2655,8 +2605,8 @@ export function compileAnimaScenePrompt(
     rawLight || 'dramatic directional cinematic lighting with deep shadows and rim highlights',
   ].filter(Boolean);
 
-  const envBlock = envParts.join('; ').replace(/\.\./g, '.');
-  const styleNorm = normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix);
+  const envBlock = stripTrailingPunct(envParts.map(stripTrailingPunct).filter(Boolean).join('; '));
+  const styleNorm = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix));
   const gazeNorm = sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(scene.gaze_direction || ''));
   const { layoutClean: layoutNorm, actionClean: actionNorm } = reconcileSingleFramePose(
     scene.spatial_layout || '',
@@ -2675,12 +2625,10 @@ export function compileAnimaScenePrompt(
 
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
-  const identitySeparationClause = buildDistinctIdentityClause(activeNames, reg.characters, charRefEntries);
 
   let finalPrompt = '';
 
   if (isQwenOmni) {
-    // Cast Lock defines PURE IDENTITY & REFERENCE BINDING ONLY — ZERO hardcoded spatial zones!
     const refIntroLines: string[] = [];
     activeNames.forEach((name, idx) => {
       const c = reg.characters[name];
@@ -2689,23 +2637,23 @@ export function compileAnimaScenePrompt(
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
       const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
       if (imgTag) {
-        refIntroLines.push(`${idx + 1}. ${name} (character in ${imgTag}, single ${noun}: ${compactAnchor})`);
+        refIntroLines.push(`${idx + 1}. ${name} (${imgTag}, ${noun}: ${compactAnchor})`);
       } else {
-        refIntroLines.push(`${idx + 1}. ${name} (single ${noun}: ${compactAnchor})`);
+        refIntroLines.push(`${idx + 1}. ${name} (${noun}: ${compactAnchor})`);
       }
     });
 
     const totalNum = activeNames.length;
     const castLockHeader = totalNum >= 2
-      ? `Cast Lock (EXACTLY ${totalNum} DISTINCT PEOPLE — ${genderCount}; 1 head, 1 torso, 2 arms, 2 legs each, zero clones): ${refIntroLines.join('; ')}.`
+      ? `Cast (EXACTLY ${totalNum} DISTINCT PEOPLE — ${genderCount}, zero clones, never swap hair or outfits): ${refIntroLines.join('; ')}.`
       : totalNum === 1
-        ? `Cast Lock (SOLO — EXACTLY 1 PERSON — ${genderCount}; 1 head, 1 torso, 2 arms, 2 legs): ${refIntroLines[0]}.`
+        ? `Cast (SOLO — 1 PERSON — ${genderCount}): ${refIntroLines[0]}.`
         : '';
 
     const highestImgTag = charRefEntries.length > 0 ? `<image${Math.min(4, charRefEntries.length)}>` : '<image1>';
     const refRangeLabel = charRefEntries.length > 1 ? `<image1>..${highestImgTag}` : '<image1>';
     const criticalOverrideTail = useRefForScene
-      ? `Keep each person's exact face, hair color, and clothing strictly matched to their assigned reference image (${refRangeLabel}) without mixing outfits or cloning faces; discard studio backgrounds and neutral standing poses of ${refRangeLabel} and render each character ONCE ONLY in the exact dynamic scene posture described above.`
+      ? `Match each character's exact face, hair color, and outfit strictly to their assigned reference (${refRangeLabel}); ignore the grey studio backgrounds and standing poses of ${refRangeLabel}.`
       : '';
 
     const poseClause = buildUnifiedScenePlacementBlock(
@@ -2723,14 +2671,13 @@ export function compileAnimaScenePrompt(
     );
 
     const mainBody = [
-      styleNorm,
-      safetyTag ? `uncensored, ${safetyTag}` : '',
+      styleNorm ? `${styleNorm}.` : '',
+      safetyTag ? `Uncensored, ${safetyTag}.` : '',
       castLockHeader,
-      identitySeparationClause,
       relativeHeightClause,
       `Camera: ${cameraAngleDesc}, ${shotTag}.`,
       poseClause,
-      `Environment: ${envBlock}.`,
+      envBlock ? `Environment: ${envBlock}.` : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -2743,8 +2690,8 @@ export function compileAnimaScenePrompt(
       if (charRefEntries.length === 1) {
         const c = reg.characters[activeNames[0]];
         refStitchHint = !c?.is_nude && c?.active_outfit_id
-          ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle, strictly one single body and one head'
-          : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle, strictly one single body and one head';
+          ? 'matching exact character face, hair, eyes and outfit from reference image, new dynamic pose and camera angle'
+          : 'matching exact character anatomy, face, hair and eyes from reference image, new dynamic pose and camera angle';
       } else if (charRefEntries.length >= 2) {
         const slotLabels = charRefEntries.map((entry, idx) => {
           const totalRefs = Math.min(4, charRefEntries.length);
@@ -2758,9 +2705,7 @@ export function compileAnimaScenePrompt(
           const compactDesc = describeCompactCharacterAnchor(cObj, shot, true, sharedSpeciesTokens);
           return `${entry.name} (${posLabel}: ${compactDesc})`;
         });
-        refStitchHint = isContact
-          ? `matching distinct identities and outfits from stitched reference panels (${slotLabels.join('; ')}) in unified physical pose, strictly ${activeNames.length} distinct people total, zero clones, do not swap outfits`
-          : `matching distinct identities and outfits from stitched reference panels (${slotLabels.join('; ')}) in dynamic asymmetrical scene pose, strictly ${activeNames.length} distinct people total, zero clones, do not swap outfits`;
+        refStitchHint = `matching distinct identities and outfits from stitched reference panels (${slotLabels.join('; ')}), strictly ${activeNames.length} distinct people total, zero clones, never swap outfits`;
       }
     }
 
@@ -2770,7 +2715,7 @@ export function compileAnimaScenePrompt(
       if (hasRef) {
         const noun = inferNoun(c.gender_tag, c.base_tags);
         const compact = describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens);
-        return `character ${idx + 1} (${name}, single ${noun}: ${compact})`;
+        return `character ${idx + 1} (${name}, ${noun}: ${compact})`;
       }
       return describeCharacterForScene(c, shot);
     });
@@ -2796,7 +2741,6 @@ export function compileAnimaScenePrompt(
       cameraAngleDesc,
       shotTag,
       refStitchHint,
-      identitySeparationClause,
       relativeHeightClause,
       animaPlacementBlock,
       ...charDescriptors,
@@ -2869,10 +2813,13 @@ export function compileAnimaScenePrompt(
   const flatRefs = charRefEntries.map((e) => e.bodyRef);
   const baseNeg = cfg.negativePrompt || reg.negative_prompt;
   const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
-  const sceneHairNeg = allNonBlackHair ? ', black hair, jet black hair' : '';
-  const negativePrompt = useRefForScene
-    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneHairNeg}`
-    : `${baseNeg}${countAndAnatomyNeg}${sceneHairNeg}`;
+  const sceneHairNeg = allNonBlackHair ? 'black hair, jet black hair' : '';
+  const negativePrompt = dedupeNegativeTags(
+    baseNeg,
+    useRefForScene ? SCENE_POSE_BLEED_NEGATIVE_TAGS : '',
+    countAndAnatomyNeg,
+    sceneHairNeg
+  );
 
   return {
     shotType: shot,

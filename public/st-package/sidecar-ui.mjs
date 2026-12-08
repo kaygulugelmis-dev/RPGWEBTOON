@@ -400,7 +400,7 @@ export function renderSidecarHtml() {
             <input type="number" step="1" name="refSheetSteps" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            CFG (Standart: 4.5 · Turbo: 1.0)
+            CFG (Standart: 3.6 · Turbo: 1.0)
             <input type="number" step="any" name="cfg" class="input mono" />
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
@@ -444,7 +444,7 @@ export function renderSidecarHtml() {
             <div>
               <strong style="font-size:13px;color:#fff;">Otomatik Görsel Kalite Kontrol (QC) Motoru</strong>
               <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
-                Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. Kontrolden geçemezse tespit edilen hataya göre promptu düzeltip yeni seed ile tekrar üretim emri verir.
+                Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. Hata tespit edilirse Qwen-Image-2.1 modunda hatalı görseli doğrudan yerinde düzenler (yalnızca hatalı kısımları İngilizce talimatla onarır).
               </p>
             </div>
             <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.14);border:1px solid rgba(14,165,233,0.45);padding:6px 12px;border-radius:8px;">
@@ -716,7 +716,7 @@ export function renderSidecarHtml() {
           ok: Boolean(d.lmVisionReady),
           detail: d.lmVisionReady
             ? ('Görsel okuma hazır: ' + vlmList.slice(0, 3).join(', '))
-            : (d.lmStudioReachable ? 'VLM / mmproj algılanamadı (mmproj-f16 eklediyseniz LM Studio\'da modeli yeniden yükleyin)' : 'LM Studio kapalı')
+            : (d.lmStudioReachable ? 'VLM / mmproj algılanamadı (mmproj-f16 eklediyseniz LM Studio içinde modeli yeniden yükleyin)' : 'LM Studio kapalı')
         };
         const items = isQwen
           ? [
@@ -724,7 +724,7 @@ export function renderSidecarHtml() {
               vlmCard,
               { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
               { title: 'TextEncodeQwenImage21 Düğümü', ok: Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus), detail: d.hasQwen21Encoder ? 'Yerel Qwen-Image-2.1 Omni düğümü aktif' : (d.hasQwenEditPlus ? 'Yedek TextEncodeQwenImageEditPlus aktif (ComfyUI güncellemeniz önerilir)' : 'Eksik: ComfyUI sürümünü güncelleyin') },
-              { title: 'Qwen-Image-2.1 UNet', ok: d.unetMatched && !/\.gguf$/i.test(d.resolvedUnet || ''), detail: d.unetMatched ? ('Eşleşti: ' + (d.resolvedUnet || '') + (/\.gguf$/i.test(d.resolvedUnet || '') ? ' (UYARI: ComfyUI-GGUF qwen_image21 hatası verir — FP8-comfy.safetensors önerilir)' : '')) : 'Bulunamadı (models/diffusion_models/)' },
+              { title: 'Qwen-Image-2.1 UNet', ok: d.unetMatched && !/\\.gguf$/i.test(d.resolvedUnet || ''), detail: d.unetMatched ? ('Eşleşti: ' + (d.resolvedUnet || '') + (/\\.gguf$/i.test(d.resolvedUnet || '') ? ' (UYARI: ComfyUI-GGUF qwen_image21 hatası verir — FP8-comfy.safetensors önerilir)' : '')) : 'Bulunamadı (models/diffusion_models/)' },
               { title: 'Qwen3-VL 8B CLIP & 2.1 VAE', ok: Boolean(d.clipMatched && d.vaeMatched), detail: 'CLIP: ' + (d.clipMatched ? d.resolvedClip : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? d.resolvedVae : 'Eksik') },
               { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 30 adım / CFG 3.6 standart kalite kullanılır)' }
             ]

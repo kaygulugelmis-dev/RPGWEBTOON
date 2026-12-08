@@ -1,8 +1,8 @@
 {
-  "version": "6.9.0",
+  "version": "6.10.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.9.0: Qwen Doğrudan Görsel Düzenleme (Direct Surgical Image-Edit) Kalite Kontrolü — QC artık hatalı görseli sıfırdan yeni promptla baştan çizmek yerine, hatalı görseli <image1> olarak doğrudan Qwen-Image-2.1'e geri gönderir ve VLM'nin yalnızca hatalı kısımları hedefleyen kısa İngilizce düzeltme talimatıyla (edit_instruction_en) yerinde onarır. Revizeler her zaman en yüksek puanlı aday üzerinden ilerler; sarılma/taşıma pozlarında yanlış pozitif uzuv uyarıları azaltıldı."
+  "notes": "v6.10.0: Sidecar Kasa (:3847) Tamiri & Prompt/Kod Temizliği — Sidecar web arayüzünde sekmelerin ve verilerin açılmasını engelleyen inline JavaScript kaçış hatası giderildi; pozitif promptlardaki çift karakter/sahne tekrarı (Cast Lock + Identity Lock, Overall staging + character_placements) ve negatif prompttaki 3x anatomi etiketi tekrarı tamamen temizlenip dedupeNegativeTags ile tekilleştirildi; kullanılmayan ölü fonksiyonlar kaldırıldı."
 }
