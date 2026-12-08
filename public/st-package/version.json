@@ -1,8 +1,8 @@
 {
-  "version": "6.7.1",
+  "version": "6.7.3",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.7.1: Kalite Kontrol (QC) Motoru Sahne Üretim Hatası Düzeltmesi — QC açıkken sahne çizimi sırasında runVisualQualityCheckVlm içinde çağrılan ancak tanımı eksik kalan extractHeightAndBuildPhrase fonksiyonu sidecar-server.mjs içine eklendi ve getCharacterHeightProfile boy/vücut profiliyle bağlandı; böylece beden/kıyafet üretiminden sonra sahne görseli üretiminin çökmesi giderildi."
+  "notes": "v6.7.3: Gemma 4 26B-A4B (mmproj-f16) & Düşünme Etiketi Tam Uyumluluğu — extractBalancedJson içinde Gemma 4 <|channel>thought ve <|thought|> blokları temizlenir; QC VLM çağrısında max_tokens 1200'e ve zaman aşımı 120s'e çıkarılarak 26B + 1.3GB mmproj-f16 JIT yüklemesi tam desteklenir; LM Studio Vision (VLM) algılama durumu /v1/diagnostics ve Sistem Tanısı paneline eklendi."
 }

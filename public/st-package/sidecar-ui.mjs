@@ -471,7 +471,8 @@ export function renderSidecarHtml() {
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
               Özel Vision (VLM) Model Adı (İsteğe Bağlı)
-              <input name="qcVisionModel" class="input mono" placeholder="Boşsa ana LM Studio modeli kullanılır" />
+              <input name="qcVisionModel" class="input mono" placeholder="Boşsa LM Studio'daki gerçek VLM otomatik seçilir (ör. qwen2.5-vl-7b)" />
+              <span style="font-size:11px;color:#94a3b8;">Not: mmproj/Vision desteği olmayan metin modelleri görsel okuyamaz.</span>
             </label>
           </div>
         </div>
@@ -709,20 +710,30 @@ export function renderSidecarHtml() {
           warnBox.classList.add('hidden');
         }
         const isQwen = d.engineMode !== 'anima';
+        const vlmList = Array.isArray(d.lmVlmModels) ? d.lmVlmModels : [];
+        const vlmCard = {
+          title: 'LM Studio Vision (Kalite Kontrol)',
+          ok: Boolean(d.lmVisionReady),
+          detail: d.lmVisionReady
+            ? ('Görsel okuma hazır: ' + vlmList.slice(0, 3).join(', '))
+            : (d.lmStudioReachable ? 'VLM / mmproj algılanamadı (mmproj-f16 eklediyseniz LM Studio\'da modeli yeniden yükleyin)' : 'LM Studio kapalı')
+        };
         const items = isQwen
           ? [
               { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
+              vlmCard,
               { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
               { title: 'TextEncodeQwenImage21 Düğümü', ok: Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus), detail: d.hasQwen21Encoder ? 'Yerel Qwen-Image-2.1 Omni düğümü aktif' : (d.hasQwenEditPlus ? 'Yedek TextEncodeQwenImageEditPlus aktif (ComfyUI güncellemeniz önerilir)' : 'Eksik: ComfyUI sürümünü güncelleyin') },
               { title: 'Qwen-Image-2.1 UNet', ok: d.unetMatched && !/\.gguf$/i.test(d.resolvedUnet || ''), detail: d.unetMatched ? ('Eşleşti: ' + (d.resolvedUnet || '') + (/\.gguf$/i.test(d.resolvedUnet || '') ? ' (UYARI: ComfyUI-GGUF qwen_image21 hatası verir — FP8-comfy.safetensors önerilir)' : '')) : 'Bulunamadı (models/diffusion_models/)' },
               { title: 'Qwen3-VL 8B CLIP & 2.1 VAE', ok: Boolean(d.clipMatched && d.vaeMatched), detail: 'CLIP: ' + (d.clipMatched ? d.resolvedClip : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? d.resolvedVae : 'Eksik') },
-              { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 28 adım / CFG 4.5 standart kalite kullanılır)' }
+              { title: '8-Step Turbo LoRA (İsteğe Bağlı)', ok: d.turboLoraMatched, detail: d.turboLoraMatched ? ('Aktif: ' + (d.resolvedTurboLora || '')) : 'Kurulu değil (otomatik 30 adım / CFG 3.6 standart kalite kullanılır)' }
             ]
           : [
               { title: 'LM Studio (1234)', ok: d.lmStudioReachable, detail: d.lmStudioReachable ? ('Model listesi erişilebilir (' + (d.lmModelsCount || 0) + ' model)') : 'LM Studio sunucusu kapalı' },
+              vlmCard,
               { title: 'ComfyUI (8188)', ok: d.comfyReachable, detail: d.comfyReachable ? 'ComfyUI API aktif' : 'ComfyUI erişilemiyor' },
               { title: 'AnimaRefAdapter Düğümü', ok: d.hasRefAdapter, detail: d.hasRefAdapter ? 'Kurulu ve aktif' : 'Eksik: ArcAnima/ComfyUI-Anima-Ref-Adapter kurulu değil' },
-              { title: 'ImageStitch Düğümü', ok: d.hasImageStitch, detail: d.hasImageStitch ? '2 karakterli sahne birleştirme hazır' : 'Eksik: ImageStitch düğümü ComfyUI içinde bulunamadı' },
+              { title: 'ImageStitch Düğümü', ok: d.hasImageStitch, detail: d.hasImageStitch ? '4 karakterli sahne birleştirme hazır' : 'Eksik: ImageStitch düğümü ComfyUI içinde bulunamadı' },
               { title: 'Ref Adapter LoRA Dosyası', ok: d.refLoraMatched, detail: d.refLoraMatched ? ('Eşleşti: ' + (d.resolvedRefLora || '')) : ('Bulunamadı. Mevcut: ' + ((d.availableRefLoras || []).join(', ') || 'yok')) },
               { title: 'Anima UNet / Qwen3 CLIP / VAE', ok: Boolean(d.unetMatched && d.clipMatched && d.vaeMatched), detail: 'UNet: ' + (d.unetMatched ? 'Tamam' : 'Eksik') + ' · CLIP: ' + (d.clipMatched ? 'Tamam' : 'Eksik') + ' · VAE: ' + (d.vaeMatched ? 'Tamam' : 'Eksik') }
             ];

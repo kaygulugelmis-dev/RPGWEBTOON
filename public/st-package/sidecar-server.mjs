@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.7.1';
+  return '6.7.3';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -2002,8 +2002,10 @@ const DIRECTOR_JSON_SCHEMA = {
 function extractBalancedJson(rawText) {
   const withoutThink = String(rawText || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
+    .replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, '')
+    .replace(/<\|thought\|>[\s\S]*?<thought\|>/gi, '')
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/\s*```/gi, '')
     .trim();
   const firstBrace = withoutThink.indexOf('{');
   const lastBrace = withoutThink.lastIndexOf('}');
@@ -2158,7 +2160,19 @@ function resolveWindowsLmsCliPath() {
   return 'lms';
 }
 
-async function resolveLmStudioVisionModelId(cfg) {
+function isLmStudioVlmCandidate(m) {
+  if (!m) return false;
+  if (m.vision === true) return true;
+  if (Array.isArray(m.capabilities) && m.capabilities.some((c) => String(c).toLowerCase() === 'vision')) return true;
+  const typeStr = String(m.type || '').toLowerCase();
+  if (typeStr === 'vlm') return true;
+  // LM Studio /api/v0/models explicitly reports type: "llm" for text-only GGUFs without mmproj!
+  if (typeStr === 'llm' || typeStr === 'embeddings') return false;
+  // Fallback when only /v1/models is available (no type metadata): match explicit VL/Vision IDs only
+  return /(?:^|[-_/.])(vl|vision|pixtral|llava|minicpm-?v|internvl|molmo|qwen2\.?5-?vl|qwen3-?vl)(?:$|[-_/.0-9])/i.test(String(m.id || ''));
+}
+
+async function resolveLmStudioVisionModelInfo(cfg) {
   const requestedRaw = String(cfg.qcVisionModel || '').trim();
   const primaryRaw = String(cfg.lmModel || '').trim();
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -2178,56 +2192,92 @@ async function resolveLmStudioVisionModelId(cfg) {
     }
 
     if (models.length > 0) {
+      const candidateIds = [];
+      const pushUnique = (id) => {
+        const s = String(id || '').trim();
+        if (s && !candidateIds.includes(s)) candidateIds.push(s);
+      };
+
       // 1. Explicit qcVisionModel configured by user
       if (requestedRaw) {
         const reqNorm = norm(requestedRaw);
         const exact = models.find((m) => m.id === requestedRaw || String(m.id || '').toLowerCase() === requestedRaw.toLowerCase());
-        if (exact?.id) return exact.id;
+        if (exact?.id) pushUnique(exact.id);
         const fuzzy = models.find((m) => {
           const idN = norm(m.id);
           return idN && reqNorm && (idN.includes(reqNorm) || reqNorm.includes(idN));
         });
-        if (fuzzy?.id) return fuzzy.id;
+        if (fuzzy?.id) pushUnique(fuzzy.id);
+        if (candidateIds.length === 0) pushUnique(requestedRaw);
       }
 
-      // 2. Currently loaded VLM / multimodal model
-      const loadedVlm = models.find(
-        (m) => m.state === 'loaded' && (m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || '')))
-      );
-      if (loadedVlm?.id) return loadedVlm.id;
+      // 2. Currently loaded true VLM (e.g. Gemma 4 with mmproj-f16, Qwen2.5-VL, etc.)
+      for (const m of models) {
+        if (m.state === 'loaded' && isLmStudioVlmCandidate(m)) {
+          pushUnique(m.id);
+        }
+      }
 
-      // 3. Previously active model recorded right before unloadLmStudioModels
+      // 3. Previously active model if it is a VLM (so reloading after ComfyUI prefers the same VLM)
+      if (lastKnownLmStudioModelId) {
+        const prevVlm = models.find((m) => m.id === lastKnownLmStudioModelId && isLmStudioVlmCandidate(m));
+        if (prevVlm?.id) pushUnique(prevVlm.id);
+      }
+
+      // 4. Any true VLM in LM Studio catalog (prefer compact 4b-9b VLMs for fast QC before heavier ones)
+      const catalogVlms = models
+        .filter((m) => isLmStudioVlmCandidate(m))
+        .sort((a, b) => {
+          const aFast = /(?:^|[-_])([234789]b|mini|flash|lite)(?:$|[-_])/i.test(String(a.id || '')) ? 0 : 1;
+          const bFast = /(?:^|[-_])([234789]b|mini|flash|lite)(?:$|[-_])/i.test(String(b.id || '')) ? 0 : 1;
+          return aFast - bFast;
+        });
+      for (const m of catalogVlms) {
+        pushUnique(m.id);
+      }
+
+      const hasVerifiedVlm = catalogVlms.length > 0 || Boolean(requestedRaw);
+
+      // 5. Fallback to active/primary model (e.g., if user manually dropped mmproj-f16 next to gemma-4-26b-a4b and LM Studio didn't flag type==='vlm' until loaded)
       if (lastKnownLmStudioModelId) {
         const prevMatch = models.find((m) => m.id === lastKnownLmStudioModelId);
-        if (prevMatch?.id) return prevMatch.id;
+        if (prevMatch?.id) pushUnique(prevMatch.id);
       }
-
-      // 4. Fuzzy match cfg.lmModel (e.g. "gemma 4 26b-a4b" -> "gemma-4-26b-a4b...")
       if (primaryRaw) {
         const primNorm = norm(primaryRaw);
         const primMatch = models.find((m) => {
           const idN = norm(m.id);
           return idN && primNorm && (idN.includes(primNorm) || primNorm.includes(idN));
         });
-        if (primMatch?.id) return primMatch.id;
+        if (primMatch?.id) pushUnique(primMatch.id);
       }
-
-      // 5. Any VLM in LM Studio catalog, or any loaded model, or first available model
-      const anyVlm = models.find(
-        (m) => m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || ''))
-      );
-      if (anyVlm?.id) return anyVlm.id;
-
       const anyLoaded = models.find((m) => m.state === 'loaded');
-      if (anyLoaded?.id) return anyLoaded.id;
+      if (anyLoaded?.id) pushUnique(anyLoaded.id);
+      if (candidateIds.length === 0 && models[0]?.id) pushUnique(models[0].id);
 
-      if (models[0]?.id) return models[0].id;
+      if (candidateIds.length > 0) {
+        return {
+          modelId: candidateIds[0],
+          candidateIds,
+          hasVerifiedVlm,
+        };
+      }
     }
   } catch {
     // fallback below
   }
 
-  return requestedRaw || lastKnownLmStudioModelId || primaryRaw || '';
+  const fallbackId = requestedRaw || lastKnownLmStudioModelId || primaryRaw || '';
+  return {
+    modelId: fallbackId,
+    candidateIds: fallbackId ? [fallbackId] : [],
+    hasVerifiedVlm: Boolean(requestedRaw),
+  };
+}
+
+async function resolveLmStudioVisionModelId(cfg) {
+  const info = await resolveLmStudioVisionModelInfo(cfg);
+  return info.modelId;
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
@@ -2250,9 +2300,9 @@ async function unloadLmStudioModels(cfg) {
       if (loaded.length === 0) {
         return; // Nothing loaded in LM Studio — skip slow CLI fallback completely
       }
-      // Remember the loaded model's exact canonical ID so Quality Control VLM can reload it reliably after ComfyUI finishes
+      // Remember a loaded true VLM (or the active model) so QC knows what was active before ComfyUI ran
       const preferredLoaded =
-        loaded.find((m) => m.type === 'vlm' || /vl|vision|gemma-?[34]|pixtral|llava|minicpm/i.test(String(m.id || ''))) ||
+        loaded.find((m) => isLmStudioVlmCandidate(m)) ||
         loaded[0];
       if (preferredLoaded?.id) {
         lastKnownLmStudioModelId = String(preferredLoaded.id).trim();
@@ -4513,7 +4563,9 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${stature ? `, Stature: ${stature}` : ''}`;
   });
 
-  const resolvedModelId = await resolveLmStudioVisionModelId(cfg);
+  const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
+  const candidateList = visionInfo.candidateIds.length > 0 ? visionInfo.candidateIds : [''];
+  let resolvedModelId = visionInfo.modelId || '';
   const base64Img = pngBuffer.toString('base64');
 
   const strictnessDirective =
@@ -4536,7 +4588,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     '6. Check neck, spine, and shoulder joints: any 180-degree backwards head or broken joint? -> set has_twisted_anatomy=true and add "twisted_anatomy".',
     '7. Zoom in on all visible hands: any 6 fingers, 4 fingers, melted/fused fingers, or mangled hands? -> set has_hand_or_finger_flaw=true and add "minor_hand_flaw".',
     '8. Scoring rubric: Start at 95 for a flawless image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
-    'Output strictly valid JSON matching the schema.',
+    'Output strictly valid JSON matching the schema. Do NOT output <think> blocks, thought traces, or commentary prose.',
   ].join('\n');
 
   const userPromptText = [
@@ -4562,61 +4614,82 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     },
   ];
 
-  const baseBody = {
-    temperature: 0.1,
-    max_tokens: 450,
-    messages,
-  };
-  if (resolvedModelId) {
-    baseBody.model = resolvedModelId;
-  }
-
+  let lastErrorMsg = '';
   try {
-    // Attempt 1: Structured JSON schema output (90s timeout to allow LM Studio to JIT reload the model into VRAM after ComfyUI freed VRAM)
-    let res = await fetchWithTimeout(
-      `${cfg.lmStudioUrl}/v1/chat/completions`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...baseBody,
-          response_format: {
-            type: 'json_schema',
-            json_schema: { name: 'qc_inspection_v2', strict: true, schema: QC_INSPECTION_SCHEMA },
-          },
-        }),
-      },
-      90000
-    ).catch((e) => ({ ok: false, status: 0, _fetchErr: e }));
+    for (const candidateModel of candidateList) {
+      resolvedModelId = candidateModel || resolvedModelId;
+      const baseBody = {
+        temperature: 0.1,
+        max_tokens: 1200,
+        messages,
+      };
+      if (candidateModel) {
+        baseBody.model = candidateModel;
+      }
 
-    // Attempt 2: Some LM Studio multimodal runners return HTTP 400/422 when response_format: json_schema is combined with image_url.
-    // Retry immediately without response_format and extract JSON from the text response.
-    if (!res.ok) {
-      res = await fetchWithTimeout(
+      // Attempt 1: Structured JSON schema output (120s timeout to allow LM Studio to JIT reload 26B + mmproj-f16 into VRAM after ComfyUI freed VRAM)
+      let res = await fetchWithTimeout(
         `${cfg.lmStudioUrl}/v1/chat/completions`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(baseBody),
+          body: JSON.stringify({
+            ...baseBody,
+            response_format: {
+              type: 'json_schema',
+              json_schema: { name: 'qc_inspection_v2', strict: true, schema: QC_INSPECTION_SCHEMA },
+            },
+          }),
         },
-        90000
-      );
+        120000
+      ).catch((e) => ({ ok: false, status: 0, text: async () => e?.message || '', _fetchErr: e }));
+
+      let errText = '';
+      if (!res.ok) {
+        errText = await res.text().catch(() => '');
+        // If LM Studio explicitly rejects images for this text-only model (no mmproj), skip Attempt 2 and try the next candidate!
+        if (/does not support image|vision is not supported|image input/i.test(errText)) {
+          lastErrorMsg = `LM Studio modeli ("${candidateModel || 'aktif model'}") görsel (Vision/mmproj) yükleyemedi. LM Studio'da mmproj-f16 dosyasının seçili olduğundan emin olun veya modeli LM Studio içinde bir kez yeniden yükleyin.`;
+          continue;
+        }
+        // Attempt 2: Some LM Studio multimodal runners return HTTP 400/422 when response_format: json_schema is combined with image_url.
+        res = await fetchWithTimeout(
+          `${cfg.lmStudioUrl}/v1/chat/completions`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(baseBody),
+          },
+          120000
+        );
+        if (!res.ok) {
+          errText = await res.text().catch(() => '');
+          if (/does not support image|vision is not supported|image input/i.test(errText)) {
+            lastErrorMsg = `LM Studio modeli ("${candidateModel || 'aktif model'}") görsel (Vision/mmproj) yükleyemedi. LM Studio'da mmproj-f16 dosyasının seçili olduğundan emin olun veya modeli LM Studio içinde bir kez yeniden yükleyin.`;
+            continue;
+          }
+        }
+      }
+
+      if (!res.ok) {
+        lastErrorMsg = `VLM HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+        continue;
+      }
+
+      const data = await res.json();
+      if (data?.model && typeof data.model === 'string') {
+        lastKnownLmStudioModelId = data.model.trim();
+      }
+      const msgObj = data?.choices?.[0]?.message || {};
+      const rawContent = msgObj.content || msgObj.reasoning_content || '{}';
+      const parsed = JSON.parse(extractBalancedJson(rawContent));
+      return {
+        ...evaluateQcPass(parsed, expectedCount, strictness),
+        modelUsed: candidateModel || data?.model || 'default',
+      };
     }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`VLM HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`);
-    }
-    const data = await res.json();
-    if (data?.model && typeof data.model === 'string') {
-      lastKnownLmStudioModelId = data.model.trim();
-    }
-    const rawContent = data?.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(extractBalancedJson(rawContent));
-    return {
-      ...evaluateQcPass(parsed, expectedCount, strictness),
-      modelUsed: resolvedModelId || data?.model || 'default',
-    };
+    throw new Error(lastErrorMsg || 'LM Studio içinde görsel okuma destekli (VLM) model bulunamadı.');
   } catch (err) {
     // Do NOT fake a 100/100 "Onaylandı" score if VLM failed! Clearly report skippedVisionError with score: 0 so user sees the real status.
     return {
@@ -4629,7 +4702,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
       defects: [],
       blockingDefects: [],
       modelUsed: resolvedModelId || 'bulunamadı',
-      summaryTr: `VLM görsel okuma hatası (${err?.message || 'LM Studio modelinde Vision/mmproj desteği yok veya yanıt vermedi'})`,
+      summaryTr: err?.message || 'LM Studio modelinde Vision/mmproj desteği yok veya yanıt vermedi',
     };
   }
 }
@@ -5059,18 +5132,26 @@ const server = http.createServer(async (req, res) => {
       const caps = await detectComfyCapabilities(db.config, { forceRefresh: true });
       let lmStudioReachable = false;
       let lmModelsCount = 0;
+      let lmVlmModels = [];
+      let lmLoadedModels = [];
       try {
         const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 3000);
         if (r.ok) {
           lmStudioReachable = true;
           const d = await r.json().catch(() => ({}));
-          lmModelsCount = Array.isArray(d?.data) ? d.data.length : 0;
+          const list = Array.isArray(d?.data) ? d.data : [];
+          lmModelsCount = list.length;
+          lmVlmModels = list.filter((m) => isLmStudioVlmCandidate(m)).map((m) => m.id).filter(Boolean);
+          lmLoadedModels = list.filter((m) => m.state === 'loaded').map((m) => m.id).filter(Boolean);
         }
       } catch {}
       sendJson(res, 200, {
         ...caps,
         lmStudioReachable,
         lmModelsCount,
+        lmVlmModels,
+        lmLoadedModels,
+        lmVisionReady: lmVlmModels.length > 0,
       });
       return;
     }
