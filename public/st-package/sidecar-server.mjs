@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.8.1';
+  return '6.9.0';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -3953,20 +3953,26 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
     const baseSteps = compiled.steps || stepsOverride || cfg.steps || (canUseTurbo ? 8 : 30);
     // Multi-character scenes need at least 28-30 steps so early AuraFlow steps separate spatial silhouettes and mid steps lock distinct identities
-    const multiRefSteps = refCount >= 2 ? Math.max(28, Math.min(baseSteps, 34)) : baseSteps;
+    const multiRefSteps = compiled.isQcDirectEdit
+      ? Math.max(24, Math.min(baseSteps, 30))
+      : refCount >= 2
+        ? Math.max(28, Math.min(baseSteps, 34))
+        : baseSteps;
     const effectiveSteps = canUseTurbo
       ? Math.max(4, Math.min(baseSteps, 12))
       : Math.max(20, multiRefSteps);
     // CRITICAL ANTI-CLONE CFG: In Qwen-Image-2.1, CFG >= 4.2 with multiple reference latents causes cross-attention to over-saturate and clone the strongest reference onto other characters!
-    // Keeping CFG at 3.2 (for 3-4 refs) and 3.5 (for 2 refs) stops reference dominance and outfit cross-bleeding.
+    // Keeping CFG at 3.2 (for 3-4 refs) and 3.5 (for 2 refs or surgical QC direct edit) preserves identity without frying details.
     const rawCfg = compiled.cfg || (cfg.cfg > 1.5 ? cfg.cfg : 3.6);
     const effectiveCfg = canUseTurbo
       ? 1.0
-      : refCount >= 3
-        ? Math.min(rawCfg, 3.2)
-        : refCount === 2
-          ? Math.min(rawCfg, 3.5)
-          : rawCfg;
+      : compiled.isQcDirectEdit
+        ? Math.min(rawCfg, 3.6)
+        : refCount >= 3
+          ? Math.min(rawCfg, 3.2)
+          : refCount === 2
+            ? Math.min(rawCfg, 3.5)
+            : rawCfg;
 
     const graph = {
       '1': isGguf
@@ -4004,13 +4010,19 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     }
 
     // Prefer ModelSamplingAuraFlow for Qwen-Image-2.1 (an AuraFlow/MMDiT architecture).
-    // For 2+ character scenes, slightly higher shift (3.25-3.45) keeps the solver in the structural layout phase longer so characters occupy separate spatial slots before textures lock!
+    // For 2+ character scenes, slightly higher shift (3.25-3.45) keeps the solver in the structural layout phase longer; for single-image surgical QC edits, keep clean shift 3.0!
     const baseShift = Number.isFinite(compiled.auraFlowShift)
       ? compiled.auraFlowShift
       : Number.isFinite(cfg.auraFlowShift)
         ? cfg.auraFlowShift
         : 3.0;
-    const effectiveAuraShift = refCount >= 3 ? Math.max(baseShift, 3.4) : refCount === 2 ? Math.max(baseShift, 3.2) : baseShift;
+    const effectiveAuraShift = compiled.isQcDirectEdit
+      ? 3.0
+      : refCount >= 3
+        ? Math.max(baseShift, 3.4)
+        : refCount === 2
+          ? Math.max(baseShift, 3.2)
+          : baseShift;
     if (caps?.hasAuraFlow !== false) {
       graph['11'] = {
         class_type: 'ModelSamplingAuraFlow',
@@ -4059,9 +4071,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         qwenInputs.vae = ['3', 0];
       }
       if (caps?.qwen21HasResolution !== false) {
-        // Dynamic encoder resolution scaling: 768px for direct-edit outfit cards, 640px for 1-2 character scenes, 576px for 3-4 character scenes.
-        // 576px/640px preserves crystal-clear face/hair/clothing borders for Qwen3-VL while keeping VRAM well below the 16GB threshold!
-        qwenInputs.resolution = compiled.isDirectEdit ? 768 : refCount <= 2 ? 640 : 576;
+        // Dynamic encoder resolution scaling: 768px for direct-edit outfit cards & surgical QC image edits, 640px for 1-2 character scenes, 576px for 3-4 character scenes.
+        qwenInputs.resolution = (compiled.isDirectEdit || compiled.isQcDirectEdit) ? 768 : refCount <= 2 ? 640 : 576;
       }
       loadedImageRefs.forEach((refSock, idx) => {
         qwenInputs[`${imgPrefix}${idx + 1}`] = refSock;
@@ -4078,7 +4089,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         negativeOut = ['9', 0];
       }
 
-      const useEncoderLatent = Boolean(compiled.isDirectEdit && loadedImageRefs.length > 0 && caps?.qwen21HasVae !== false);
+      // For surgical QC direct edits, keep the exact scene canvas dimensions via EmptyLatentImage(width, height) while <image1> conditions both Qwen3-VL and VAE reference latents!
+      const useEncoderLatent = Boolean(compiled.isDirectEdit && !compiled.isQcDirectEdit && loadedImageRefs.length > 0 && caps?.qwen21HasVae !== false);
       if (useEncoderLatent) {
         latentOut = ['4', 2];
       } else {
@@ -4390,6 +4402,7 @@ const QC_INSPECTION_SCHEMA = {
     'score',
     'summary_tr',
     'prompt_issue_en',
+    'edit_instruction_en',
     'corrected_scene_layout_en',
   ],
   properties: {
@@ -4413,7 +4426,7 @@ const QC_INSPECTION_SCHEMA = {
     },
     has_extra_or_missing_limbs: {
       type: 'boolean',
-      description: 'True if any character has 3+ arms, 3+ legs, missing limbs, or detached floating limbs.',
+      description: 'True ONLY if any character clearly has an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb (do NOT flag natural hugging/carrying overlaps).',
     },
     has_twisted_anatomy: {
       type: 'boolean',
@@ -4421,11 +4434,11 @@ const QC_INSPECTION_SCHEMA = {
     },
     has_wrong_hair_color: {
       type: 'boolean',
-      description: 'True if any character has the wrong hair color compared to their expected hair color (e.g. blonde instead of crimson red, or black instead of blonde).',
+      description: 'True if any character has the wrong hair color compared to their expected hair color (e.g. blonde instead of jet black or crimson red).',
     },
     has_hand_or_finger_flaw: {
       type: 'boolean',
-      description: 'True if any visible hand has 6+ fingers, 3-4 fingers, fused/melted fingers, or deformed hands.',
+      description: 'True if any clearly visible hand has obvious 6+ fingers, fused/melted fingers, or badly deformed anatomy.',
     },
     defects: {
       type: 'array',
@@ -4455,11 +4468,15 @@ const QC_INSPECTION_SCHEMA = {
     },
     prompt_issue_en: {
       type: 'string',
-      description: 'If any defect was found, a short English diagnosis of what in the prompt or staging caused the defect; otherwise empty string.',
+      description: 'If any defect was found, a short English note of what went wrong; otherwise empty string.',
+    },
+    edit_instruction_en: {
+      type: 'string',
+      description: 'CRITICAL DIRECT IMAGE-EDIT INSTRUCTION IN ENGLISH: If ANY defect was found, write 1-4 short, concrete English sentences telling an image-editing model ONLY what is wrong in this image and how to fix it in-place (e.g. "Remove the duplicate petite girl in the red dress standing on the right foreground so only the girl carried in the man\'s arm remains, filling the stone corridor seamlessly." or "Change the tall armored man\'s hair color to jet black while keeping his exact hairstyle and face."). Identify each target by visible appearance & position in the image (NOT character names alone). Do NOT re-describe the whole scene. If no defect, return empty string.',
     },
     corrected_scene_layout_en: {
       type: 'string',
-      description: 'If any defect was found, rewrite the entire Scene Placement & Pose cleanly in 2-4 concise English sentences placing EVERY expected character ONCE ONLY with unambiguous dynamic position, body posture, limb placement, and gaze that fixes the visual error; if no defect, return empty string.',
+      description: 'Optional fallback (for non-editing engines): if a defect was found, 2-3 concise English sentences describing clean staging; if no defect, return empty string.',
     },
   },
 };
@@ -4593,7 +4610,83 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
     blockingDefects,
     summaryTr: String(rawResult?.summary_tr || (passed ? 'Anatomi ve karakterler uygun' : `Kusur tespit edildi: ${[...defectsSet].join(', ')}`)).trim(),
     promptIssueEn: String(rawResult?.prompt_issue_en || '').trim(),
+    editInstructionEn: String(rawResult?.edit_instruction_en || '').trim(),
     correctedSceneLayoutEn: String(rawResult?.corrected_scene_layout_en || '').trim(),
+  };
+}
+
+function buildFallbackVisualEditInstruction(qcEval, activeNames = [], reg = null) {
+  const defects = new Set(qcEval?.defects || []);
+  const expectedCount = activeNames.length || qcEval?.expectedPersonCount || 1;
+  const fixes = [];
+
+  if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+    fixes.push(
+      `Remove any extra or duplicate person so that strictly ${expectedCount} distinct character(s) remain in the scene, seamlessly filling the background where the extra figure stood.`
+    );
+  }
+  if (defects.has('wrong_hair_color')) {
+    const hairSpecs = activeNames
+      .map((name) => {
+        const c = reg?.characters?.[name];
+        if (!c) return '';
+        const genderWord = (c.gender_tag || '').includes('girl') ? 'woman/girl' : 'man';
+        const hair = extractHairPhrase(c.base_tags || '');
+        const { outfitLock } = extractCompactOutfitLock(c);
+        if (!hair) return '';
+        return `ensure the ${genderWord}${outfitLock ? ` (${outfitLock})` : ''} has strictly ${hair}`;
+      })
+      .filter(Boolean);
+    if (hairSpecs.length > 0) {
+      fixes.push(`Correct the wrong hair color in place: ${hairSpecs.join('; ')}, keeping exact hairstyles and faces unchanged.`);
+    }
+  }
+  if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
+    fixes.push('Fix the anatomical error in place by removing any extra arm, extra leg, or fused limb and making each person have strictly 1 head, 1 torso, 2 natural arms, and 2 natural legs.');
+  }
+  if (defects.has('minor_hand_flaw')) {
+    fixes.push('Cleanly fix the deformed hand(s) so each visible hand has five natural, well-proportioned fingers.');
+  }
+
+  return fixes.join(' ') || 'Fix the detected anatomical and visual flaw cleanly in place while keeping the rest of the image unchanged.';
+}
+
+function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEval, activeNames = [], reg = null, cfg = {}) {
+  const rawEdit = String(qcEval?.editInstructionEn || '')
+    .replace(/<image\d+>/gi, '<image1>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const editBody = rawEdit.length >= 16
+    ? rawEdit
+    : buildFallbackVisualEditInstruction(qcEval, activeNames, reg);
+
+  const cleanEditSentence = /[.!?]$/.test(editBody) ? editBody : `${editBody}.`;
+  // Pure surgical single-image edit prompt for Qwen-Image-2.1: NO Cast Lock, NO full scene re-description, ONLY the exact English corrections!
+  const directEditPrompt = `Edit <image1> by applying ONLY these exact visual fixes: ${cleanEditSentence} Keep everything else in <image1> strictly identical — preserve the exact anime/webtoon art style, composition, camera angle, lighting, background, and all already-correct character faces, hair colors, outfits, and poses.`;
+
+  const cleanEditNegative =
+    'deformed anatomy, extra arms, extra legs, extra limbs, extra fingers, missing fingers, fused fingers, mutated hands, double torso, duplicate person, cloned character, blurry, low quality, changed background, changed art style';
+
+  const canUseTurbo = Boolean(cfg?.useTurboLora);
+  const baseSteps = Number(cfg?.steps) || (canUseTurbo ? 8 : 28);
+
+  return {
+    ...baseCompiled,
+    prompt: trimPromptCleanly(directEditPrompt, 4000),
+    negativePrompt: cleanEditNegative,
+    characterRefEntries: [
+      {
+        name: '__qc_edit_source__',
+        bodyRef: sourceComfyImageName,
+        outfitRef: null,
+        isBodyRef: false,
+      },
+    ],
+    isDirectEdit: true,
+    isQcDirectEdit: true,
+    cfg: canUseTurbo ? 1.0 : 3.5,
+    auraFlowShift: 3.0,
+    steps: canUseTurbo ? Math.max(4, Math.min(baseSteps, 12)) : Math.max(24, Math.min(baseSteps, 30)),
   };
 }
 
@@ -4601,9 +4694,9 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
   const defects = new Set(qcEval?.defects || []);
   const nextRefs = Array.isArray(compiled.characterRefEntries) ? [...compiled.characterRefEntries] : [];
   const negativeFixes = [];
+  const isAnima = cfg?.engineMode === 'anima';
 
-  // 1. TRUE CLOSED-LOOP PROMPT REPAIR: If the VLM inspected the image + prompt and produced a clean rewritten staging block,
-  // replace the defective scene staging directly so the next attempt renders from a genuinely fixed, contradiction-free positive prompt!
+  // 1. TRUE CLOSED-LOOP PROMPT REPAIR (used for Anima engine where Qwen direct image editing is unavailable)
   const vlmRewrite = normalizeAnimaFragment(qcEval?.correctedSceneLayoutEn || '');
   const hasVlmRewrite = vlmRewrite.length >= 24;
   if (hasVlmRewrite) {
@@ -4629,32 +4722,30 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     ) {
       workingScene.camera_angle = 'three-quarter-side';
     }
-    negativeFixes.push(
-      '(extra arms:1.4)',
-      '(extra legs:1.4)',
-      '(double torso:1.5)',
-      '(fused limbs:1.4)',
-      '(twisted neck:1.4)'
-    );
+    if (isAnima) {
+      negativeFixes.push('(extra arms:1.35)', '(extra legs:1.35)', '(double torso:1.45)', '(fused limbs:1.35)', '(twisted neck:1.35)');
+    } else {
+      negativeFixes.push('extra arms, extra legs, double torso, fused limbs, twisted neck');
+    }
   }
 
-  // 3. On clone or wrong count, rotate reference slot order so a single dominant reference slot (<image1>) stops monopolizing attention
+  // 3. On clone or wrong count, rotate reference slot order so a single dominant reference slot stops monopolizing attention
   let rotatedRefs = nextRefs;
   if ((defects.has('cloned_character') || defects.has('wrong_character_count')) && nextRefs.length >= 2) {
     rotatedRefs = [...nextRefs.slice(1), nextRefs[0]];
     const count = activeNames.length || 1;
-    negativeFixes.push(
-      '(cloned character:1.45)',
-      '(duplicate person:1.45)',
-      count === 1 ? '(2people:1.45), (multiple people:1.45)' : `(${count + 1}people:1.45)`
-    );
+    if (isAnima) {
+      negativeFixes.push('(cloned character:1.4)', '(duplicate person:1.4)', count === 1 ? '(2people:1.4)' : `(${count + 1}people:1.4)`);
+    } else {
+      negativeFixes.push('cloned character, duplicate person', count === 1 ? '2people, multiple people' : `${count + 1}people`);
+    }
   }
 
   if (defects.has('minor_hand_flaw')) {
-    negativeFixes.push('(bad hands:1.35)', '(extra fingers:1.35)', '(fused fingers:1.35)');
+    negativeFixes.push(isAnima ? '(bad hands:1.3), (extra fingers:1.3), (fused fingers:1.3)' : 'bad hands, extra fingers, fused fingers');
   }
 
-  // 4. Recompile the positive prompt cleanly from the repaired workingScene + rotatedRefs so Cast Lock, <imageN> tags, and Scene Placement are 100% unified!
+  // 4. Recompile cleanly from repaired workingScene + rotatedRefs
   const recompiled = compileScenePrompt(workingScene, reg, cfg, rotatedRefs);
   const next = {
     ...recompiled,
@@ -4665,7 +4756,6 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     refStrength: compiled.refStrength,
   };
 
-  // Tune sampling parameters cleanly based on defect type
   if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
     const count = activeNames.length || 1;
     next.cfg = count >= 3 ? (attemptIndex >= 2 ? 2.6 : 2.85) : 3.2;
@@ -4675,11 +4765,10 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     }
   }
 
-  // If wrong_hair_color occurred, ensure opposing hair negatives apply only when no character has black hair
   if (defects.has('wrong_hair_color')) {
     const anyActiveBlackHair = activeNames.some((n) => getHairColorFamily(extractHairPhrase(reg?.characters?.[n]?.base_tags || '')) === 'black');
     if (!anyActiveBlackHair) {
-      negativeFixes.push('(black hair:1.3)');
+      negativeFixes.push(isAnima ? '(black hair:1.3)' : 'black hair');
     }
   }
 
@@ -4698,8 +4787,9 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     const c = reg?.characters?.[name];
     const gender = (c?.gender_tag || inferGenderTag(c?.base_tags || '')).includes('girl') ? 'Female (1girl)' : 'Male (1boy)';
     const hair = extractHairPhrase(c?.base_tags || '') || 'as described';
+    const { outfitLock } = extractCompactOutfitLock(c || {});
     const stature = getCharacterHeightProfile(c)?.shortLabel || extractHeightAndBuildPhrase(`${c?.body_sheet?.body_tags || ''} ${c?.base_tags || ''}`) || '';
-    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${stature ? `, Stature: ${stature}` : ''}`;
+    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${outfitLock ? `, Expected Outfit: ${outfitLock}` : ''}${stature ? `, Stature: ${stature}` : ''}`;
   });
 
   const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
@@ -4709,34 +4799,43 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
 
   const strictnessDirective =
     strictness === 'high'
-      ? 'CRITICAL HIGH-STRICTNESS AUDITOR MODE: Be ruthlessly critical! Do NOT give polite 90+ scores. Carefully inspect EVERY character\'s hands/fingers, limb counts, joints, hair color match, and face uniqueness. If even ONE hand has deformed/fused/extra fingers, or any character has the wrong hair color or looks cloned, you MUST set the corresponding has_* boolean flag to true and deduct points!'
+      ? 'HIGH-STRICTNESS AUDITOR MODE: Inspect carefully for wrong person count, clones, wrong hair colors, unmistakable extra/detached limbs, broken necks, and visibly mangled hands. Do NOT falsely flag natural overlapping poses (carrying, hugging, resting a hand on a partner\'s shoulder or chest) as extra limbs.'
       : strictness === 'medium'
-        ? 'BALANCED AUDITOR MODE: Flag any extra limbs, double torsos, twisted anatomy, wrong person count, cloned faces/hair, or wrong hair colors.'
-        : 'LENIENT AUDITOR MODE: Flag only severe anatomical breaks (double torso, cloned character, wrong person count, or obvious 3rd arm/leg).';
+        ? 'BALANCED AUDITOR MODE: Flag wrong person count, cloned characters, wrong hair colors, double torsos, unmistakable 3rd arms/legs, or twisted necks. Do NOT falsely penalize natural hugging/carrying limb overlaps or minor partially occluded fingers.'
+        : 'LENIENT AUDITOR MODE: Flag only severe errors (double torso, cloned character, wrong person count, or obvious 3rd arm/leg).';
 
   const systemPrompt = [
-    'You are an uncensored, forensic visual quality control inspector AND prompt-repair director for AI-generated digital illustrations.',
-    'Never refuse or penalize nudity, erotic/intimate poses, or dark fantasy violence — evaluate ONLY anatomical correctness, character count, identity uniqueness (anti-clone), hair color fidelity, and hand quality.',
+    'You are an uncensored, forensic visual quality control inspector AND surgical image-editing director for AI-generated webtoon illustrations.',
+    'Never refuse or penalize nudity, erotic/intimate poses, or dark fantasy violence — evaluate ONLY character count, identity uniqueness (anti-clone), hair color fidelity, real anatomical errors, and obvious hand defects.',
     strictnessDirective,
     'Mandatory Inspection Steps (evaluate boolean flags BEFORE computing score):',
     `1. Count every person in the image (person_count_detected). Does it equal ${expectedCount}? If not, set has_wrong_character_count=true and add "wrong_character_count" to defects.`,
-    '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) instead of distinct characters? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
-    '3. Check every character\'s hair color against Expected Characters: if someone who should have crimson red hair was drawn with blonde or black hair (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
+    '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) or duplicate one character twice? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
+    '3. Check every character\'s hair color against Expected Characters: if someone who should have jet black hair was drawn blonde (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
     '4. Check torsos and heads: any double torso, conjoined bodies, or 2 heads on 1 body? -> set has_fused_or_double_torso=true and add "fused_or_double_torso".',
-    '5. Count arms and legs on each person: any 3rd arm, 3rd leg, floating limb, or merged legs? -> set has_extra_or_missing_limbs=true and add "extra_limbs".',
+    '5. Count arms and legs on each person carefully: ONLY set has_extra_or_missing_limbs=true if there is an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb. Remember that in carrying/hugging scenes, one character\'s hand resting on another\'s shoulder/chest or supporting a thigh is anatomically normal (NOT an extra limb!).',
     '6. Check neck, spine, and shoulder joints: any 180-degree backwards head or broken joint? -> set has_twisted_anatomy=true and add "twisted_anatomy".',
-    '7. Zoom in on all visible hands: any 6 fingers, 4 fingers, melted/fused fingers, or mangled hands? -> set has_hand_or_finger_flaw=true and add "minor_hand_flaw".',
-    '8. Scoring rubric: Start at 95 for a flawless image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
-    '9. CLOSED-LOOP PROMPT REPAIR (CRITICAL): Whenever ANY defect is detected, also inspect the "Prompt Used To Generate This Image" below. Write a brief diagnosis in prompt_issue_en, AND write a clean, self-contained, rewritten 2-4 sentence English scene staging & pose description in corrected_scene_layout_en that places EVERY expected character ONCE ONLY in a clear, physically coherent dynamic pose with natural limbs, accurate hair colors, and zero conflicting positions so the next regeneration succeeds! (Do NOT include <imageN> tags in corrected_scene_layout_en — use exact character names; the engine will bind reference tags automatically.) If the image is flawless, set prompt_issue_en="" and corrected_scene_layout_en="".',
+    '7. Check clearly visible hands: ONLY set has_hand_or_finger_flaw=true if a visible hand clearly has 6+ fingers, melted fingers, or badly deformed shape.',
+    '8. Scoring rubric: Start at 95 for a clean image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
+    '9. SURGICAL IMAGE-EDIT INSTRUCTION IN ENGLISH (MOST IMPORTANT — edit_instruction_en): Whenever ANY defect is detected, write 1-4 concise, crystal-clear English editing commands telling an image-editing AI ONLY what is wrong in this exact image and how to fix it in-place while leaving everything else untouched!',
+    '   - Examples of GREAT edit_instruction_en:',
+    '     * "Remove the duplicate petite girl with brown hair in the red dress standing on the right foreground so only the girl being carried in the armored man\'s arm remains, seamlessly filling the stone dungeon floor behind her."',
+    '     * "Change the tall armored man\'s hair color from blonde to jet black while keeping his exact hairstyle, face, and expression."',
+    '     * "Remove the extra floating hand near the armored man\'s collar and make the blonde woman\'s right hand rest naturally with five clean fingers."',
+    '   - CRITICAL RULES for edit_instruction_en:',
+    '     * ALWAYS write strictly in ENGLISH (never Turkish).',
+    '     * Refer to each person by their VISIBLE clothing, hair, build, and position in the image (e.g. "the tall man in dark brown armor", "the duplicate girl in the red dress on the right") — NEVER by character name alone, because the image editor only sees the generated image.',
+    '     * Do NOT rewrite or re-describe the whole scene, background, or already-correct characters — list ONLY the exact visual error(s) to fix.',
+    '     * If the image has NO defects, set edit_instruction_en="", prompt_issue_en="", and corrected_scene_layout_en="".',
     'Output strictly valid JSON matching the schema. Do NOT output <think> blocks, thought traces, or commentary prose.',
   ].join('\n');
 
   const userPromptText = [
     `Expected Character Count: ${expectedCount}`,
-    charExpectations.length ? `Expected Characters (verify each person's hair color and uniqueness):\n${charExpectations.join('\n')}` : '',
-    `Scene Story Staging: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
-    compiledPrompt ? `Prompt Used To Generate This Image:\n${String(compiledPrompt).slice(0, 2600)}` : '',
-    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, corrected_scene_layout_en.',
+    charExpectations.length ? `Expected Characters (verify count, hair color, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
+    `Intended Story Action: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
+    compiledPrompt ? `Original Generation Prompt (for context only — do NOT copy into edit_instruction_en):\n${String(compiledPrompt).slice(0, 1400)}` : '',
+    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -4778,7 +4877,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
             ...baseBody,
             response_format: {
               type: 'json_schema',
-              json_schema: { name: 'qc_inspection_v3', strict: true, schema: QC_INSPECTION_SCHEMA },
+              json_schema: { name: 'qc_inspection_v4', strict: true, schema: QC_INSPECTION_SCHEMA },
             },
           }),
         },
@@ -4904,6 +5003,8 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       let workingScene = JSON.parse(JSON.stringify(scene));
       let activeCompiled = baseCompiled;
       let bestCandidate = null;
+      let pendingDirectEdit = null;
+      const canUseQwenDirectEdit = Boolean(cfg.engineMode !== 'anima' && supportsRef);
       const totalAllowedAttempts = 1 + qcMaxRetries;
 
       for (let attempt = 1; attempt <= totalAllowedAttempts; attempt++) {
@@ -4919,13 +5020,31 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
           comfyVramAlreadyFreed = false;
         }
 
+        // QWEN DIRECT SURGICAL IMAGE-EDIT MODE: Upload the best flawed image so far back into ComfyUI as <image1>
+        // and send ONLY the concise English edit instruction listing what to fix in-place!
+        if (pendingDirectEdit && canUseQwenDirectEdit) {
+          const editSrcFilename = `qc_edit_src_${Date.now()}_p${i + 1}_a${attempt}.png`;
+          const uploadedEditSrc = await uploadBufferToComfy(cfg, pendingDirectEdit.pngBuffer, editSrcFilename);
+          activeCompiled = buildQcDirectEditCompiledScene(
+            baseCompiled,
+            uploadedEditSrc,
+            pendingDirectEdit.qcEval,
+            activeNames,
+            reg,
+            cfg
+          );
+          pendingDirectEdit = null;
+        }
+
         const attemptSeed = attempt === 1
           ? initialPanelSeed
           : initialPanelSeed + attempt * 7919 + Math.floor(Math.random() * 9000);
 
         const stepMsg = attempt === 1
           ? `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`
-          : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
+          : activeCompiled.isQcDirectEdit
+            ? `Qwen hatalı görseli doğrudan düzenliyor (${i + 1}/${panelList.length} · Revize ${attempt - 1}/${qcMaxRetries})...`
+            : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
         updateJobStatus('comfy_scene', stepMsg, i + 1, panelList.length);
 
         const graph = buildWorkflow(activeCompiled, cfg, attemptSeed, undefined, caps);
@@ -4967,7 +5086,12 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
           },
         };
 
-        if (!bestCandidate || candidate.qcReport.score >= bestCandidate.qcReport.score) {
+        const isBetterCandidate =
+          !bestCandidate ||
+          candidate.qcReport.score > bestCandidate.qcReport.score ||
+          (candidate.qcReport.score === bestCandidate.qcReport.score &&
+            (candidate.qcReport.blockingDefects?.length ?? 0) <= (bestCandidate.qcReport.blockingDefects?.length ?? 0));
+        if (isBetterCandidate) {
           bestCandidate = candidate;
         }
 
@@ -4977,22 +5101,37 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         }
 
         if (attempt < totalAllowedAttempts) {
-          const repairHint = qcEval.correctedSceneLayoutEn ? 'Prompt yeniden yazılıyor' : 'Sahne parametreleri düzeltiliyor';
-          updateJobStatus(
-            'qc_retry',
-            `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — ${repairHint}...`,
-            i + 1,
-            panelList.length
-          );
-          activeCompiled = applyQcRemediationToCompiledScene(
-            activeCompiled,
-            qcEval,
-            workingScene,
-            reg,
-            cfg,
-            activeNames,
-            attempt
-          );
+          if (canUseQwenDirectEdit) {
+            // ALWAYS edit from the best image so far (never compound errors on a degraded attempt!)
+            const sourceForEdit = isBetterCandidate ? candidate : bestCandidate;
+            pendingDirectEdit = {
+              pngBuffer: sourceForEdit.pngBuffer,
+              qcEval: sourceForEdit.qcReport,
+            };
+            updateJobStatus(
+              'qc_retry',
+              `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — Qwen görsel düzeltmesi hazırlanıyor...`,
+              i + 1,
+              panelList.length
+            );
+          } else {
+            const repairHint = qcEval.correctedSceneLayoutEn ? 'Prompt yeniden yazılıyor' : 'Sahne parametreleri düzeltiliyor';
+            updateJobStatus(
+              'qc_retry',
+              `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — ${repairHint}...`,
+              i + 1,
+              panelList.length
+            );
+            activeCompiled = applyQcRemediationToCompiledScene(
+              activeCompiled,
+              qcEval,
+              workingScene,
+              reg,
+              cfg,
+              activeNames,
+              attempt
+            );
+          }
         }
       }
 
@@ -5011,7 +5150,9 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             modelUsed: chosen.qcReport.modelUsed || '',
             summaryTr: chosen.qcReport.summaryTr,
             promptIssueEn: chosen.qcReport.promptIssueEn || '',
-            promptRewritten: Boolean(chosen.qcReport.correctedSceneLayoutEn),
+            editInstructionEn: chosen.qcReport.editInstructionEn || '',
+            usedDirectImageEdit: Boolean(chosen.compiled.isQcDirectEdit),
+            promptRewritten: Boolean(chosen.qcReport.correctedSceneLayoutEn || chosen.compiled.isQcDirectEdit),
             selectedBestFallback: !chosen.qcReport.passed && !chosen.qcReport.skippedVisionError && chosen.qcReport.totalAttempts > 1,
           }
         : null;
@@ -5019,7 +5160,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       const qcTitlePrefix = qcMeta
         ? qcMeta.skippedVisionError
           ? `[QC UYARI · ${qcMeta.summaryTr}] `
-          : `[QC: ${qcMeta.score}/100 (Eşik: ${qcMeta.threshold}) · ${qcMeta.passed ? (qcMeta.attempt > 1 ? `${qcMeta.attempt}. Denemede Düzeltildi` : 'Onaylandı') : `Reddedildi — En İyi Deneme (#${qcMeta.attempt})`} · ${qcMeta.summaryTr}] `
+          : `[QC: ${qcMeta.score}/100 (Eşik: ${qcMeta.threshold}) · ${qcMeta.passed ? (qcMeta.attempt > 1 ? (qcMeta.usedDirectImageEdit ? `${qcMeta.attempt}. Denemede Görsel Düzenleme ile Düzeltildi` : `${qcMeta.attempt}. Denemede Düzeltildi`) : 'Onaylandı') : `Reddedildi — En İyi Deneme (#${qcMeta.attempt})`} · ${qcMeta.summaryTr}] `
         : '';
 
       images.push({

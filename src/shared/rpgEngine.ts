@@ -187,6 +187,7 @@ export interface QcEvaluationResult {
   blockingDefects: QcDefectType[];
   summaryTr: string;
   promptIssueEn?: string;
+  editInstructionEn?: string;
   correctedSceneLayoutEn?: string;
 }
 
@@ -2480,6 +2481,11 @@ export interface CompiledScenePrompt {
   refGuidance: number;
   refStrength: number;
   approxTokens: number;
+  isDirectEdit?: boolean;
+  isQcDirectEdit?: boolean;
+  steps?: number;
+  cfg?: number;
+  auraFlowShift?: number;
 }
 
 const CAMERA_ANGLE_DESCRIPTORS: Record<CameraAngle, string> = {
@@ -2893,7 +2899,7 @@ export function buildAnimaApiWorkflow(
   compiled: Pick<
     CompiledScenePrompt,
     'prompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs'
-  > & { isDirectEdit?: boolean; cfg?: number; steps?: number },
+  > & { isDirectEdit?: boolean; isQcDirectEdit?: boolean; cfg?: number; steps?: number; auraFlowShift?: number },
   cfg: EngineConfig,
   seed: number,
   stepsOverride?: number
@@ -2957,12 +2963,18 @@ export function buildAnimaApiWorkflow(
       modelOut = ['10', 0];
     }
 
-    const baseAuraShift = Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0;
-    const effectiveAuraShift = !useTurbo && refCount >= 3
-      ? Math.max(baseAuraShift, 3.4)
-      : !useTurbo && refCount === 2
-        ? Math.max(baseAuraShift, 3.2)
-        : baseAuraShift;
+    const baseAuraShift = Number.isFinite(compiled.auraFlowShift)
+      ? Number(compiled.auraFlowShift)
+      : Number.isFinite(cfg.auraFlowShift)
+        ? cfg.auraFlowShift
+        : 3.0;
+    const effectiveAuraShift = compiled.isQcDirectEdit
+      ? 3.0
+      : !useTurbo && refCount >= 3
+        ? Math.max(baseAuraShift, 3.4)
+        : !useTurbo && refCount === 2
+          ? Math.max(baseAuraShift, 3.2)
+          : baseAuraShift;
 
     graph['11'] = {
       class_type: 'ModelSamplingAuraFlow',
@@ -2977,7 +2989,7 @@ export function buildAnimaApiWorkflow(
       prompt: compiled.prompt,
       negative_prompt: useTurbo ? ' ' : (compiled.negativePrompt || ' '),
       vae: ['3', 0],
-      resolution: compiled.isDirectEdit ? 768 : refCount <= 2 ? 640 : 576,
+      resolution: (compiled.isDirectEdit || compiled.isQcDirectEdit) ? 768 : refCount <= 2 ? 640 : 576,
     };
 
     let nextId = 20;
@@ -2995,7 +3007,7 @@ export function buildAnimaApiWorkflow(
       inputs: qwenEncInputs,
     };
 
-    const useEncoderLatent = Boolean(compiled.isDirectEdit && refsSlice.length > 0);
+    const useEncoderLatent = Boolean(compiled.isDirectEdit && !compiled.isQcDirectEdit && refsSlice.length > 0);
     if (!useEncoderLatent) {
       graph['5'] = {
         class_type: 'EmptyLatentImage',
@@ -3296,6 +3308,7 @@ export function evaluateQcPass(
     defects?: QcDefectType[];
     summary_tr?: string;
     prompt_issue_en?: string;
+    edit_instruction_en?: string;
     corrected_scene_layout_en?: string;
   },
   expectedPersonCount: number,
@@ -3394,7 +3407,43 @@ export function evaluateQcPass(
     blockingDefects,
     summaryTr: String(rawResult?.summary_tr || (passed ? 'Anatomi ve karakterler uygun' : `Kusur tespit edildi: ${[...defectsSet].join(', ')}`)).trim(),
     promptIssueEn: String(rawResult?.prompt_issue_en || '').trim(),
+    editInstructionEn: String(rawResult?.edit_instruction_en || '').trim(),
     correctedSceneLayoutEn: String(rawResult?.corrected_scene_layout_en || '').trim(),
+  };
+}
+
+export function buildQcDirectEditCompiledScene(
+  baseCompiled: CompiledScenePrompt,
+  sourceComfyImageName: string,
+  qcEval: QcEvaluationResult,
+  cfg: EngineConfig = DEFAULT_ENGINE_CONFIG
+): CompiledScenePrompt {
+  const rawEdit = String(qcEval?.editInstructionEn || '')
+    .replace(/<image\d+>/gi, '<image1>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const editBody = rawEdit.length >= 16
+    ? rawEdit
+    : 'Fix the detected anatomical and visual flaw cleanly in place while keeping every other part of the image identical.';
+  const cleanEditSentence = /[.!?]$/.test(editBody) ? editBody : `${editBody}.`;
+  const directEditPrompt = `Edit <image1> by applying ONLY these exact visual fixes: ${cleanEditSentence} Keep everything else in <image1> strictly identical — preserve the exact anime/webtoon art style, composition, camera angle, lighting, background, and all already-correct character faces, hair colors, outfits, and poses.`;
+
+  const canUseTurbo = Boolean(cfg?.useTurboLora);
+  const baseSteps = Number(cfg?.steps) || (canUseTurbo ? 8 : 28);
+  const trimmed = trimPromptCleanly(directEditPrompt, 4000);
+
+  return {
+    ...baseCompiled,
+    prompt: trimmed,
+    negativePrompt: 'deformed anatomy, extra arms, extra legs, extra limbs, extra fingers, missing fingers, fused fingers, mutated hands, double torso, duplicate person, cloned character, blurry, low quality, changed background, changed art style',
+    characterRefs: [sourceComfyImageName],
+    characterRefEntries: [{ name: '__qc_edit_source__', bodyRef: sourceComfyImageName, outfitRef: null }],
+    isDirectEdit: true,
+    isQcDirectEdit: true,
+    cfg: canUseTurbo ? 1.0 : 3.5,
+    auraFlowShift: 3.0,
+    steps: canUseTurbo ? Math.max(4, Math.min(baseSteps, 12)) : Math.max(24, Math.min(baseSteps, 30)),
+    approxTokens: Math.ceil(trimmed.length / 4),
   };
 }
 

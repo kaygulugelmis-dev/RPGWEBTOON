@@ -1,8 +1,8 @@
 {
-  "version": "6.8.1",
+  "version": "6.9.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.8.1: healCorruptedCharacterHair içindeki extractCharacterHairColorFromText is not defined hatası giderildi; Dinamik Tek Kaynaklı Konumlandırma (SSOT), Saf Kimlik Cast Lock ve Gerçek Prompt Onaran Kapalı Döngü QC devrede."
+  "notes": "v6.9.0: Qwen Doğrudan Görsel Düzenleme (Direct Surgical Image-Edit) Kalite Kontrolü — QC artık hatalı görseli sıfırdan yeni promptla baştan çizmek yerine, hatalı görseli <image1> olarak doğrudan Qwen-Image-2.1'e geri gönderir ve VLM'nin yalnızca hatalı kısımları hedefleyen kısa İngilizce düzeltme talimatıyla (edit_instruction_en) yerinde onarır. Revizeler her zaman en yüksek puanlı aday üzerinden ilerler; sarılma/taşıma pozlarında yanlış pozitif uzuv uyarıları azaltıldı."
 }
