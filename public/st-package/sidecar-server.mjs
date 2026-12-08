@@ -47,7 +47,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.12.0';
+  return '6.13.0';
 }
 
 function dedupeNegativeTags(...chunks) {
@@ -692,7 +692,8 @@ function normalizeCharacterRecord(raw, nameFallback = 'Character') {
           : [],
         version: Number.isFinite(raw.body_sheet.version) ? raw.body_sheet.version : 0,
         needs_regen: Boolean(raw.body_sheet.needs_regen ?? !raw.body_sheet.image_file),
-        updated_at: raw.body_sheet.updated_at,
+        skip_prev_ref: Boolean(raw.body_sheet.skip_prev_ref),
+        updated_at: raw.body_sheet.updated_at || null,
       }
     : {
         ...createEmptyBodySheet(baseTags),
@@ -715,8 +716,9 @@ function normalizeCharacterRecord(raw, nameFallback = 'Character') {
         last_rendered_signature: String(v.last_rendered_signature || ''),
         version: Number.isFinite(v.version) ? v.version : 0,
         needs_regen: Boolean(v.needs_regen ?? !v.current_image_file),
-        created_at: v.created_at || new Date().toISOString(),
-        updated_at: v.updated_at || new Date().toISOString(),
+        skip_prev_ref: Boolean(v.skip_prev_ref),
+        created_at: v.created_at || v.updated_at || null,
+        updated_at: v.updated_at || v.created_at || null,
       };
     }
   }
@@ -807,13 +809,28 @@ function cloneRegistry(src) {
   };
 }
 
+function getMaxCharacterWardrobeTimestampMs(charObj) {
+  let maxMs = 0;
+  const bodyTs = Date.parse(charObj?.body_sheet?.updated_at || '');
+  if (Number.isFinite(bodyTs) && bodyTs > maxMs) maxMs = bodyTs;
+  for (const o of Object.values(charObj?.wardrobe || {})) {
+    const uTs = Date.parse(o?.updated_at || '');
+    const cTs = Date.parse(o?.created_at || '');
+    if (Number.isFinite(uTs) && uTs > maxMs) maxMs = uTs;
+    if (Number.isFinite(cTs) && cTs > maxMs) maxMs = cTs;
+  }
+  return maxMs;
+}
+
 /**
- * Prevents stale client snapshots or swipes from discarding already-generated body sheets and wardrobe images on disk!
+ * Prevents stale client snapshots or swipes from discarding already-generated body sheets and wardrobe images on disk,
+ * AND preserves Vault (:3847) outfit edits/selections made between SillyTavern turns when no swipe-rewind occurred!
  */
 function mergeRegistryWithServerAssets(clientSnap, serverSnap) {
   const target = cloneRegistry(clientSnap);
   if (!serverSnap || typeof serverSnap !== 'object') return target;
   const srv = cloneRegistry(serverSnap);
+  const isSwipeRewind = Number.isFinite(target.turn_count) && Number.isFinite(srv.turn_count) && srv.turn_count > target.turn_count;
 
   if (!target.visual_seed && srv.visual_seed) target.visual_seed = srv.visual_seed;
   if (!target.world?.lore && srv.world?.lore) {
@@ -823,10 +840,15 @@ function mergeRegistryWithServerAssets(clientSnap, serverSnap) {
 
   for (const [srvKey, srvChar] of Object.entries(srv.characters || {})) {
     const matchedKey = findCanonicalCharacterKey(target.characters, srvKey);
-    if (!matchedKey) continue;
+    if (!matchedKey) {
+      if (!isSwipeRewind) {
+        target.characters[srvKey] = srvChar;
+      }
+      continue;
+    }
     const ch = target.characters[matchedKey];
 
-    // Preserve generated body sheet image & version if client missed them
+    // Preserve generated body sheet image & version if client missed them (without clearing an intentional pending regen flag)
     if (srvChar.body_sheet?.image_file) {
       const diskPath = path.join(REFS_DIR, path.basename(srvChar.body_sheet.image_file));
       if (fs.existsSync(diskPath) && (!ch.body_sheet.image_file || (srvChar.body_sheet.version || 0) >= (ch.body_sheet.version || 0))) {
@@ -835,31 +857,62 @@ function mergeRegistryWithServerAssets(clientSnap, serverSnap) {
         if (!ch.body_sheet.last_rendered_marks?.length && srvChar.body_sheet.last_rendered_marks?.length) {
           ch.body_sheet.last_rendered_marks = [...srvChar.body_sheet.last_rendered_marks];
         }
-        ch.body_sheet.needs_regen = false;
+        ch.body_sheet.needs_regen = Boolean(srvChar.body_sheet.needs_regen);
+        ch.body_sheet.skip_prev_ref = Boolean(ch.body_sheet.skip_prev_ref || srvChar.body_sheet.skip_prev_ref);
         ch.ref_image = ch.body_sheet.image_file;
       }
     }
 
-    // Preserve wardrobe outfit images from server disk
+    const clientTs = getMaxCharacterWardrobeTimestampMs(ch);
+    const serverTs = getMaxCharacterWardrobeTimestampMs(srvChar);
+    const serverVaultIsNewer = !isSwipeRewind && serverTs > clientTs;
+
+    // Preserve wardrobe outfit images (and Vault edits/additions when not rewinding) from server disk
     for (const [oId, srvOut] of Object.entries(srvChar.wardrobe || {})) {
       const targetOut = ch.wardrobe?.[oId] || Object.values(ch.wardrobe || {}).find(
         (o) => slugifyId(o.label, '') === slugifyId(srvOut.label, '')
       );
-      if (targetOut && srvOut.current_image_file) {
-        const diskOut = path.join(REFS_DIR, path.basename(srvOut.current_image_file));
-        if (fs.existsSync(diskOut) && (!targetOut.current_image_file || (srvOut.version || 0) >= (targetOut.version || 0))) {
-          targetOut.base_image_file = targetOut.base_image_file || srvOut.base_image_file || srvOut.current_image_file;
+      if (targetOut) {
+        const srvOutTs = Date.parse(srvOut.updated_at || '') || 0;
+        const tgtOutTs = Date.parse(targetOut.updated_at || '') || 0;
+        if (!isSwipeRewind && (srvOutTs > tgtOutTs || srvOut.needs_regen)) {
+          targetOut.label = srvOut.label;
+          targetOut.pieces = [...(srvOut.pieces || [])];
+          targetOut.accessories = [...(srvOut.accessories || [])];
+          targetOut.condition_tags = [...(srvOut.condition_tags || [])];
+          targetOut.needs_regen = Boolean(srvOut.needs_regen);
+          targetOut.skip_prev_ref = Boolean(srvOut.skip_prev_ref);
+          targetOut.updated_at = srvOut.updated_at || targetOut.updated_at;
+          targetOut.base_image_file = srvOut.base_image_file;
           targetOut.current_image_file = srvOut.current_image_file;
+          targetOut.last_rendered_signature = srvOut.last_rendered_signature || targetOut.last_rendered_signature;
           targetOut.version = Math.max(targetOut.version || 0, srvOut.version || 0);
-          if (!targetOut.last_rendered_signature && srvOut.last_rendered_signature) {
-            targetOut.last_rendered_signature = srvOut.last_rendered_signature;
+        } else if (srvOut.current_image_file) {
+          const diskOut = path.join(REFS_DIR, path.basename(srvOut.current_image_file));
+          if (fs.existsSync(diskOut) && (!targetOut.current_image_file || (srvOut.version || 0) >= (targetOut.version || 0))) {
+            targetOut.base_image_file = targetOut.base_image_file || srvOut.base_image_file || srvOut.current_image_file;
+            targetOut.current_image_file = srvOut.current_image_file;
+            targetOut.version = Math.max(targetOut.version || 0, srvOut.version || 0);
+            if (!targetOut.last_rendered_signature && srvOut.last_rendered_signature) {
+              targetOut.last_rendered_signature = srvOut.last_rendered_signature;
+            }
+            targetOut.needs_regen = Boolean(srvOut.needs_regen);
           }
-          targetOut.needs_regen = false;
         }
-      } else if (!targetOut && srvOut.current_image_file) {
-        // Re-attach known wardrobe outfit so switch_outfit always finds it
+      } else if (!targetOut && (srvOut.current_image_file || serverVaultIsNewer || !isSwipeRewind)) {
+        // Re-attach known or newly created Vault wardrobe outfit
         ch.wardrobe[oId] = { ...srvOut };
       }
+    }
+
+    // If user edited character outfit/profile in Vault between turns, keep server's active outfit & pieces
+    if (serverVaultIsNewer || (!isSwipeRewind && srvChar.active_outfit_id && !ch.wardrobe?.[ch.active_outfit_id] && ch.wardrobe?.[srvChar.active_outfit_id])) {
+      ch.active_outfit_id = srvChar.active_outfit_id;
+      ch.is_nude = Boolean(srvChar.is_nude);
+      ch.wear = [...(srvChar.wear || [])];
+      ch.outfit_modified = Boolean(srvChar.outfit_modified);
+      if (srvChar.base_tags) ch.base_tags = srvChar.base_tags;
+      if (srvChar.body_sheet?.body_tags) ch.body_sheet.body_tags = srvChar.body_sheet.body_tags;
     }
   }
 
@@ -909,30 +962,41 @@ function mergeRemoveList(target, items) {
   });
 }
 
+function doOutfitPiecesOverlap(existingPieces, cleanedTarget) {
+  if (!Array.isArray(existingPieces) || existingPieces.length === 0) return false;
+  if (!Array.isArray(cleanedTarget) || cleanedTarget.length === 0) return false;
+  const oSig = [...existingPieces].map((s) => normalizeAnimaFragment(s).toLowerCase()).sort().join('|');
+  const targetSig = [...cleanedTarget].map((s) => s.toLowerCase()).sort().join('|');
+  if (oSig && oSig === targetSig) return true;
+  let matched = 0;
+  for (const tp of cleanedTarget) {
+    if (existingPieces.some((ep) => areGarmentPhrasesEquivalent(ep, tp))) matched++;
+  }
+  const unionCount = new Set([...cleanedTarget, ...existingPieces]).length;
+  return (
+    matched / Math.max(1, Math.min(cleanedTarget.length, existingPieces.length)) >= 0.7 ||
+    (unionCount > 0 && matched / unionCount >= 0.6)
+  );
+}
+
 function findMatchingOutfitId(charObj, label, wearSet) {
   const normLabel = slugifyId(label || '', '');
+  const cleanedTarget = Array.isArray(wearSet) ? wearSet.map(normalizeAnimaFragment).filter(Boolean) : [];
   if (normLabel) {
-    for (const [id, o] of Object.entries(charObj.wardrobe)) {
+    for (const [id, o] of Object.entries(charObj.wardrobe || {})) {
       if (id === normLabel || slugifyId(o.label, '') === normLabel) {
+        // When new wearSet garments are provided alongside a reused label, ONLY reuse the slot if the garments actually match!
+        if (cleanedTarget.length > 0 && Array.isArray(o.pieces) && o.pieces.length > 0 && !doOutfitPiecesOverlap(o.pieces, cleanedTarget)) {
+          continue;
+        }
         return id;
       }
     }
   }
-  if (Array.isArray(wearSet) && wearSet.length > 0) {
-    const cleanedTarget = wearSet.map(normalizeAnimaFragment).filter(Boolean);
-    const targetSig = [...cleanedTarget].map((s) => s.toLowerCase()).sort().join('|');
-    for (const [id, o] of Object.entries(charObj.wardrobe)) {
-      const oSig = [...(o.pieces || [])].map((s) => normalizeAnimaFragment(s).toLowerCase()).sort().join('|');
-      if (oSig && oSig === targetSig) return id;
-      if ((o.pieces || []).length > 0 && cleanedTarget.length > 0) {
-        let matched = 0;
-        for (const tp of cleanedTarget) {
-          if (o.pieces.some((ep) => areGarmentPhrasesEquivalent(ep, tp))) matched++;
-        }
-        const unionCount = new Set([...cleanedTarget, ...o.pieces]).length;
-        if (matched / Math.max(1, Math.min(cleanedTarget.length, o.pieces.length)) >= 0.7 || (unionCount > 0 && matched / unionCount >= 0.6)) {
-          return id;
-        }
+  if (cleanedTarget.length > 0) {
+    for (const [id, o] of Object.entries(charObj.wardrobe || {})) {
+      if (doOutfitPiecesOverlap(o.pieces || [], cleanedTarget)) {
+        return id;
       }
     }
   }
@@ -1444,7 +1508,7 @@ function cleanLocationTitle(rawLoc) {
 }
 
 const STORY_EXPLICIT_OUTFIT_CHANGE_RE =
-  /(?:giy(?:di|indi|iyor|ecek|ip)|üzerine\s*(?:geçir|al)|k[ıi]yafet(?:ini|lerini)?\s*(?:de[ğg]i[şs]tir|giy|[çc][ıi]kar)|elbise(?:sini)?\s*(?:de[ğg]i[şs]tir|giy|[çc][ıi]kar)|z[ıi]rh(?:[ıi]n[ıi])?\s*(?:ku[şs]an|giy|[çc][ıi]kar)|soyun(?:du|uyor|up)|[çc][ıi]plak\s*kal|changed?\s+into|put\s+on|dressed\s+in|switched?\s+outfit|took\s+off\s+(?:her|his|their)\s+(?:clothes|dress|armor|shirt|top|skirt|trousers|pants)|stripped|undressed)/i;
+  /(?:giy(?:di|indi|iyor|ecek|ip|mi[şs]|inmi[şs]|iniyor)|ku[şs]an(?:d[ıi]|ıyor|m[ıi][şs]|ıp)|üzerine\s*(?:geçir|al|giy)|(?:k[ıi]yafet|elbise|giysi|üst|üzeri?|z[ıi]rh|kostüm)(?:ini|lerini|ni|nı|i|ı)?\s*(?:de[ğg]i[şs]tir|de[ğg]i[şs]|giy|[çc][ıi]kar|yenile)|k[ıi]yafet\s*de[ğg]i[şs]imi|üzeri?ni\s*de[ğg]i[şs]|yeniden\s*giyin|[çc][ıi]kar[ıi]p[\s\S]{0,60}giy|soyun(?:du|uyor|up|mu[şs])|[çc][ıi]plak\s*kal|changed?\s+(?:clothes|outfit|into)|put\s+on|wearing\s+(?:a\s+)?new|switched?\s+outfit|dressed\s+in|took\s+off\s+(?:her|his|their)\s+(?:clothes|dress|armor|shirt|top|skirt|trousers|pants)|stripped|undressed)/i;
 
 const STORY_EXPLICIT_OUTFIT_DAMAGE_RE =
   /(?:y[ıi]rt(?:[ıi]ld[ıi]|[ıi]lm[ıi][şs]|t[ıi])|par[çc]ala(?:nd[ıi]|d[ıi]|nm[ıi][şs])|s[öo]k[üu]l|d[üu]ğme(?:leri|sini)?\s*(?:a[çc]|kop)|fermuar(?:[ıi]n[ıi])?\s*(?:a[çc]|indir)|s[ıi]y[ıi]r|indir(?:di|ip)|[çc][ıi]kar(?:d[ıi]|[ıi]p)|torn|ripped|shredded|tattered|unbuttoned|unzipped|pulled\s+down|pushed\s+aside|half[-\s]*off)/i;
@@ -1594,12 +1658,17 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
       (item.outfit_changed_completely ? 'new_outfit' : isNewChar && item.wear_set?.length ? 'new_outfit' : 'keep');
 
     const rawIncomingWearSet = Array.isArray(item.wear_set)
-      ? item.wear_set.map(normalizeAnimaFragment).filter((w) => w && !/^(nude|none|bare)$/i.test(w))
+      ? item.wear_set.map(normalizeAnimaFragment).filter((w) => w && !/^(nude|none|bare|unclothed)$/i.test(w))
       : [];
     const outfitContextText = `${reg.world?.lore || ''} ${reg.world?.genre || ''} ${reg.loc || ''} ${storyContextText || ''}`;
     const incomingWearSet = rawIncomingWearSet.length > 0
       ? ensureCompleteFootwear(rawIncomingWearSet, charObj, outfitContextText)
       : [];
+
+    // Guard: if Pass-2 extracted new non-nude garments in wear_set yet mistakenly emitted 'undress_nude' (e.g. "eski kıyafetini çıkarıp yenisini giydi"), treat it as 'new_outfit'!
+    if (action === 'undress_nude' && incomingWearSet.length > 0) {
+      action = 'new_outfit';
+    }
 
     const hasExistingWardrobe = !isNewChar && Object.keys(charObj.wardrobe || {}).length > 0;
     if (hasExistingWardrobe && (action === 'new_outfit' || action === 'switch_outfit')) {
@@ -1608,6 +1677,9 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
         charObj.active_outfit_id = matchedExistingId;
         charObj.is_nude = false;
         charObj.wear = [...charObj.wardrobe[matchedExistingId].pieces];
+        if (!charObj.wardrobe[matchedExistingId].current_image_file) {
+          charObj.wardrobe[matchedExistingId].needs_regen = true;
+        }
         action = 'keep';
       } else if (!STORY_EXPLICIT_OUTFIT_CHANGE_RE.test(storyContextText || '') && !charObj.is_nude && charObj.active_outfit_id) {
         // LLM re-summarized the current outfit as "new_outfit" even though no clothing change occurred in the story! Lock to current outfit.
@@ -1716,7 +1788,9 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
 
     // Apply piece and structural condition deltas ONLY when action === 'modify' (never when action === 'keep'!)
     const allowPieceEdits = action === 'modify';
+    const modifyUsesIncomingWearSet = allowPieceEdits && incomingWearSet.length > 0 && (!Array.isArray(item.wear_add) || item.wear_add.length === 0);
     const hasPieceDelta = allowPieceEdits && (
+      modifyUsesIncomingWearSet ||
       (Array.isArray(item.wear_remove) && item.wear_remove.length > 0) ||
       (Array.isArray(item.wear_add) && item.wear_add.length > 0)
     );
@@ -1737,12 +1811,23 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
         // Clean out any legacy body/sweat/hair noise from condition_tags without triggering a regen
         activeOutfit.condition_tags = (activeOutfit.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
 
-        if (allowPieceEdits && Array.isArray(item.wear_remove) && item.wear_remove.length) {
-          activeOutfit.pieces = mergeRemoveList(activeOutfit.pieces, item.wear_remove);
-        }
-        if (allowPieceEdits && Array.isArray(item.wear_add) && item.wear_add.length) {
-          const cleanAdds = item.wear_add.filter((w) => !/^(nude|none|bare)$/i.test(w));
-          activeOutfit.pieces = mergeAddList(activeOutfit.pieces, cleanAdds);
+        if (modifyUsesIncomingWearSet) {
+          activeOutfit.pieces = [...incomingWearSet];
+          activeOutfit.skip_prev_ref = true;
+          activeOutfit.base_image_file = null;
+        } else {
+          if (allowPieceEdits && Array.isArray(item.wear_remove) && item.wear_remove.length) {
+            activeOutfit.pieces = mergeRemoveList(activeOutfit.pieces, item.wear_remove);
+          }
+          if (allowPieceEdits && Array.isArray(item.wear_add) && item.wear_add.length) {
+            const cleanAdds = item.wear_add.filter((w) => !/^(nude|none|bare|unclothed)$/i.test(w));
+            activeOutfit.pieces = mergeAddList(activeOutfit.pieces, cleanAdds);
+          }
+          if (hasPieceDelta) {
+            // Piece composition changed — dress cleanly onto body_sheet so replaced garments don't ghost behind old outfit pixels
+            activeOutfit.skip_prev_ref = true;
+            activeOutfit.base_image_file = null;
+          }
         }
         if (allowPieceEdits && Array.isArray(item.outfit_condition_remove) && item.outfit_condition_remove.length) {
           activeOutfit.condition_tags = mergeRemoveList(activeOutfit.condition_tags, item.outfit_condition_remove);
@@ -1762,7 +1847,7 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
           const sig = computeOutfitSignature(activeOutfit);
           if (!activeOutfit.current_image_file) {
             activeOutfit.needs_regen = true;
-          } else if ((hasPieceDelta || hasCondDelta) && activeOutfit.last_rendered_signature && sig !== activeOutfit.last_rendered_signature) {
+          } else if ((hasPieceDelta || hasCondDelta) && sig !== activeOutfit.last_rendered_signature) {
             activeOutfit.needs_regen = true;
           }
         }
@@ -1955,6 +2040,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
       refGuidance: 3.0,
       refStrength: 0.78,
       isDirectEdit: Boolean(existingRefImage),
+      preserveBaseLatent: Boolean(existingRefImage),
       promptBreakdown: bodyBreakdown,
     };
   }
@@ -1986,11 +2072,13 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     refGuidance: 3.0,
     refStrength: 0.78,
     isDirectEdit: false,
+    preserveBaseLatent: false,
     promptBreakdown: bodyBreakdown,
   };
 }
 
-function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = null) {
+function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = null, opts = {}) {
+  const { retryStrongClothing = false } = opts;
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
   const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
@@ -2004,13 +2092,19 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   const condText = outfit.condition_tags?.length ? `. Clothing condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
   const hasFootwear = FOOTWEAR_PATTERN.test(piecesText) && !EXPLICIT_BAREFOOT_PATTERN.test(piecesText);
   const footwearEditClause = hasFootwear
-    ? ' Fully dress the legs and feet with the specified hosiery and footwear, replacing the bare feet of <image1>.'
+    ? ' Fully dress the legs and feet with the specified hosiery and footwear, replacing any bare feet from <image1>.'
     : '';
   const antiBarefootNeg = hasFootwear ? 'barefoot, bare feet, exposed toes' : '';
+  const isSwimwearOrLingerie = /\b(bikini|swimsuit|swimwear|lingerie|bra|panties|thong|underwear|nightgown|babydoll)\b/i.test(piecesText);
   const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix));
   const outfitHardcodedNeg = cfg.engineMode !== 'anima'
-    ? 'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color'
-    : 'multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people';
+    ? [
+        'nude, naked, unclothed, undressed, bare chest, nipples, bare breasts, exposed breasts, genitals, pubic hair, topless, bottomless, bare torso, bare waist',
+        isSwimwearOrLingerie ? '' : 'lingerie, underwear, bikini, swimsuit',
+        'multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color',
+      ].filter(Boolean).join(', ')
+    : 'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people';
+
   const outfitBreakdown = {
     sourceType: 'outfit_sheet',
     llmInputs: {
@@ -2026,7 +2120,10 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       heightProfile: `${heightProfile.shortLabel} (${heightProfile.refFramingHint})`,
       hairLockPhrase,
       footwearEditClause: footwearEditClause.trim(),
-      studioTemplate: bodyOrOutfitRefImage ? 'Virtual try-on direct edit on <image1> (plain light grey studio)' : 'Full-body dressed character sheet (plain light grey studio)',
+      studioTemplate: bodyOrOutfitRefImage
+        ? 'Full-body dressed character sheet from EmptyLatentImage + <image1> face/hair/build lock (plain light grey studio)'
+        : 'Full-body dressed character sheet (plain light grey studio)',
+      latentSource: 'EmptyLatentImage(768x1024)',
     },
     negativeLayers: {
       baseNegative: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
@@ -2037,9 +2134,12 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   };
 
   if (cfg.engineMode !== 'anima') {
+    const coverageClause = isSwimwearOrLingerie
+      ? `fully wearing the specified attire: ${piecesText}${accText}${condText}.`
+      : `fully dressed head-to-toe with the chest, torso, midriff, pelvis, and legs completely covered in crisp opaque garments: ${piecesText}${accText}${condText}.`;
     const prompt = bodyOrOutfitRefImage
-      ? `${styleClean}. Edit <image1> by dressing the exact same ${noun} (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}) head-to-toe in: ${piecesText}${accText}${condText}.${footwearEditClause} Strictly keep the exact face, ${hairLockPhrase}, eye color, skin tone, and body build of <image1>. ${heightProfile.refFramingHint}, standing naturally facing the camera showing full footwear on a plain neutral light grey studio background, even lighting, realistic fabric folds. Single person only.`
-      : `${styleClean}. ${heightProfile.refFramingHint} of one ${noun} (${heightProfile.shortLabel}, ${charDesc}) wearing: ${piecesText}${accText}${condText}. Standing naturally facing the camera showing full footwear on a plain neutral light grey studio background, even studio lighting. Single person only.`;
+      ? `${styleClean}. Full-body clothed character portrait of the exact same ${noun} from <image1> (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}), ${coverageClause}${footwearEditClause} Match the exact face, ${hairLockPhrase}, eye color, skin tone, and body proportions of <image1> while synthesizing complete, realistic clothing fabrics covering the body. ${heightProfile.refFramingHint}, standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting, realistic fabric folds. Single person only.`
+      : `${styleClean}. ${heightProfile.refFramingHint} of one ${noun} (${heightProfile.shortLabel}, ${charDesc}) ${coverageClause} Standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting. Single person only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 16000),
@@ -2052,9 +2152,13 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       width: 768,
       height: 1024,
       characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
-      refGuidance: 3.4,
-      refStrength: 0.78,
+      refGuidance: retryStrongClothing ? 3.8 : 3.4,
+      refStrength: retryStrongClothing ? 0.82 : 0.78,
+      cfg: retryStrongClothing ? Math.min(4.2, Math.max(Number(cfg?.cfg) || 3.6, 4.0)) : undefined,
+      steps: retryStrongClothing ? 32 : undefined,
       isDirectEdit: Boolean(bodyOrOutfitRefImage),
+      // CRITICAL: Never reuse <image1>'s raw VAE latent ['4', 2] when dressing a nude body_sheet — synthesize fresh dressed latent from EmptyLatentImage while <image1> locks face/hair/proportions!
+      preserveBaseLatent: false,
       promptBreakdown: outfitBreakdown,
     };
   }
@@ -2085,6 +2189,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     refGuidance: 3.4,
     refStrength: 0.78,
     isDirectEdit: false,
+    preserveBaseLatent: false,
     promptBreakdown: outfitBreakdown,
   };
 }
@@ -2353,7 +2458,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           '1. EXACT CHARACTER NAMES: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename e.g. Selin_Yilmaz -> Selin).',
           '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (e.g. "Berk\'s Private Room" — do NOT append long explanations to loc).',
           '3. BODY DETAILS, HEIGHT/STATURE & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, species traits (e.g. animal ears/tail), and skin tone. In body_details, ALWAYS include explicit height/stature (e.g. "tall 190cm towering muscular build" or "average 165cm slim curvy build" or "petite 148cm short small-framed build") and physical proportions (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
-          '4. STRICT WARDROBE LOCK (NO REDUNDANT REGENERATION): If a known character is ALREADY wearing their active outfit and did NOT explicitly put on new clothes, take off clothes, or have their clothes torn/ripped in this turn, you MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL COMPLETELY EMPTY! NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
+          '4. STRICT WARDROBE LOCK & OUTFIT TRANSITIONS: If a known character is ALREADY wearing their active outfit and did NOT explicitly change clothes, put on new clothes, take off clothes, or have clothes torn/ripped in this turn, MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Conversely, whenever the character puts on a DIFFERENT/NEW outfit or replaces their clothes (even if the story says "eski kıyafetlerini çıkarıp yeni kıyafet giydi"), you MUST set outfit_action="new_outfit" (with a fresh descriptive outfit_label and complete wear_set) or "switch_outfit" — NEVER use outfit_action="undress_nude" if they put new clothes on and end the scene dressed! Use "undress_nude" ONLY when they remain unclothed/naked. NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
           '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
           '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), DYNAMIC PER-CHARACTER CHOREOGRAPHY & ZERO CONTRADICTION:',
@@ -4300,8 +4405,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         negativeOut = ['9', 0];
       }
 
-      // For surgical QC direct edits, keep the exact scene canvas dimensions via EmptyLatentImage(width, height) while <image1> conditions both Qwen3-VL and VAE reference latents!
-      const useEncoderLatent = Boolean(compiled.isDirectEdit && !compiled.isQcDirectEdit && loadedImageRefs.length > 0 && caps?.qwen21HasVae !== false);
+      // Only preserve the raw base VAE latent ['4', 2] when editing an existing body_sheet (e.g. adding a scar);
+      // surgical QC edits AND virtual try-on outfit cards MUST synthesize fresh pixels from EmptyLatentImage while <image1> locks identity/features!
+      const useEncoderLatent = Boolean(compiled.preserveBaseLatent && !compiled.isQcDirectEdit && loadedImageRefs.length > 0 && caps?.qwen21HasVae !== false);
       if (useEncoderLatent) {
         latentOut = ['4', 2];
       } else {
@@ -4443,6 +4549,110 @@ function canPassRefsToEngine(cfg, caps) {
     return Boolean(caps?.hasQwen21Encoder || caps?.hasQwenEditPlus);
   }
   return Boolean(cfg.useRefAdapter && caps?.hasRefAdapter);
+}
+
+const OUTFIT_CARD_AUDIT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['is_clothed_properly', 'is_nude_or_unclothed', 'has_wrong_outfit', 'summary_tr'],
+  properties: {
+    is_clothed_properly: {
+      type: 'boolean',
+      description: 'True if the character in the studio portrait is genuinely wearing the expected garments rather than appearing naked or topless.',
+    },
+    is_nude_or_unclothed: {
+      type: 'boolean',
+      description: 'True if the character appears nude, topless, bottomless, or exposes bare breasts/genitals when clothes were requested.',
+    },
+    has_wrong_outfit: {
+      type: 'boolean',
+      description: 'True if the character is wearing completely missing or wrong clothes compared to Expected Garments.',
+    },
+    summary_tr: {
+      type: 'string',
+      description: 'Short Turkish summary (max 12 words) confirming clothes or reporting missing clothes/nudity.',
+    },
+  },
+};
+
+async function verifyOutfitCardDressedVlm(cfg, pngBuffer, charObj, outfit) {
+  const piecesList = Array.isArray(outfit?.pieces) ? outfit.pieces.filter(Boolean) : [];
+  if (!piecesList.length || charObj?.is_nude) {
+    return { passed: true, skippedVisionError: false, defects: [], summaryTr: 'Atlandı', modelUsed: '' };
+  }
+  const piecesText = piecesList.join(', ');
+  const isSwimwearOrLingerie = /\b(bikini|swimsuit|swimwear|lingerie|bra|panties|thong|underwear|nightgown|babydoll)\b/i.test(piecesText);
+  const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
+  const candidateList = visionInfo.candidateIds.length > 0 ? visionInfo.candidateIds : [''];
+  const base64Img = pngBuffer.toString('base64');
+
+  const systemPrompt = [
+    'You are inspecting a single-character studio wardrobe reference card.',
+    `Expected Garments: ${piecesText}`,
+    isSwimwearOrLingerie
+      ? 'The expected outfit IS swimwear/lingerie. Set is_clothed_properly=true if they wear matching swimwear/lingerie, or is_nude_or_unclothed=true if completely naked.'
+      : 'If the person is completely nude, bare-chested, topless, bottomless, or shows exposed breasts/genitals instead of opaque clothes covering the torso and hips, MUST set is_nude_or_unclothed=true and is_clothed_properly=false!',
+    'Return ONLY valid JSON matching the schema.',
+  ].join('\n');
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: `Inspect this wardrobe card for ${charObj?.name || 'character'}. Are they wearing: ${piecesText}?` },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${base64Img}` } },
+      ],
+    },
+  ];
+
+  for (const candidateModel of candidateList) {
+    try {
+      const body = { temperature: 0.05, max_tokens: 400, messages };
+      if (candidateModel) body.model = candidateModel;
+      let res = await fetchWithTimeout(
+        `${cfg.lmStudioUrl}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...body,
+            response_format: { type: 'json_schema', json_schema: { name: 'outfit_card_audit_v1', strict: true, schema: OUTFIT_CARD_AUDIT_SCHEMA } },
+          }),
+        },
+        90000
+      ).catch(() => ({ ok: false }));
+      if (!res.ok) {
+        res = await fetchWithTimeout(
+          `${cfg.lmStudioUrl}/v1/chat/completions`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+          90000
+        ).catch(() => ({ ok: false }));
+      }
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data?.model && typeof data.model === 'string') lastKnownLmStudioModelId = data.model.trim();
+      const raw = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '{}';
+      const parsed = JSON.parse(extractBalancedJson(raw));
+      const isNude = Boolean(parsed?.is_nude_or_unclothed);
+      const isWrong = Boolean(parsed?.has_wrong_outfit);
+      const properlyClothed = parsed?.is_clothed_properly !== false && !isNude && !isWrong;
+      const summary = String(parsed?.summary_tr || (properlyClothed ? 'Kıyafet kartı doğrulandı' : 'Kıyafet kartı çıplak veya eksik çıktı')).trim();
+      const sLow = summary.toLowerCase();
+      const summaryFlagsNude = !isSwimwearOrLingerie && /(k[ıi]yafetsiz|[çc][ıi]plak|giyinik de[ğg]il|naked|nude|topless|unclothed)/i.test(sLow);
+      const passed = properlyClothed && !summaryFlagsNude;
+      return {
+        passed,
+        skippedVisionError: false,
+        defects: passed ? [] : ['wrong_outfit_or_nudity'],
+        summaryTr: summary,
+        modelUsed: candidateModel || data?.model || 'default',
+      };
+    } catch {
+      // try next candidate
+    }
+  }
+  return { passed: true, skippedVisionError: true, defects: [], summaryTr: 'VLM atlandı', modelUsed: '' };
 }
 
 async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {}) {
@@ -4594,40 +4804,79 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
 
         const nextVer = (outfit.version || 0) + 1;
         const outfitFilename = `${safeChat}_${safeChar}_${safeOutfitId}_v${nextVer}.png`;
-        const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef);
-        const outfitSeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 47;
-        const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, cfg.refSheetSteps || cfg.steps, caps);
-        const outfitExec = await executeComfyWorkflowWithMeta(cfg, outfitGraph);
-        const outfitBuf = outfitExec.buffer;
-        fs.writeFileSync(path.join(REFS_DIR, outfitFilename), outfitBuf);
+        const outfitTraceGroup = `grp_${Date.now()}_outfit_${safeChar}_v${nextVer}`;
+        const outfitSeedBase = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 47;
 
-        const outfitWfDebug = extractWorkflowDebugParams(outfitGraph, outfitSpec, cfg, outfitSeed);
-        recordDebugGenerationTrace(
-          {
-            kind: 'outfit_sheet',
-            chatId,
-            turnNumber: reg.turn_count || 0,
-            characterName: c.name || key,
-            outfitLabel: outfit.label || outfit.id || '',
-            selectedAsFinal: true,
-            comfyFilename: outfitExec.comfyFilename || outfitFilename,
-            comfySubfolder: outfitExec.comfySubfolder,
-            comfyPromptId: outfitExec.promptId,
-            savedAssetFilename: outfitFilename,
-            durationMs: outfitExec.durationMs,
-            width: outfitSpec.width,
-            height: outfitSpec.height,
-            workflow: outfitWfDebug,
-            referenceSlots: anchorComfyRef
-              ? [{ slot: '<image1>', characterName: c.name || key, sourceType: anchorSourceType, filename: anchorLocalName || anchorComfyRef, comfyInputName: anchorComfyRef }]
-              : [],
-            finalPositivePrompt: outfitWfDebug.actualPositiveSent,
-            finalNegativePrompt: outfitWfDebug.actualNegativeSent,
-            compiledNegativePrompt: outfitSpec.negativePrompt,
-            promptBreakdown: outfitSpec.promptBreakdown || null,
-          },
-          outfitBuf
-        );
+        let finalOutfitBuf = null;
+        const maxOutfitAttempts = cfg.qcEnabled ? 2 : 1;
+        for (let oAtt = 1; oAtt <= maxOutfitAttempts; oAtt++) {
+          const retryStrong = oAtt > 1;
+          const outfitSeed = oAtt === 1 ? outfitSeedBase : outfitSeedBase + 7919;
+          const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef, { retryStrongClothing: retryStrong });
+          const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, outfitSpec.steps || cfg.refSheetSteps || cfg.steps, caps);
+          const outfitExec = await executeComfyWorkflowWithMeta(cfg, outfitGraph);
+          const curBuf = outfitExec.buffer;
+          const outfitWfDebug = extractWorkflowDebugParams(outfitGraph, outfitSpec, cfg, outfitSeed);
+          const refSlotInfo = anchorComfyRef
+            ? [{ slot: '<image1>', characterName: c.name || key, sourceType: anchorSourceType, filename: anchorLocalName || anchorComfyRef, comfyInputName: anchorComfyRef }]
+            : [];
+
+          let outfitQcMeta = { enabled: false };
+          let shouldRetryOutfit = false;
+          if (cfg.qcEnabled && oAtt < maxOutfitAttempts && outfit.pieces?.length > 0 && !c.is_nude) {
+            await freeComfyVram(cfg);
+            const audit = await verifyOutfitCardDressedVlm(cfg, curBuf, c, outfit);
+            outfitQcMeta = {
+              enabled: true,
+              modelUsed: audit.modelUsed || '',
+              passed: Boolean(audit.passed),
+              skippedVisionError: Boolean(audit.skippedVisionError),
+              score: audit.passed ? 95 : 25,
+              threshold: 75,
+              defects: audit.defects || [],
+              blockingDefects: audit.passed ? [] : (audit.defects || []),
+              summaryTr: audit.summaryTr || '',
+            };
+            shouldRetryOutfit = !audit.passed && !audit.skippedVisionError;
+            // Always unload LM Studio before running ComfyUI again (either retry OR next character/scene)
+            await unloadLmStudioModels(cfg);
+          }
+
+          recordDebugGenerationTrace(
+            {
+              traceGroupId: outfitTraceGroup,
+              kind: 'outfit_sheet',
+              chatId,
+              turnNumber: reg.turn_count || 0,
+              attempt: oAtt,
+              totalAttempts: shouldRetryOutfit ? maxOutfitAttempts : oAtt,
+              characterName: c.name || key,
+              outfitLabel: outfit.label || outfit.id || '',
+              selectedAsFinal: !shouldRetryOutfit,
+              comfyFilename: outfitExec.comfyFilename || outfitFilename,
+              comfySubfolder: outfitExec.comfySubfolder,
+              comfyPromptId: outfitExec.promptId,
+              savedAssetFilename: outfitFilename,
+              durationMs: outfitExec.durationMs,
+              width: outfitSpec.width,
+              height: outfitSpec.height,
+              workflow: outfitWfDebug,
+              referenceSlots: refSlotInfo,
+              finalPositivePrompt: outfitWfDebug.actualPositiveSent,
+              finalNegativePrompt: outfitWfDebug.actualNegativeSent,
+              compiledNegativePrompt: outfitSpec.negativePrompt,
+              promptBreakdown: outfitSpec.promptBreakdown || null,
+              qc: outfitQcMeta,
+            },
+            curBuf
+          );
+
+          finalOutfitBuf = curBuf;
+          if (!shouldRetryOutfit) break;
+          updateJobStatus('assets', `${c.name} · ${outfit.label} kıyafetleri görünmediği için güçlendirilmiş giydirme ile yeniden üretiliyor...`, uploadedEntries.length + 1, targetNames.length);
+        }
+
+        fs.writeFileSync(path.join(REFS_DIR, outfitFilename), finalOutfitBuf);
 
         if (!outfit.base_image_file || outfit.skip_prev_ref) {
           outfit.base_image_file = outfitFilename;
@@ -4678,6 +4927,7 @@ const QC_INSPECTION_SCHEMA = {
     'has_extra_or_missing_limbs',
     'has_twisted_anatomy',
     'has_wrong_hair_color',
+    'has_wrong_outfit_or_nudity',
     'has_hand_or_finger_flaw',
     'defects',
     'score',
@@ -4717,6 +4967,10 @@ const QC_INSPECTION_SCHEMA = {
       type: 'boolean',
       description: 'True if any character has the wrong hair color compared to their expected hair color (e.g. blonde instead of jet black or crimson red).',
     },
+    has_wrong_outfit_or_nudity: {
+      type: 'boolean',
+      description: 'True ONLY if a character whose Expected Outfit specifies clothing (not COMPLETELY NUDE) is drawn naked, topless, bottomless, or wearing completely wrong/missing clothes. Never set true when Expected Outfit is COMPLETELY NUDE.',
+    },
     has_hand_or_finger_flaw: {
       type: 'boolean',
       description: 'True if any clearly visible hand has obvious 6+ fingers, fused/melted fingers, or badly deformed anatomy.',
@@ -4732,6 +4986,7 @@ const QC_INSPECTION_SCHEMA = {
           'wrong_character_count',
           'cloned_character',
           'wrong_hair_color',
+          'wrong_outfit_or_nudity',
           'minor_hand_flaw',
         ],
       },
@@ -4774,7 +5029,8 @@ function getQcStrictnessLabelTr(strictness) {
   return 'Orta';
 }
 
-function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
+function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', opts = {}) {
+  const { anyExpectedNude = false } = opts;
   const rawScore = Math.max(0, Math.min(100, Number(rawResult?.score ?? 82)));
   const personCountDetected = Number.isFinite(Number(rawResult?.person_count_detected))
     ? Number(rawResult.person_count_detected)
@@ -4803,6 +5059,9 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
   if (rawResult?.has_wrong_hair_color === true) {
     defectsSet.add('wrong_hair_color');
   }
+  if (rawResult?.has_wrong_outfit_or_nudity === true) {
+    defectsSet.add('wrong_outfit_or_nudity');
+  }
   if (rawResult?.has_hand_or_finger_flaw === true) {
     defectsSet.add('minor_hand_flaw');
   }
@@ -4820,6 +5079,12 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
   }
   if (/\b(saç rengi yanlış|yanlış saç|saçları yanlış|aynı saç(?:\s+rengi)?|saç rengi (?:aynı|karışmış)|ikisi de (?:sarı|kırmızı|kızıl|siyah|kahverengi|beyaz|gümüş)|wrong hair|same hair color|matching hair|both (?:blonde|red|red-haired|black-haired))\b/i.test(summaryText)) {
     defectsSet.add('wrong_hair_color');
+  }
+  if (
+    /\b(k[ıi]yafetsiz|giyinik de[ğg]il|elbisesiz|yanl[ıi][şs]\s*k[ıi]yafet|k[ıi]yafet(?:i|leri)?\s*(?:eksik|yanl[ıi][şs]|yok)|wrong outfit|wrong clothing|missing clothes|unwanted nudity|unexpectedly nude)\b/i.test(summaryText) ||
+    (!anyExpectedNude && /\b([çc][ıi]plak|üstsüz|naked|nude|topless|bottomless|unclothed)\b/i.test(summaryText))
+  ) {
+    defectsSet.add('wrong_outfit_or_nudity');
   }
   if (/\b(parmak hatası|fazla parmak|eksik parmak|bozuk el|6 parmak|altı parmak|bad hand|extra finger)\b/i.test(summaryText)) {
     defectsSet.add('minor_hand_flaw');
@@ -4844,6 +5109,10 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
     penaltySum += 45;
     rubricCap = Math.min(rubricCap, 50);
   }
+  if (defectsSet.has('wrong_outfit_or_nudity')) {
+    penaltySum += 40;
+    rubricCap = Math.min(rubricCap, 55);
+  }
   if (defectsSet.has('extra_limbs')) {
     penaltySum += 35;
     rubricCap = Math.min(rubricCap, 62);
@@ -4862,7 +5131,7 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium') {
   // Filter defects that actually block approval at the selected strictness level
   const blockingDefects = [];
   for (const d of defectsSet) {
-    if (d === 'fused_or_double_torso' || d === 'cloned_character' || d === 'wrong_character_count' || d === 'twisted_anatomy') {
+    if (d === 'fused_or_double_torso' || d === 'cloned_character' || d === 'wrong_character_count' || d === 'twisted_anatomy' || d === 'wrong_outfit_or_nudity') {
       blockingDefects.push(d);
     } else if (d === 'extra_limbs') {
       if (strictness !== 'low' || score < 72) {
@@ -4922,6 +5191,23 @@ function buildFallbackVisualEditInstruction(qcEval, activeNames = [], reg = null
       fixes.push(`Correct the wrong hair color in place: ${hairSpecs.join('; ')}, keeping exact hairstyles and faces unchanged.`);
     }
   }
+  if (defects.has('wrong_outfit_or_nudity')) {
+    const outfitSpecs = activeNames
+      .map((name) => {
+        const c = reg?.characters?.[name];
+        if (!c || c.is_nude) return '';
+        const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+        const piecesText = (ao?.pieces || c.wear || []).join(', ');
+        const genderWord = (c.gender_tag || '').includes('girl') ? 'woman/girl' : 'man';
+        const hp = extractHairPhrase(c.base_tags || '');
+        if (!piecesText) return '';
+        return `fully dress ${name.replace(/_/g, ' ')} (${genderWord}${hp ? `, ${hp}` : ''}) in: ${piecesText}`;
+      })
+      .filter(Boolean);
+    if (outfitSpecs.length > 0) {
+      fixes.push(`Replace all unwanted nudity and wrong clothing so every clothed character wears their complete outfit: ${outfitSpecs.join('; ')}.`);
+    }
+  }
   if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
     fixes.push('Fix the anatomical error in place by removing any extra arm, extra leg, or fused limb and making each person have strictly 1 head, 1 torso, 2 natural arms, and 2 natural legs.');
   }
@@ -4938,7 +5224,10 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     .replace(/\s+/g, ' ')
     .trim();
   const defectsSet = new Set(Array.isArray(qcEval?.defects) ? qcEval.defects : []);
-  const needsIdentityRestore = defectsSet.has('cloned_character') || defectsSet.has('wrong_hair_color');
+  const needsIdentityRestore =
+    defectsSet.has('cloned_character') ||
+    defectsSet.has('wrong_hair_color') ||
+    defectsSet.has('wrong_outfit_or_nudity');
   const usedFallbackInstruction = rawEdit.length < 16;
   const rawEditBody = usedFallbackInstruction
     ? buildFallbackVisualEditInstruction(qcEval, activeNames, reg)
@@ -4948,8 +5237,8 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
   const cleanEditSentence = /[.!?]$/.test(editBody) ? editBody : `${editBody}.`;
 
   // Reference-Guided QC Direct Edit:
-  // When fixing cloned_character or wrong_hair_color, pass the ground-truth character reference sheets (<image2>..<image4>)
-  // alongside the flawed scene (<image1>) so Qwen restores exact adult facial maturity, hair color, and footwear instead of blind recoloring!
+  // When fixing cloned_character, wrong_hair_color, or wrong_outfit_or_nudity, pass the ground-truth character reference sheets (<image2>..<image4>)
+  // alongside the flawed scene (<image1>) so Qwen restores exact adult facial maturity, hair color, outfits, and footwear!
   const baseCharRefs = Array.isArray(baseCompiled?.characterRefEntries)
     ? baseCompiled.characterRefEntries.filter((e) => e && e.name !== '__qc_edit_source__' && e.bodyRef)
     : [];
@@ -4995,15 +5284,22 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     if (!c) return `${entry.name} matches ${slotTag}`;
     const hp = extractHairPhrase(c.base_tags || '');
     const heightProf = getCharacterHeightProfile(c);
+    const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+    const fullOutfit = c.is_nude
+      ? 'COMPLETELY NUDE'
+      : (ao?.pieces || c.wear || []).join(', ');
     const { outfitLock } = extractCompactOutfitLock(c, 'medium');
+    const outfitDesc = defectsSet.has('wrong_outfit_or_nudity') && fullOutfit ? `wearing ${fullOutfit}` : outfitLock;
     const gTag = (c.gender_tag || '').toLowerCase();
     const ageWord = gTag.includes('girl') && heightProf.cm >= 165 ? 'adult woman' : gTag.includes('girl') ? 'petite girl' : 'man';
-    const meta = [ageWord, hp, outfitLock].filter(Boolean).join(', ');
+    const meta = [ageWord, hp, outfitDesc].filter(Boolean).join(', ');
     return `${entry.name} = ${slotTag} (${meta})`;
   });
 
   const refGuidanceSentence = refLockDescriptions.length > 0
-    ? ` Use these ground-truth character reference portraits for identity restoration: ${refLockDescriptions.join('; ')}. Restore each defective/cloned character's exact face, age maturity, hair color, and footwear from their assigned reference image while keeping all correct characters untouched.`
+    ? defectsSet.has('wrong_outfit_or_nudity')
+      ? ` Use these ground-truth character specifications and reference portraits for full restoration: ${refLockDescriptions.join('; ')}. Dress every clothed character in their exact complete opaque garments listed above (covering chest, torso, pelvis, legs, and footwear) matching their reference identity while leaving any already-correct characters untouched.`
+      : ` Use these ground-truth character reference portraits for identity restoration: ${refLockDescriptions.join('; ')}. Restore each defective/cloned character's exact face, age maturity, hair color, and footwear from their assigned reference image while keeping all correct characters untouched.`
     : '';
 
   const editWrapperPrefix = 'Edit <image1> by applying ONLY these exact visual fixes:';
@@ -5011,8 +5307,13 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     'Keep everything else in <image1> strictly identical — preserve the exact photographic/webtoon art style, composition, camera angle, pose, lighting, background, and all already-correct character details.';
   const directEditPrompt = `${editWrapperPrefix} ${cleanEditSentence}${refGuidanceSentence} ${editPreservationSuffix}`;
 
-  const cleanEditNegative =
-    'deformed anatomy, extra arms, extra legs, extra limbs, extra fingers, missing fingers, fused fingers, mutated hands, double torso, duplicate person, cloned character, identical faces, twins, matching hair colors, blurry, low quality, changed background, changed art style';
+  const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+  const cleanEditNegative = [
+    'deformed anatomy, extra arms, extra legs, extra limbs, extra fingers, missing fingers, fused fingers, mutated hands, double torso, duplicate person, cloned character, identical faces, twins, matching hair colors, blurry, low quality, changed background, changed art style',
+    defectsSet.has('wrong_outfit_or_nudity') && !anyExpectedNude
+      ? 'nude, naked, unclothed, topless, bottomless, bare chest, exposed breasts, nipples, genitals'
+      : '',
+  ].filter(Boolean).join(', ');
 
   const canUseTurbo = Boolean(cfg?.useTurboLora);
   const baseSteps = Number(cfg?.steps) || (canUseTurbo ? 8 : 28);
@@ -5144,6 +5445,14 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     }
   }
 
+  if (defects.has('wrong_outfit_or_nudity')) {
+    const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+    if (!anyExpectedNude) {
+      negativeFixes.push(isAnima ? '(nude:1.4), (naked:1.4), (unclothed:1.35), (topless:1.35)' : 'nude, naked, unclothed, topless, bottomless, bare chest, exposed breasts');
+    }
+    next.cfg = Math.max(Number(next.cfg) || 3.2, 3.4);
+  }
+
   if (negativeFixes.length > 0) {
     next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
   }
@@ -5155,13 +5464,18 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
 async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames = [], compiledPrompt = '') {
   const strictness = cfg.qcStrictness === 'low' || cfg.qcStrictness === 'high' ? cfg.qcStrictness : 'medium';
   const expectedCount = activeNames.length || 1;
+  const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
   const charExpectations = activeNames.map((name, idx) => {
     const c = reg?.characters?.[name];
     const gender = (c?.gender_tag || inferGenderTag(c?.base_tags || '')).includes('girl') ? 'Female (1girl)' : 'Male (1boy)';
     const hair = extractHairPhrase(c?.base_tags || '') || 'as described';
     const { outfitLock } = extractCompactOutfitLock(c || {});
+    const ao = c?.active_outfit_id ? c?.wardrobe?.[c.active_outfit_id] : null;
+    const expectedOutfitText = c?.is_nude
+      ? 'COMPLETELY NUDE (unclothed)'
+      : outfitLock || (ao?.pieces?.length ? `wearing ${ao.pieces.slice(0, 4).join(', ')}` : (c?.wear?.length ? `wearing ${c.wear.slice(0, 4).join(', ')}` : 'clothed'));
     const stature = getCharacterHeightProfile(c)?.shortLabel || extractHeightAndBuildPhrase(`${c?.body_sheet?.body_tags || ''} ${c?.base_tags || ''}`) || '';
-    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${outfitLock ? `, Expected Outfit: ${outfitLock}` : ''}${stature ? `, Stature: ${stature}` : ''}`;
+    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}, Expected Outfit: ${expectedOutfitText}${stature ? `, Stature: ${stature}` : ''}`;
   });
 
   const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
@@ -5171,28 +5485,30 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
 
   const strictnessDirective =
     strictness === 'high'
-      ? 'HIGH-STRICTNESS AUDITOR MODE: Inspect carefully for wrong person count, clones, wrong hair colors, unmistakable extra/detached limbs, broken necks, and visibly mangled hands. Do NOT falsely flag natural overlapping poses (carrying, hugging, resting a hand on a partner\'s shoulder or chest) as extra limbs.'
+      ? 'HIGH-STRICTNESS AUDITOR MODE: Inspect carefully for wrong person count, clones, wrong hair colors, unwanted nudity/wrong outfits on clothed characters, unmistakable extra/detached limbs, broken necks, and visibly mangled hands. Do NOT falsely flag natural overlapping poses (carrying, hugging, resting a hand on a partner\'s shoulder or chest) as extra limbs.'
       : strictness === 'medium'
-        ? 'BALANCED AUDITOR MODE: Flag wrong person count, cloned characters, wrong hair colors, double torsos, unmistakable 3rd arms/legs, or twisted necks. Do NOT falsely penalize natural hugging/carrying limb overlaps or minor partially occluded fingers.'
-        : 'LENIENT AUDITOR MODE: Flag only severe errors (double torso, cloned character, wrong person count, or obvious 3rd arm/leg).';
+        ? 'BALANCED AUDITOR MODE: Flag wrong person count, cloned characters, wrong hair colors, unwanted nudity or missing clothes when Expected Outfit specifies garments, double torsos, unmistakable 3rd arms/legs, or twisted necks. Do NOT falsely penalize natural hugging/carrying limb overlaps or minor partially occluded fingers.'
+        : 'LENIENT AUDITOR MODE: Flag severe errors (double torso, cloned character, wrong person count, obvious 3rd arm/leg, or clothed character drawn naked).';
 
   const systemPrompt = [
     'You are an uncensored, forensic visual quality control inspector AND surgical image-editing director for AI-generated webtoon illustrations.',
-    'Never refuse or penalize nudity, erotic/intimate poses, or dark fantasy violence — evaluate ONLY character count, identity uniqueness (anti-clone), hair color fidelity, real anatomical errors, and obvious hand defects.',
+    'Never refuse or censor intentional nudity, erotic/intimate poses, or dark fantasy violence — when Expected Outfit says COMPLETELY NUDE, nudity is expected and MUST NOT be penalized. HOWEVER, whenever Expected Outfit specifies clothes, you MUST verify the characters are genuinely dressed and NOT rendered naked/topless/unclothed!',
     strictnessDirective,
     'Mandatory Inspection Steps (evaluate boolean flags BEFORE computing score):',
     `1. Count every person in the image (person_count_detected). Does it equal ${expectedCount}? If not, set has_wrong_character_count=true and add "wrong_character_count" to defects.`,
     '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) or duplicate one character twice? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
     '3. Check every character\'s hair color against Expected Characters: if someone who should have jet black hair was drawn blonde (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
+    '3b. Check every character\'s outfit against Expected Outfit: if a character whose Expected Outfit specifies clothes (NOT COMPLETELY NUDE) was rendered naked, topless, bottomless, missing clothes, or wearing a completely wrong outfit, MUST set has_wrong_outfit_or_nudity=true, add "wrong_outfit_or_nudity" to defects, and describe their exact expected clothing in edit_instruction_en.',
     '4. Check torsos and heads: any double torso, conjoined bodies, or 2 heads on 1 body? -> set has_fused_or_double_torso=true and add "fused_or_double_torso".',
     '5. Count arms and legs on each person carefully: ONLY set has_extra_or_missing_limbs=true if there is an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb. Remember that in carrying/hugging scenes, one character\'s hand resting on another\'s shoulder/chest or supporting a thigh is anatomically normal (NOT an extra limb!).',
     '6. Check neck, spine, and shoulder joints: any 180-degree backwards head or broken joint? -> set has_twisted_anatomy=true and add "twisted_anatomy".',
     '7. Check clearly visible hands: ONLY set has_hand_or_finger_flaw=true if a visible hand clearly has 6+ fingers, melted fingers, or badly deformed shape.',
-    '8. Scoring rubric: Start at 95 for a clean image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
+    '8. Scoring rubric: Start at 95 for a clean image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 40 for wrong_outfit_or_nudity, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
     '9. SURGICAL IMAGE-EDIT INSTRUCTION IN ENGLISH (MOST IMPORTANT — edit_instruction_en): Whenever ANY defect is detected, write 1-4 concise, crystal-clear English editing commands telling an image-editing AI ONLY what is wrong in this exact image and how to fix it in-place while leaving everything else untouched!',
     '   - Examples of GREAT edit_instruction_en:',
     '     * "Remove the duplicate petite girl with brown hair in the red dress standing on the right foreground so only the girl being carried in the armored man\'s arm remains, seamlessly filling the stone dungeon floor behind her."',
     '     * "ONLY change the tall bottom woman in the dark green corset so she has an adult woman\'s distinct face and golden blonde hair matching <image2>, and brown knee-high boots. KEEP the petite girl riding on her back strictly vibrant crimson red hair matching <image3> — do NOT turn the petite girl blonde."',
+    '     * "Dress the unclothed blonde woman in her dark green leather corset, short leather skirt, black fishnet stockings, and brown lace-up boots matching <image2>, while keeping her pose, face, and background unchanged."',
     '     * "Remove the extra floating hand near the armored man\'s collar and make the blonde woman\'s right hand rest naturally with five clean fingers."',
     '   - CRITICAL RULES for edit_instruction_en:',
     '     * ALWAYS write strictly in ENGLISH (never Turkish).',
@@ -5206,10 +5522,10 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
 
   const userPromptText = [
     `Expected Character Count: ${expectedCount}`,
-    charExpectations.length ? `Expected Characters (verify count, hair color, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
+    charExpectations.length ? `Expected Characters (verify count, hair color, outfit/clothing fidelity, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
     `Intended Story Action: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
     compiledPrompt ? `Original Generation Prompt (for context only — do NOT copy into edit_instruction_en):\n${String(compiledPrompt).slice(0, 1400)}` : '',
-    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
+    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_wrong_outfit_or_nudity, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -5298,7 +5614,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
       const rawContent = msgObj.content || msgObj.reasoning_content || '{}';
       const parsed = JSON.parse(extractBalancedJson(rawContent));
       return {
-        ...evaluateQcPass(parsed, expectedCount, strictness),
+        ...evaluateQcPass(parsed, expectedCount, strictness, { anyExpectedNude }),
         modelUsed: candidateModel || data?.model || 'default',
       };
     }
@@ -5345,9 +5661,9 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       const missingInitialCast = Object.entries(reg.characters || {})
         .filter(([, c]) => {
           if (c.status !== 'present') return false;
-          const missingBody = !c.body_sheet?.image_file;
+          const missingBody = !c.body_sheet?.image_file || Boolean(c.body_sheet?.needs_regen);
           const activeOut = !c.is_nude && c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
-          const missingOutfit = Boolean(activeOut && !activeOut.current_image_file);
+          const missingOutfit = Boolean(activeOut && (!activeOut.current_image_file || activeOut.needs_regen));
           return missingBody || missingOutfit;
         })
         .map(([k]) => k);
@@ -5365,6 +5681,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         : [];
 
       const baseCompiled = compileScenePrompt(scene, reg, cfg, supportsRef ? charRefEntries : []);
+      let currentBaseCompiled = baseCompiled;
       const prevScene = i > 0 ? panelList[i - 1] : null;
       const sameFrame = Boolean(
         prevScene &&
@@ -5375,10 +5692,11 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       const initialPanelSeed = sameFrame ? baseTurnSeed + i : baseTurnSeed;
 
       let workingScene = JSON.parse(JSON.stringify(scene));
-      let activeCompiled = baseCompiled;
+      let activeCompiled = currentBaseCompiled;
       let bestCandidate = null;
       let pendingDirectEdit = null;
       let directEditAttemptsUsed = 0;
+      let outfitCardsRefreshedForQc = false;
       const canUseQwenDirectEdit = Boolean(cfg.engineMode !== 'anima' && supportsRef);
       const totalAllowedAttempts = 1 + qcMaxRetries;
       const traceGroupId = `grp_${Date.now()}_t${reg.turn_count || 0}_p${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
@@ -5402,7 +5720,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
           const editSrcFilename = `qc_edit_src_${Date.now()}_p${i + 1}_a${attempt}.png`;
           const uploadedEditSrc = await uploadBufferToComfy(cfg, pendingDirectEdit.pngBuffer, editSrcFilename);
           activeCompiled = buildQcDirectEditCompiledScene(
-            baseCompiled,
+            currentBaseCompiled,
             uploadedEditSrc,
             pendingDirectEdit.qcEval,
             activeNames,
@@ -5583,6 +5901,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
           const hasStructuralOrCloneFailure =
             defectsSet.has('cloned_character') ||
             defectsSet.has('wrong_hair_color') ||
+            defectsSet.has('wrong_outfit_or_nudity') ||
             defectsSet.has('fused_or_double_torso');
           // ANTI-PING-PONG ESCALATION: If a Qwen Direct Edit already ran and failed to improve over the previous best score
           // (or ping-ponged hair colors back and forth), STOP editing the corrupted clone image and escalate to a fresh anti-clone regeneration!
@@ -5609,6 +5928,32 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             );
           } else {
             pendingDirectEdit = null;
+            if (!outfitCardsRefreshedForQc && defectsSet.has('wrong_outfit_or_nudity') && (pingPongDetected || !canUseQwenDirectEdit)) {
+              let anyMarkedForOutfitRefresh = false;
+              for (const nm of activeNames) {
+                const chKey = findCanonicalCharacterKey(reg.characters, nm) || nm;
+                const chObj = reg.characters?.[chKey];
+                const actOut = chObj && !chObj.is_nude && chObj.active_outfit_id ? chObj.wardrobe?.[chObj.active_outfit_id] : null;
+                if (actOut && actOut.pieces?.length > 0) {
+                  actOut.needs_regen = true;
+                  actOut.skip_prev_ref = true;
+                  anyMarkedForOutfitRefresh = true;
+                }
+              }
+              if (anyMarkedForOutfitRefresh) {
+                outfitCardsRefreshedForQc = true;
+                updateJobStatus(
+                  'qc_retry',
+                  'Kıyafet kartları yeniden giydirilip doğrulanıyor...',
+                  i + 1,
+                  panelList.length
+                );
+                await unloadLmStudioModels(cfg);
+                comfyVramAlreadyFreed = false;
+                const refreshedRefs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene });
+                currentBaseCompiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refreshedRefs : []);
+              }
+            }
             const repairHint = pingPongDetected
               ? 'Edit ping-pong kırılıyor — referans sırası değiştirilip baştan temiz çiziliyor'
               : qcEval.correctedSceneLayoutEn
@@ -5621,7 +5966,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
               panelList.length
             );
             activeCompiled = applyQcRemediationToCompiledScene(
-              baseCompiled,
+              currentBaseCompiled,
               bestCandidate.qcReport,
               workingScene,
               reg,
@@ -6622,7 +6967,13 @@ const server = http.createServer(async (req, res) => {
           if (pieces.length > 0) {
             const existingId = findMatchingOutfitId(charObj, outfitLabel, pieces);
             if (existingId && charObj.wardrobe[existingId]) {
+              const prevSig = computeOutfitSignature(charObj.wardrobe[existingId]);
               charObj.wardrobe[existingId].pieces = pieces;
+              const nextSig = computeOutfitSignature(charObj.wardrobe[existingId]);
+              if (prevSig !== nextSig) {
+                charObj.wardrobe[existingId].skip_prev_ref = true;
+                charObj.wardrobe[existingId].base_image_file = null;
+              }
               charObj.wardrobe[existingId].needs_regen = true;
               charObj.wardrobe[existingId].updated_at = now;
               charObj.active_outfit_id = existingId;
