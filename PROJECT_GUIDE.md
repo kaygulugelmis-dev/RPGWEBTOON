@@ -61,6 +61,13 @@ Bu belge, projede yapılacak her düzeltme ve güncellemenin tek seferde, minimu
    - `applyPass2Delta` mevcut `body_sheet.image_file` oluştuğunda normal hikaye turlarında `body_sheet.needs_regen` bayrağını asla tetiklemez; `isValidStructuralGarmentCondition` ve `STORY_EXPLICIT_OUTFIT_CHANGE_RE` / `STORY_EXPLICIT_OUTFIT_DAMAGE_RE` korumaları ise hikayede gerçek bir kıyafet değişimi veya yırtılma/ıslanma yokken LLM'in geçici durumları (`sweat-soaked skin`, `disheveled hair`, `magic sparks`) kıyafet değişimi sanıp referans kartlarını yeniden üretmesini engeller.
    - `getCharacterHeightProfile` ve `buildRelativeHeightClause` karakterlerin Türkçe/İngilizce boy verilerini (`cm`, `1.90 boyunda`, `uzun boylu/tall`, `minyon/petite/small stature`) hem referans portre kadrajına (`refFramingHint`) hem de sahne promptuna (`Height & Body Scale Hierarchy`) işler; `describeCompactCharacterAnchor` ve `cleanLocationTitle` ise `<imageN>` varken gereksiz tekrarı budayarak Qwen-Image-2.1 cross-attention bütçesini poz, karakter sayısı ve boy farkına odaklar.
 
+12. **Anında Referans Kaydı, Çok Satırlı Lore Saç Kilidi, Anatomi/Uzuv Sanitizasyonu, Model Maksimum Prompt Limiti & Özel Stil Kalıpları (v6.3.0+)**:
+   - `compileScenePrompt` içindeki `rawLoc` değişken hatası (`cleanLoc`) giderildi; `ensureAssetsForTurn` üretilen her `body_sheet` ve `outfit_sheet` PNG dosyasının hemen ardından `saveChatState` çağırır ve yarım kalan turlarda diskte (`refs/`) mevcut olan referans dosyalarını otomatik kurtararak gereksiz yeniden üretimi engeller.
+   - `extractCharacterContextSnippets` çok satırlı Markdown Lore profillerini (`**Ad:**\n* **Görünüm:** ...`) ve cümle bazlı satır içi tanımları tarar; `getHairColorFamily` ve `enrichBaseTagsWithContextHair` Lore'daki saç rengini her türlü yanlış LLM rengine karşı zorunlu kılar ve `HAIR COLOR LOCK` ile taslak referanslara işler.
+   - `sanitizeAnatomyAndLimbConflicts` ve `detectContactParticipantSet` arkası dönükken kafanın 180° geriye dönmesi (`looking back over shoulder`), kolların sırt arkasına ters uzanması (`hands reaching backward`) ve 3–4 kişilik sahnelerde temas eden çift ile izleyici karakterlerin mekan çakışmalarını deterministik olarak düzeltir.
+   - Yapay alt alan kırpmaları kaldırıldı; LM Studio JSON çağrıları `max_tokens: 8192`, Qwen-Image-2.1 prompt limiti model maksimumu olan `16000` karakter (`Anima` için `4500` karakter) olarak ayarlandı ve `<imageN>` referansı varken kıyafet tekrarı tamamen kaldırıldı.
+   - Sidecar (`sidecar-ui.mjs`) ve Web (`src/App.tsx`) Motor Ayarlarına `customStylePresets` desteği eklendi; kullanıcılar istedikleri kadar özel görsel prompt kalıbı oluşturup kaydedebilir, tek tıkla seçebilir veya silebilir.
+
 ---
 
 ## 3. Hızlı Doğrulama Komutları

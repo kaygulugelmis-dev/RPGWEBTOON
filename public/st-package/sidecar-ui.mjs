@@ -438,14 +438,32 @@ export function renderSidecarHtml() {
             <input name="refAdapterLora" class="input mono" />
           </label>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;flex-direction:column;gap:8px;">
           <div class="toolbar">
-            <span style="font-size:12px;color:var(--muted);">Stil Ön Eki (Style Prefix)</span>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:12px;color:var(--muted);">Stil Ön Eki (Style Prefix) &amp; Özel Prompt Kalıpları</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
               <button type="button" class="btn preset-style" data-style="semi_real">Yarı-Gerçekçi Dijital</button>
               <button type="button" class="btn preset-style" data-style="cinematic_photo">Sinematik Film Karesi</button>
               <button type="button" class="btn preset-style" data-style="dark_fantasy">Karanlık Fantezi Yağlıboya</button>
               <button type="button" class="btn preset-style" data-style="webtoon">Anime / Manhwa</button>
+              <button type="button" id="toggle-custom-preset-btn" class="btn btn-sky">+ Özel Kalıp Oluştur</button>
+            </div>
+          </div>
+          <div id="custom-style-presets-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+          <div id="custom-preset-creator" class="hidden" style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.45);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;">
+            <div class="toolbar">
+              <strong style="font-size:12px;color:#fff;">Yeni Özel Görsel Prompt Kalıbı Oluştur</strong>
+              <span class="meta-line">Çeşitli stil kalıpları oluşturup istediğiniz zaman tek tıkla seçebilirsiniz</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
+              <input type="text" id="custom-preset-name" class="input" placeholder="Kalıp Adı (ör. Gotik Karanlık Anime, Retro Manhwa)" />
+              <input type="text" id="custom-preset-prefix" class="input mono" placeholder="Stil Ön Eki (boş bırakılırsa aşağıdaki Stil Ön Eki alanı kullanılır)" />
+            </div>
+            <input type="text" id="custom-preset-negative" class="input mono" placeholder="İsteğe Bağlı Özel Negatif Prompt (boş bırakılırsa aşağıdaki Negatif Prompt alanı kullanılır)" />
+            <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+              <button type="button" id="use-current-for-preset-btn" class="btn">Mevcut Stil Alanlarını Kopyala</button>
+              <button type="button" id="cancel-custom-preset-btn" class="btn">Kapat</button>
+              <button type="button" id="save-custom-preset-btn" class="primary-btn">Kalıbı Kaydet &amp; Uygula</button>
             </div>
           </div>
           <textarea name="stylePrefix" rows="2" class="input mono"></textarea>
@@ -680,6 +698,29 @@ export function renderSidecarHtml() {
         ).join('');
       }
 
+      function renderCustomStylePresets() {
+        const bar = document.getElementById('custom-style-presets-bar');
+        if (!bar) return;
+        const list = (state.config && Array.isArray(state.config.customStylePresets))
+          ? state.config.customStylePresets
+          : [];
+        if (!list.length) {
+          bar.innerHTML = '<span class="meta-line" style="font-size:11px;color:var(--dim);">Henüz özel prompt kalıbınız yok. "+ Özel Kalıp Oluştur" ile kendi kalıplarınızı ekleyebilirsiniz.</span>';
+          return;
+        }
+        const currentPrefix = (state.config && state.config.stylePrefix) || '';
+        bar.innerHTML = '<span class="meta-line" style="font-size:11px;color:#7dd3fc;margin-right:4px;">Özel Kalıplarınız:</span>' +
+          list.map((p) => {
+            const isSelected = currentPrefix.trim() === String(p.stylePrefix || '').trim();
+            return '<div style="display:inline-flex;align-items:center;border-radius:7px;overflow:hidden;border:1px solid ' + (isSelected ? 'var(--accent)' : 'rgba(14,165,233,0.45)') + ';background:' + (isSelected ? 'rgba(14,165,233,0.24)' : 'rgba(14,165,233,0.1)') + ';">' +
+              '<button type="button" class="act-apply-custom-preset" data-id="' + esc(p.id) + '" title="' + esc(p.stylePrefix) + '" style="background:none;border:none;color:' + (isSelected ? '#fff' : '#7dd3fc') + ';padding:5px 10px;font-size:12px;font-weight:' + (isSelected ? '600' : '500') + ';cursor:pointer;">' +
+                (isSelected ? '✓ ' : '') + esc(p.label) +
+              '</button>' +
+              '<button type="button" class="act-delete-custom-preset" data-id="' + esc(p.id) + '" title="Bu özel kalıbı sil" style="background:none;border:none;border-left:1px solid rgba(14,165,233,0.25);color:var(--muted);padding:5px 7px;font-size:11px;cursor:pointer;">×</button>' +
+            '</div>';
+          }).join('');
+      }
+
       function fillSettingsForm() {
         if (!state.config) return;
         const form = document.getElementById('settings-form');
@@ -689,6 +730,7 @@ export function renderSidecarHtml() {
           if (el.type === 'checkbox') el.checked = Boolean(v);
           else if (typeof el.value !== 'undefined') el.value = v ?? '';
         }
+        renderCustomStylePresets();
       }
 
       async function loadAll() {
@@ -745,7 +787,7 @@ export function renderSidecarHtml() {
       });
 
       const STYLE_PRESETS = {
-        semi_real: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
+        semi_real: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
         cinematic_photo: 'photorealistic cinematic film still, shot on 35mm lens, natural realistic skin pores and lighting, authentic clothing fabric textures, atmospheric depth of field, high detail',
         dark_fantasy: 'dark fantasy painterly oil and digital concept art, moody chiaroscuro lighting, intricate armor and fabric textures, dramatic shadows, expressive faces, high aesthetic quality',
         webtoon: 'semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, luminous detailed eyes, dramatic rim lighting, rich environmental textures'
@@ -760,6 +802,147 @@ export function renderSidecarHtml() {
             showToast('Stil ön eki uygulandı (Kaydetmeyi unutmayın)');
           }
         });
+      });
+
+      const toggleCustomPresetBtn = document.getElementById('toggle-custom-preset-btn');
+      const customPresetCreator = document.getElementById('custom-preset-creator');
+      if (toggleCustomPresetBtn && customPresetCreator) {
+        toggleCustomPresetBtn.addEventListener('click', () => {
+          const isHidden = customPresetCreator.classList.contains('hidden');
+          customPresetCreator.classList.toggle('hidden', !isHidden);
+          if (isHidden) {
+            const form = document.getElementById('settings-form');
+            const prefixInput = document.getElementById('custom-preset-prefix');
+            const negInput = document.getElementById('custom-preset-negative');
+            if (prefixInput && !prefixInput.value.trim() && form?.elements?.stylePrefix) {
+              prefixInput.value = form.elements.stylePrefix.value || '';
+            }
+            if (negInput && !negInput.value.trim() && form?.elements?.negativePrompt) {
+              negInput.value = form.elements.negativePrompt.value || '';
+            }
+            document.getElementById('custom-preset-name')?.focus();
+          }
+        });
+      }
+
+      document.getElementById('cancel-custom-preset-btn')?.addEventListener('click', () => {
+        customPresetCreator?.classList.add('hidden');
+      });
+
+      document.getElementById('use-current-for-preset-btn')?.addEventListener('click', () => {
+        const form = document.getElementById('settings-form');
+        const prefixInput = document.getElementById('custom-preset-prefix');
+        const negInput = document.getElementById('custom-preset-negative');
+        if (prefixInput && form?.elements?.stylePrefix) prefixInput.value = form.elements.stylePrefix.value || '';
+        if (negInput && form?.elements?.negativePrompt) negInput.value = form.elements.negativePrompt.value || '';
+        showToast('Mevcut Stil Ön Eki ve Negatif Prompt kalıp alanlarına kopyalandı');
+      });
+
+      document.getElementById('save-custom-preset-btn')?.addEventListener('click', async () => {
+        const form = document.getElementById('settings-form');
+        const nameEl = document.getElementById('custom-preset-name');
+        const prefixEl = document.getElementById('custom-preset-prefix');
+        const negEl = document.getElementById('custom-preset-negative');
+        const label = String(nameEl?.value || '').trim();
+        const stylePrefix = String(prefixEl?.value || form?.elements?.stylePrefix?.value || '').trim();
+        const negativePrompt = String(negEl?.value || form?.elements?.negativePrompt?.value || '').trim();
+        if (!label) {
+          showToast('Lütfen özel kalıp için bir ad girin');
+          nameEl?.focus();
+          return;
+        }
+        if (!stylePrefix) {
+          showToast('Lütfen kalıp için bir Stil Ön Eki girin');
+          prefixEl?.focus();
+          return;
+        }
+        const existingList = Array.isArray(state.config?.customStylePresets) ? [...state.config.customStylePresets] : [];
+        const existingIdx = existingList.findIndex((p) => p.label.toLowerCase() === label.toLowerCase());
+        const presetObj = {
+          id: existingIdx >= 0 ? existingList[existingIdx].id : ('custom_' + Date.now()),
+          label,
+          stylePrefix,
+          negativePrompt
+        };
+        if (existingIdx >= 0) {
+          existingList[existingIdx] = presetObj;
+        } else {
+          existingList.push(presetObj);
+        }
+        if (form?.elements?.stylePrefix) form.elements.stylePrefix.value = stylePrefix;
+        if (negativePrompt && form?.elements?.negativePrompt) form.elements.negativePrompt.value = negativePrompt;
+        try {
+          const res = await api('/v1/config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stylePrefix,
+              negativePrompt: form?.elements?.negativePrompt?.value || negativePrompt,
+              customStylePresets: existingList
+            })
+          });
+          state.config = res.config;
+          fillSettingsForm();
+          if (nameEl) nameEl.value = '';
+          if (prefixEl) prefixEl.value = '';
+          if (negEl) negEl.value = '';
+          customPresetCreator?.classList.add('hidden');
+          showToast('"' + label + '" özel kalıbı kaydedildi ve aktif edildi');
+        } catch (err) {
+          showToast('Kalıp kaydetme hatası: ' + err.message);
+        }
+      });
+
+      document.getElementById('custom-style-presets-bar')?.addEventListener('click', async (e) => {
+        const applyBtn = e.target.closest('.act-apply-custom-preset');
+        const delBtn = e.target.closest('.act-delete-custom-preset');
+        const list = Array.isArray(state.config?.customStylePresets) ? [...state.config.customStylePresets] : [];
+        const form = document.getElementById('settings-form');
+
+        if (applyBtn) {
+          const id = applyBtn.getAttribute('data-id');
+          const found = list.find((p) => p.id === id);
+          if (!found) return;
+          if (form?.elements?.stylePrefix) form.elements.stylePrefix.value = found.stylePrefix;
+          if (found.negativePrompt && form?.elements?.negativePrompt) {
+            form.elements.negativePrompt.value = found.negativePrompt;
+          }
+          try {
+            const res = await api('/v1/config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                stylePrefix: found.stylePrefix,
+                negativePrompt: found.negativePrompt || (form?.elements?.negativePrompt?.value || ''),
+                customStylePresets: list
+              })
+            });
+            state.config = res.config;
+            fillSettingsForm();
+            showToast('"' + found.label + '" kalıbı seçildi ve kaydedildi');
+          } catch (err) {
+            showToast('Kalıp uygulama hatası: ' + err.message);
+          }
+          return;
+        }
+
+        if (delBtn) {
+          const id = delBtn.getAttribute('data-id');
+          const found = list.find((p) => p.id === id);
+          const nextList = list.filter((p) => p.id !== id);
+          try {
+            const res = await api('/v1/config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ customStylePresets: nextList })
+            });
+            state.config = res.config;
+            renderCustomStylePresets();
+            showToast((found ? '"' + found.label + '" ' : '') + 'kalıbı silindi');
+          } catch (err) {
+            showToast('Silme hatası: ' + err.message);
+          }
+        }
       });
 
       document.querySelectorAll('.preset-engine').forEach((btn) => {
@@ -821,7 +1004,8 @@ export function renderSidecarHtml() {
         const fd = new FormData(form);
         const numericKeys = ['steps', 'refSheetSteps', 'cfg', 'auraFlowShift', 'refEnd', 'refStrengthIntact', 'refStrengthModified', 'refGuidanceIntact', 'refGuidanceModified'];
         const payload = {
-          useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked)
+          useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked),
+          customStylePresets: Array.isArray(state.config && state.config.customStylePresets) ? state.config.customStylePresets : []
         };
         fd.forEach((val, key) => {
           if (key === 'useTurboLora') return;

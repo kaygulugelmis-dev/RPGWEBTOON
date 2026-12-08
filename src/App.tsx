@@ -167,7 +167,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.2.6 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.3.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -191,7 +191,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.2.6 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v6.3.0 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.2.6',
+    role: 'Eklenti Bildirimi v6.3.0',
     changed: true,
   },
   {
@@ -557,6 +557,10 @@ export default function App() {
   const [newCharSecret, setNewCharSecret] = useState('');
 
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [showCustomPresetCreator, setShowCustomPresetCreator] = useState(false);
+  const [customPresetLabel, setCustomPresetLabel] = useState('');
+  const [customPresetPrefix, setCustomPresetPrefix] = useState('');
+  const [customPresetNegative, setCustomPresetNegative] = useState('');
 
   const loadState = useCallback(async () => {
     const res = await fetch('/api/state');
@@ -2175,12 +2179,12 @@ export default function App() {
 
               <div className="md:col-span-2 border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-slate-300 font-medium">Görsel Stil Ön Eki (Doğal Dil · Anime Zorunlu Değil)</label>
-                  <div className="flex flex-wrap gap-1.5">
+                  <label className="text-slate-300 font-medium">Görsel Stil Ön Eki &amp; Özel Prompt Kalıpları</label>
+                  <div className="flex flex-wrap gap-1.5 items-center">
                     {[
                       {
                         label: 'Yarı-Gerçekçi Dijital',
-                        text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and flowing hair, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
+                        text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
                       },
                       {
                         label: 'Sinematik Film Karesi',
@@ -2204,8 +2208,139 @@ export default function App() {
                         {preset.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCustomPresetCreator((v) => !v);
+                        if (!customPresetPrefix.trim()) setCustomPresetPrefix(config.stylePrefix || '');
+                        if (!customPresetNegative.trim()) setCustomPresetNegative(config.negativePrompt || '');
+                      }}
+                      className="rounded border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      + Özel Kalıp Oluştur
+                    </button>
                   </div>
                 </div>
+
+                {(config.customStylePresets?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] text-sky-400 mr-1">Özel Kalıplarınız:</span>
+                    {(config.customStylePresets || []).map((cp) => {
+                      const active = config.stylePrefix.trim() === cp.stylePrefix.trim();
+                      return (
+                        <div
+                          key={cp.id}
+                          className={`inline-flex items-center rounded border overflow-hidden ${
+                            active
+                              ? 'border-sky-400 bg-sky-500/25 text-white'
+                              : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            title={cp.stylePrefix}
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                stylePrefix: cp.stylePrefix,
+                                negativePrompt: cp.negativePrompt || config.negativePrompt,
+                              })
+                            }
+                            className="px-2.5 py-1 text-[11px] font-medium hover:bg-sky-500/20 cursor-pointer"
+                          >
+                            {active ? '✓ ' : ''}
+                            {cp.label}
+                          </button>
+                          <button
+                            type="button"
+                            title="Bu özel kalıbı sil"
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                customStylePresets: (config.customStylePresets || []).filter((x) => x.id !== cp.id),
+                              })
+                            }
+                            className="border-l border-sky-500/30 px-1.5 py-1 text-[11px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showCustomPresetCreator && (
+                  <div className="rounded-xl border border-sky-500/40 bg-[#0d111a] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">Yeni Özel Görsel Prompt Kalıbı Oluştur</span>
+                      <span className="text-[11px] text-slate-400">Çeşitli kalıplar oluşturup istediğinizde seçebilirsiniz</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={customPresetLabel}
+                        onChange={(e) => setCustomPresetLabel(e.target.value)}
+                        placeholder="Kalıp Adı (ör. Gotik Karanlık Anime)"
+                        className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-white"
+                      />
+                      <input
+                        type="text"
+                        value={customPresetPrefix}
+                        onChange={(e) => setCustomPresetPrefix(e.target.value)}
+                        placeholder="Stil Ön Eki (boşsa mevcut Stil Ön Eki kullanılır)"
+                        className="md:col-span-2 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono text-white"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={customPresetNegative}
+                      onChange={(e) => setCustomPresetNegative(e.target.value)}
+                      placeholder="İsteğe Bağlı Özel Negatif Prompt (boşsa mevcut Negatif Prompt kullanılır)"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono text-white"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomPresetCreator(false)}
+                        className="rounded-lg border border-slate-700 bg-[#111620] px-3 py-1 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                      >
+                        Kapat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label = customPresetLabel.trim();
+                          const stylePrefix = (customPresetPrefix.trim() || config.stylePrefix).trim();
+                          const negativePrompt = (customPresetNegative.trim() || config.negativePrompt).trim();
+                          if (!label || !stylePrefix) return;
+                          const list = [...(config.customStylePresets || [])];
+                          const idx = list.findIndex((p) => p.label.toLowerCase() === label.toLowerCase());
+                          const nextItem = {
+                            id: idx >= 0 ? list[idx].id : `custom_${Date.now()}`,
+                            label,
+                            stylePrefix,
+                            negativePrompt,
+                          };
+                          if (idx >= 0) list[idx] = nextItem;
+                          else list.push(nextItem);
+                          setConfig({
+                            ...config,
+                            stylePrefix,
+                            negativePrompt,
+                            customStylePresets: list,
+                          });
+                          setCustomPresetLabel('');
+                          setShowCustomPresetCreator(false);
+                        }}
+                        className="rounded-lg bg-sky-500 px-3.5 py-1 font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
+                      >
+                        Kalıbı Ekle &amp; Seç
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <textarea
                   rows={2}
                   value={config.stylePrefix}

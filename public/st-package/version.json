@@ -1,8 +1,8 @@
 {
-  "version": "6.2.6",
+  "version": "6.3.0",
   "releasedAt": "2026-12-07",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.2.6: 3-4 karakterli sahnelerde karakter sayisi senkronu (resolveSceneActiveCharacters) ve Anti-Clone kimlik kilidi (<image1>..<image4>), gecici durumlarda (terleme, daginik sac, buyu kivilcimi) govde ve kiyafet referanslarinin gereksiz yeniden cizilmesini engelleyen siki referans kilidi, karakter boy orani hiyerarsisi (Height & Body Scale Hierarchy) ve sadeleştirilmiş Qwen-Image-2.1 prompt derleyicisi."
+  "notes": "v6.3.0: rawLoc sahne derleme hatası düzeltildi, referans görsellerin (body/outfit) üretilir üretilmez diske ve veritabanına anında kaydedilmesi + yarıda kalan turlarda diskten otomatik kurtarma eklendi, çok satırlı Lore/Karakter Kartı saç rengi ve boy kilidi yenilendi, 1-4 karakterli sahneler için anatomi/uzuv/çakışma korumaları hardcode edildi, prompt fazlalıkları temizlenip model maksimum limitine (16000 karakter / 8192 token) çıkarıldı ve Sidecar Motor Ayarlarına özel görsel prompt kalıbı (Custom Style Preset) oluşturma/seçme özelliği eklendi."
 }
