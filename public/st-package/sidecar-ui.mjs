@@ -417,9 +417,10 @@ export function renderSidecarHtml() {
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
             Kadraj Oranı
             <select name="aspectMode" class="input">
-              <option value="vertical_webtoon">Dikey Webtoon (Önerilen)</option>
+              <option value="vertical_webtoon">Dikey Webtoon (Önerilen · Yükseklik &gt; Genişlik)</option>
               <option value="portrait_3_4">Portre 3:4</option>
               <option value="portrait_2_3">Portre 2:3</option>
+              <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
             </select>
           </label>
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">

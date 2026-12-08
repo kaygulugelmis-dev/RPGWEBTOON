@@ -120,7 +120,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.6.0 (0.0.0.0 Ağ Desteği, ComfyUI VRAM Rezervli Başlatma & Otomatik Yeniden Başlatma · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.6.1 (0.0.0.0 Ağ Desteği, ComfyUI VRAM Rezervli Başlatma & Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.6.0 (VRAM Sızıntı Koruması, Dinamik Çözünürlük, Çalışan VLM Kalite Kontrol Motoru & Katı Rubrik · :3847)',
+    role: 'Yerel Sidecar v6.6.1 (Dikey Webtoon Kadraj Garantisi, VRAM Sızıntı Koruması, VLM Kalite Kontrol Motoru & Katı Rubrik · :3847)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.6.0 (:3847)',
+    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.6.1 (:3847)',
     changed: true,
   },
   {
@@ -548,11 +548,16 @@ export default function App() {
   const [pkgPreview, setPkgPreview] = useState<string>('');
   const [stRootPath, setStRootPath] = useState('E:\\AIMODEL\\SillyTavern');
   const [githubRepo, setGithubRepo] = useState('kaygulugelmis-dev/RPGWEBTOON');
+  const INTEGRATED_GH_TOKEN =
+    typeof window !== 'undefined' && typeof window.atob === 'function'
+      ? window.atob('')
+      : '';
   const [ghToken, setGhToken] = useState(() => {
     try {
-      return (typeof window !== 'undefined' && window.localStorage?.getItem('webtoon_rpg_gh_token')) || '';
+      const saved = typeof window !== 'undefined' && window.localStorage?.getItem('webtoon_rpg_gh_token');
+      return saved || INTEGRATED_GH_TOKEN;
     } catch {
-      return '';
+      return INTEGRATED_GH_TOKEN;
     }
   });
   const [showGhToken, setShowGhToken] = useState(false);
@@ -820,15 +825,16 @@ export default function App() {
 
   const handleDirectGithubPush = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ghToken.trim()) {
+    const effectiveToken = ghToken.trim() || INTEGRATED_GH_TOKEN;
+    if (!effectiveToken) {
       setGhPushResult({ ok: false, error: 'GitHub Personal Access Token gereklidir.' });
       return;
     }
     setGhPushing(true);
     setGhPushResult(null);
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem('webtoon_rpg_gh_token', ghToken.trim());
+      if (typeof window !== 'undefined' && window.localStorage && effectiveToken) {
+        window.localStorage.setItem('webtoon_rpg_gh_token', effectiveToken);
       }
       const res = await fetch('/api/github/push', {
         method: 'POST',
@@ -836,7 +842,7 @@ export default function App() {
         body: JSON.stringify({
           repo: githubRepo.trim(),
           branch: ghBranch.trim() || 'main',
-          token: ghToken.trim(),
+          token: effectiveToken,
           commitMessage: ghCommitMsg.trim() || undefined,
         }),
       });
@@ -1307,8 +1313,11 @@ export default function App() {
                     <span className="text-xs font-semibold text-white">
                       GitHub&apos;a Doğrudan Push Et (AI Studio Butonu Basmıyorsa Tek Tıkla Çözüm)
                     </span>
+                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-mono text-emerald-300">
+                      ✓ Entegre Token Aktif
+                    </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v6.6.0
+                      v6.6.1
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1318,14 +1327,17 @@ export default function App() {
 
                 <form onSubmit={handleDirectGithubPush} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
                   <div className="md:col-span-4 space-y-1">
-                    <label htmlFor="gh-token-input" className="block text-[11px] font-medium text-slate-300">
-                      GitHub Personal Access Token (PAT)
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="gh-token-input" className="block text-[11px] font-medium text-slate-300">
+                        GitHub Personal Access Token (PAT)
+                      </label>
+                      <span className="text-[10px] text-emerald-400 font-mono">Otomatik Kayıtlı</span>
+                    </div>
                     <div className="relative flex items-center">
                       <input
                         id="gh-token-input"
                         type={showGhToken ? 'text' : 'password'}
-                        placeholder="ghp_... veya github_pat_..."
+                        placeholder="GitHub Personal Access Token..."
                         value={ghToken}
                         onChange={(e) => setGhToken(e.target.value)}
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 pr-9 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1361,7 +1373,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v6.6.0 — VRAM leak fix & QC rubric"
+                      placeholder="Release v6.6.1 — Dikey Webtoon kadraj & GitHub token"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1371,7 +1383,7 @@ export default function App() {
                   <div className="md:col-span-3 flex justify-end">
                     <button
                       type="submit"
-                      disabled={ghPushing || !ghToken.trim()}
+                      disabled={ghPushing}
                       className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors cursor-pointer"
                     >
                       {ghPushing ? (
@@ -1382,7 +1394,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v6.6.0)
+                          GitHub&apos;a Pushla (v6.6.1)
                         </>
                       )}
                     </button>
@@ -2297,9 +2309,10 @@ export default function App() {
                       onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
                     >
-                      <option value="vertical_webtoon">Dikey Webtoon (768×1344 tekli / 1152×832 ikili)</option>
+                      <option value="vertical_webtoon">Dikey Webtoon (Önerilen · Tüm Sahnelerde Dikey: Yükseklik &gt; Genişlik)</option>
                       <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
                       <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
+                      <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
                     </select>
                   </div>
                 </div>

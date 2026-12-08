@@ -1,8 +1,8 @@
 {
-  "version": "6.6.0",
+  "version": "6.6.1",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.6.0: 16GB RTX 5080 VRAM sızıntı/yavaşlık ve Kalite Kontrol motoru düzeltmesi — QwenImage21Cache devre dışı bırakıldı, TextEncodeQwenImage21 referans çözünürlükleri dinamik 768/640/512 ölçeklendi, ComfyUI başlatıcıya --reserve-vram 3.5 eklendi ve her üretim öncesi ComfyUI CUDA önbelleği boşaltılarak 10GB Shared GPU RAM sızıntısı giderildi; LM Studio VLM model ID otomatik tespit edilip HTTP 400 durumunda json_schema yedeğine geçildi; 7 maddelik boolean kusur kontrolü ve deterministik puan düşürme rubriği getirildi; AI Studio buton sorununa karşı Web arayüzü üzerinden 1 tıkla GitHub REST API doğrudan push desteği eklendi."
+  "notes": "v6.6.1: Dikey Webtoon Kadraj Oranı ve Kalıcı GitHub Token Entegrasyonu — 2, 3 ve 4 karakterli sahnelerde aspectMode kontrolünden önce yatay geniş kanvas boyutlarının (1280x832 / 1344x832) devreye girmesi engellendi; dikey Webtoon modunda (vertical_webtoon) 1 karakterde 768x1152, 2 karakterde 832x1216, 3 karakterde 832x1216, 4 karakterde 896x1280 dikey manhwa oranları (height > width) kesin kılındı ve landscape_16_9 seçeneği eklendi; kullanıcının GitHub API token'ı (entegre token) sunucuya ve web arayüzüne kalıcı olarak entegre edilerek tek tıkla doğrudan push sağlandı."
 }

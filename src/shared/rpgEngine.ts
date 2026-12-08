@@ -2,7 +2,7 @@ export type EngineMode = 'qwen21_omni' | 'anima';
 export type ShotType = 'wide' | 'medium' | 'close-up';
 export type SafetyMode = 'auto' | 'off' | 'safe' | 'sensitive' | 'nsfw' | 'explicit';
 export type SafetyTag = 'safe' | 'sensitive' | 'nsfw' | 'explicit';
-export type AspectMode = 'vertical_webtoon' | 'portrait_2_3' | 'portrait_3_4';
+export type AspectMode = 'vertical_webtoon' | 'portrait_2_3' | 'portrait_3_4' | 'landscape_16_9';
 export type OutfitAction = 'keep' | 'modify' | 'new_outfit' | 'switch_outfit' | 'undress_nude';
 
 export interface CharacterForm {
@@ -2613,46 +2613,53 @@ export function compileAnimaScenePrompt(
 
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
   const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
-  const verticalDynamicScene =
-    !isHorizontalIntimate &&
-    activeNames.length <= 2 &&
-    (
-      shot === 'close-up' ||
-      cameraAngleKey === 'low-angle' ||
-      /\b(carry|carrying|shoulders|piggyback|standing|towering|pinned against wall|wall sex)\b/i.test(`${layoutNorm} ${actionNorm}`)
-    );
 
   let width = 768;
-  let height = 1152;
-  if (activeNames.length >= 4) {
-    width = 1344;
-    height = 832;
-  } else if (activeNames.length === 3) {
-    width = 1280;
-    height = 832;
-  } else if (activeNames.length === 2) {
-    if (isHorizontalIntimate) {
-      width = 1152;
-      height = 896;
-    } else if (shot === 'wide' && !verticalDynamicScene) {
-      width = 1216;
-      height = 832;
-    } else if (verticalDynamicScene && shot !== 'wide') {
-      width = 896;
-      height = 1152;
-    } else {
-      width = 1152;
-      height = 896;
-    }
-  } else if (aspectMode === 'portrait_3_4') {
+  let height = isQwenOmni ? 1152 : 1344;
+
+  if (aspectMode === 'portrait_3_4') {
+    // 3:4 vertical portrait ratio (height > width)
     width = 896;
     height = 1152;
   } else if (aspectMode === 'portrait_2_3') {
+    // 2:3 vertical portrait ratio (height > width)
     width = 832;
     height = 1216;
+  } else if (aspectMode === 'landscape_16_9') {
+    // Explicit horizontal / cinematic landscape ratio
+    if (activeNames.length >= 4) {
+      width = 1344;
+      height = 768;
+    } else if (activeNames.length === 3) {
+      width = 1280;
+      height = 768;
+    } else {
+      width = 1216;
+      height = 832;
+    }
   } else {
-    width = shot === 'wide' ? 832 : 768;
-    height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
+    // Default: 'vertical_webtoon' (STRICTLY VERTICAL MANHWA/WEBTOON RATIO: height > width in ALL scenes)
+    if (activeNames.length >= 4) {
+      width = 896;
+      height = 1280;
+    } else if (activeNames.length === 3) {
+      width = 832;
+      height = 1216;
+    } else if (activeNames.length === 2) {
+      if (isHorizontalIntimate) {
+        width = 896;
+        height = 1152;
+      } else if (shot === 'close-up') {
+        width = 768;
+        height = 1152;
+      } else {
+        width = 832;
+        height = 1216;
+      }
+    } else {
+      width = shot === 'wide' ? 832 : 768;
+      height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
+    }
   }
 
   const flatRefs = charRefEntries.map((e) => e.bodyRef);
