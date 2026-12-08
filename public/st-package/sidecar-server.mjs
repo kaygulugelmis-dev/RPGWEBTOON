@@ -28,6 +28,9 @@ const BIND_HOST = process.env.SIDECAR_HOST || '0.0.0.0';
 const DATA_DIR = path.join(__dirname, 'sidecar-data');
 const DB_PATH = path.join(DATA_DIR, 'sidecar-db.json');
 const REFS_DIR = path.join(DATA_DIR, 'refs');
+const DEBUG_DIR = path.join(DATA_DIR, 'debug');
+const DEBUG_TRACES_PATH = path.join(DATA_DIR, 'debug-traces.json');
+const MAX_DEBUG_TRACES = 50;
 
 const DEFAULT_STYLE_PREFIX =
   'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
@@ -44,7 +47,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.10.0';
+  return '6.11.0';
 }
 
 function dedupeNegativeTags(...chunks) {
@@ -156,6 +159,7 @@ function withGpuMutex(fn) {
 function ensureStorage() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
   if (!fs.existsSync(REFS_DIR)) fs.mkdirSync(REFS_DIR, { recursive: true });
+  if (!fs.existsSync(DEBUG_DIR)) fs.mkdirSync(DEBUG_DIR, { recursive: true });
   if (!fs.existsSync(DB_PATH)) {
     fs.writeFileSync(
       DB_PATH,
@@ -163,6 +167,171 @@ function ensureStorage() {
       'utf8'
     );
   }
+}
+
+function readDebugTraces() {
+  ensureStorage();
+  try {
+    if (!fs.existsSync(DEBUG_TRACES_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(DEBUG_TRACES_PATH, 'utf8'));
+    return Array.isArray(parsed?.traces) ? parsed.traces : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDebugTracesAtomic(traces) {
+  ensureStorage();
+  const trimmed = (Array.isArray(traces) ? traces : []).slice(0, MAX_DEBUG_TRACES);
+  const keepFiles = new Set(
+    trimmed.map((t) => (t?.previewImageFile ? path.basename(String(t.previewImageFile)) : '')).filter(Boolean)
+  );
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), maxTraces: MAX_DEBUG_TRACES, traces: trimmed }, null, 2);
+  const tmpPath = `${DEBUG_TRACES_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, payload, 'utf8');
+  fs.renameSync(tmpPath, DEBUG_TRACES_PATH);
+  try {
+    if (fs.existsSync(DEBUG_DIR)) {
+      for (const f of fs.readdirSync(DEBUG_DIR)) {
+        if (f.endsWith('.png') && !keepFiles.has(f)) {
+          try { fs.unlinkSync(path.join(DEBUG_DIR, f)); } catch {}
+        }
+      }
+    }
+  } catch {}
+  return trimmed;
+}
+
+function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
+  const samplerInputs = graph?.['6']?.inputs || {};
+  const qwenInputs = graph?.['4']?.inputs || {};
+  const negClipInputs = graph?.['9']?.inputs || {};
+  const unetInputs = graph?.['1']?.inputs || {};
+  const clipInputs = graph?.['2']?.inputs || {};
+  const vaeInputs = graph?.['3']?.inputs || {};
+  const loraInputs = graph?.['10']?.inputs || null;
+  const auraInputs = graph?.['11']?.inputs || null;
+  const refAdapterInputs = graph?.['12']?.class_type === 'AnimaRefAdapter' ? graph['12'].inputs : null;
+  const isQwenNode = graph?.['4']?.class_type === 'TextEncodeQwenImage21' || graph?.['4']?.class_type === 'TextEncodeQwenImageEditPlus';
+
+  const actualPositiveSent = isQwenNode
+    ? String(qwenInputs.prompt ?? compiled?.prompt ?? '')
+    : String(qwenInputs.text ?? compiled?.prompt ?? '');
+
+  let actualNegativeSent = '';
+  if (graph?.['4']?.class_type === 'TextEncodeQwenImage21' && Object.prototype.hasOwnProperty.call(qwenInputs, 'negative_prompt')) {
+    actualNegativeSent = String(qwenInputs.negative_prompt ?? '');
+  } else if (Object.prototype.hasOwnProperty.call(negClipInputs, 'text')) {
+    actualNegativeSent = String(negClipInputs.text ?? '');
+  } else {
+    actualNegativeSent = String(compiled?.negativePrompt ?? '');
+  }
+
+  return {
+    engineMode: cfg?.engineMode || 'qwen_omni',
+    encoderNode: graph?.['4']?.class_type || '',
+    unetName: String(unetInputs.unet_name || cfg?.unetName || ''),
+    clipName: String(clipInputs.clip_name || cfg?.clipName || ''),
+    vaeName: String(vaeInputs.vae_name || cfg?.vaeName || ''),
+    useTurboLora: Boolean(loraInputs?.lora_name),
+    turboLoraName: String(loraInputs?.lora_name || ''),
+    seed: Number(samplerInputs.seed ?? seed ?? 0),
+    steps: Number(samplerInputs.steps ?? compiled?.steps ?? cfg?.steps ?? 0),
+    cfg: Number(samplerInputs.cfg ?? compiled?.cfg ?? cfg?.cfg ?? 0),
+    auraFlowShift: auraInputs && Number.isFinite(Number(auraInputs.shift)) ? Number(auraInputs.shift) : null,
+    samplerName: String(samplerInputs.sampler_name || cfg?.samplerName || ''),
+    scheduler: String(samplerInputs.scheduler || cfg?.scheduler || ''),
+    refResolution: Number.isFinite(Number(qwenInputs.resolution)) ? Number(qwenInputs.resolution) : null,
+    refGuidance: refAdapterInputs ? Number(refAdapterInputs.ref_guidance) : (Number.isFinite(compiled?.refGuidance) ? Number(compiled.refGuidance) : null),
+    refStrength: refAdapterInputs ? Number(refAdapterInputs.strength) : (Number.isFinite(compiled?.refStrength) ? Number(compiled.refStrength) : null),
+    isDirectEdit: Boolean(compiled?.isDirectEdit),
+    isQcDirectEdit: Boolean(compiled?.isQcDirectEdit),
+    actualPositiveSent,
+    actualNegativeSent,
+  };
+}
+
+function recordDebugGenerationTrace(entry, pngBuffer = null) {
+  try {
+    ensureStorage();
+    const id = entry.id || `dbg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let previewImageFile = entry.previewImageFile || '';
+    if (pngBuffer && Buffer.isBuffer(pngBuffer) && pngBuffer.length > 0) {
+      previewImageFile = `${id}.png`;
+      fs.writeFileSync(path.join(DEBUG_DIR, previewImageFile), pngBuffer);
+    }
+    const finalPos = String(entry.finalPositivePrompt || '');
+    const finalNeg = String(entry.finalNegativePrompt || '');
+    const record = {
+      id,
+      traceGroupId: entry.traceGroupId || id,
+      createdAt: entry.createdAt || new Date().toISOString(),
+      durationMs: Number(entry.durationMs || 0),
+      chatId: String(entry.chatId || 'default'),
+      turnNumber: Number(entry.turnNumber || 0),
+      panelIndex: Number(entry.panelIndex || 0),
+      attempt: Number(entry.attempt || 1),
+      totalAttempts: Number(entry.totalAttempts || 1),
+      kind: String(entry.kind || 'scene'),
+      characterName: String(entry.characterName || ''),
+      outfitLabel: String(entry.outfitLabel || ''),
+      selectedAsFinal: Boolean(entry.selectedAsFinal),
+      comfyFilename: String(entry.comfyFilename || ''),
+      comfySubfolder: String(entry.comfySubfolder || ''),
+      comfyPromptId: String(entry.comfyPromptId || ''),
+      savedAssetFilename: String(entry.savedAssetFilename || ''),
+      previewImageFile,
+      width: Number(entry.width || 0),
+      height: Number(entry.height || 0),
+      shotType: String(entry.shotType || ''),
+      cameraAngle: String(entry.cameraAngle || ''),
+      interactionMode: String(entry.interactionMode || ''),
+      safetyTag: String(entry.safetyTag || ''),
+      workflow: entry.workflow || {},
+      referenceSlots: Array.isArray(entry.referenceSlots) ? entry.referenceSlots : [],
+      finalPositivePrompt: finalPos,
+      finalNegativePrompt: finalNeg,
+      compiledNegativePrompt: String(entry.compiledNegativePrompt ?? finalNeg),
+      positiveCharCount: finalPos.length,
+      approxPositiveTokens: Math.ceil(finalPos.length / 4),
+      negativeTagCount: finalNeg.trim() ? finalNeg.split(',').map((s) => s.trim()).filter(Boolean).length : 0,
+      promptBreakdown: entry.promptBreakdown || null,
+      qc: entry.qc || null,
+      qcEditMeta: entry.qcEditMeta || null,
+      storyContext: entry.storyContext || null,
+    };
+    const existing = readDebugTraces();
+    writeDebugTracesAtomic([record, ...existing]);
+    return record;
+  } catch (err) {
+    console.warn('[Webtoon Sidecar] Debug trace yazılamadı:', err?.message || err);
+    return null;
+  }
+}
+
+function updateDebugTraceById(traceId, patch) {
+  if (!traceId || !patch) return;
+  try {
+    const traces = readDebugTraces();
+    const idx = traces.findIndex((t) => t?.id === traceId);
+    if (idx < 0) return;
+    traces[idx] = { ...traces[idx], ...patch };
+    writeDebugTracesAtomic(traces);
+  } catch {}
+}
+
+function clearDebugTraces() {
+  ensureStorage();
+  try {
+    if (fs.existsSync(DEBUG_DIR)) {
+      for (const f of fs.readdirSync(DEBUG_DIR)) {
+        if (f.endsWith('.png')) {
+          try { fs.unlinkSync(path.join(DEBUG_DIR, f)); } catch {}
+        }
+      }
+    }
+  } catch {}
+  writeDebugTracesAtomic([]);
 }
 
 function isLegacyStylePrefix(rawStyle) {
@@ -1741,6 +1910,31 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
   const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix));
 
+  const bodyHardcodedNeg = cfg.engineMode !== 'anima'
+    ? 'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, multiple views, turnaround, split screen'
+    : 'clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen';
+  const bodyBreakdown = {
+    sourceType: 'body_sheet',
+    llmInputs: {
+      characterName: charObj.name || '',
+      genderTag: gTag,
+      baseTags: charObj.base_tags || '',
+      bodyTags: charObj.body_sheet?.body_tags || '',
+      permanentMarks: allMarks,
+      activeForm: activeForm || '',
+    },
+    hardcodedSegments: {
+      stylePrefix: styleClean,
+      heightProfile: `${heightProfile.shortLabel} (${heightProfile.refFramingHint})`,
+      studioTemplate: existingRefImage ? 'Uncensored anatomical studio reference edit from <image1>' : 'Uncensored anatomical studio reference (single figure, neutral grey studio)',
+    },
+    negativeLayers: {
+      baseNegative: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      sheetNegative: bodyHardcodedNeg,
+      hairGuardNegative: opposingHairNeg,
+    },
+  };
+
   if (cfg.engineMode !== 'anima') {
     const marksSentence = allMarks.length ? ` Permanent marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special traits: ${normalizeAnimaFragment(activeForm)}.` : '';
@@ -1752,7 +1946,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
       prompt: trimPromptCleanly(prompt, 16000),
       negativePrompt: dedupeNegativeTags(
         cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-        'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, multiple views, turnaround, split screen',
+        bodyHardcodedNeg,
         opposingHairNeg
       ),
       width: 768,
@@ -1761,6 +1955,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
       refGuidance: 3.0,
       refStrength: 0.78,
       isDirectEdit: Boolean(existingRefImage),
+      promptBreakdown: bodyBreakdown,
     };
   }
 
@@ -1782,7 +1977,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     prompt: trimPromptCleanly(parts.join(', '), 4500),
     negativePrompt: dedupeNegativeTags(
       cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-      'clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen',
+      bodyHardcodedNeg,
       opposingHairNeg
     ),
     width: 768,
@@ -1791,6 +1986,7 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     refGuidance: 3.0,
     refStrength: 0.78,
     isDirectEdit: false,
+    promptBreakdown: bodyBreakdown,
   };
 }
 
@@ -1812,6 +2008,33 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     : '';
   const antiBarefootNeg = hasFootwear ? 'barefoot, bare feet, exposed toes' : '';
   const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix));
+  const outfitHardcodedNeg = cfg.engineMode !== 'anima'
+    ? 'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color'
+    : 'multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people';
+  const outfitBreakdown = {
+    sourceType: 'outfit_sheet',
+    llmInputs: {
+      characterName: charObj.name || '',
+      outfitLabel: outfit.label || '',
+      baseTags: charObj.base_tags || '',
+      pieces: outfit.pieces || [],
+      accessories: outfit.accessories || [],
+      conditionTags: outfit.condition_tags || [],
+    },
+    hardcodedSegments: {
+      stylePrefix: styleClean,
+      heightProfile: `${heightProfile.shortLabel} (${heightProfile.refFramingHint})`,
+      hairLockPhrase,
+      footwearEditClause: footwearEditClause.trim(),
+      studioTemplate: bodyOrOutfitRefImage ? 'Virtual try-on direct edit on <image1> (plain light grey studio)' : 'Full-body dressed character sheet (plain light grey studio)',
+    },
+    negativeLayers: {
+      baseNegative: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      sheetNegative: outfitHardcodedNeg,
+      barefootNegative: antiBarefootNeg,
+      hairGuardNegative: opposingHairNeg,
+    },
+  };
 
   if (cfg.engineMode !== 'anima') {
     const prompt = bodyOrOutfitRefImage
@@ -1822,7 +2045,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       prompt: trimPromptCleanly(prompt, 16000),
       negativePrompt: dedupeNegativeTags(
         cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-        'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color',
+        outfitHardcodedNeg,
         antiBarefootNeg,
         opposingHairNeg
       ),
@@ -1832,6 +2055,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       refGuidance: 3.4,
       refStrength: 0.78,
       isDirectEdit: Boolean(bodyOrOutfitRefImage),
+      promptBreakdown: outfitBreakdown,
     };
   }
 
@@ -1851,7 +2075,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     prompt: trimPromptCleanly(parts.join(', '), 4500),
     negativePrompt: dedupeNegativeTags(
       cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-      'multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people',
+      outfitHardcodedNeg,
       antiBarefootNeg,
       opposingHairNeg
     ),
@@ -1861,6 +2085,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     refGuidance: 3.4,
     refStrength: 0.78,
     isDirectEdit: false,
+    promptBreakdown: outfitBreakdown,
   };
 }
 
@@ -2752,7 +2977,8 @@ async function waitForComfyImage(cfg, promptId, timeoutMs = 180000) {
   throw new Error(`ComfyUI zaman aşımı (${promptId})`);
 }
 
-async function executeComfyWorkflow(cfg, workflowGraph) {
+async function executeComfyWorkflowWithMeta(cfg, workflowGraph) {
+  const startedAt = Date.now();
   try {
     // Always purge any lingering UNet/CLIP/VAE weights and fragmented CUDA cache BEFORE starting a new ComfyUI workflow.
     // Otherwise, the 7.12 GB UNet from a previous workflow stays in VRAM while the new workflow's TextEncodeQwenImage21 loads the 8.7 GB Qwen3-VL-8B,
@@ -2780,12 +3006,23 @@ async function executeComfyWorkflow(cfg, workflowGraph) {
     const viewRes = await fetch(`${cfg.comfyUrl}/view?${params.toString()}`);
     if (!viewRes.ok) throw new Error(`ComfyUI /view hatası (${viewRes.status})`);
 
-    const buf = Buffer.from(await viewRes.arrayBuffer());
-    return buf;
+    const buffer = Buffer.from(await viewRes.arrayBuffer());
+    return {
+      buffer,
+      comfyFilename: String(imgInfo.filename || ''),
+      comfySubfolder: String(imgInfo.subfolder || ''),
+      promptId: String(promptId || ''),
+      durationMs: Date.now() - startedAt,
+    };
   } catch (err) {
     invalidateComfyCapabilitiesCache();
     throw err;
   }
+}
+
+async function executeComfyWorkflow(cfg, workflowGraph) {
+  const result = await executeComfyWorkflowWithMeta(cfg, workflowGraph);
+  return result.buffer;
 }
 
 function buildGenderCounts(charNames, characters) {
@@ -3609,6 +3846,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
 
   let finalPrompt = '';
+  let debugCastHeader = '';
+  let debugPlacementClause = '';
+  let debugOverrideTail = '';
 
   if (isQwenOmni) {
     // Single clean Cast Lock: PURE identity + <imageN> binding ONCE (no duplicated Identity Separation Lock, no static left/right zones).
@@ -3652,6 +3892,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       isContact,
       isExplicitIntimate
     );
+    debugCastHeader = castLockHeader;
+    debugPlacementClause = poseClause;
+    debugOverrideTail = criticalOverrideTail;
 
     const mainBody = [
       styleNorm ? `${styleNorm}.` : '',
@@ -3719,6 +3962,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       isContact,
       isExplicitIntimate
     );
+    debugCastHeader = [refStitchHint, ...charDescriptors].filter(Boolean).join('; ');
+    debugPlacementClause = animaPlacementBlock;
 
     const foregroundBlock = [
       styleNorm,
@@ -3820,6 +4065,56 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     sceneHairNeg
   );
 
+  const activeCharactersBreakdown = activeNames.map((name) => {
+    const c = reg.characters[name];
+    const ao = c?.active_outfit_id ? c?.wardrobe?.[c.active_outfit_id] : null;
+    return {
+      name,
+      genderTag: c?.gender_tag || '',
+      isNude: Boolean(c?.is_nude),
+      baseTags: c?.base_tags || '',
+      activeOutfitLabel: ao?.label || '',
+      wear: ao?.pieces || c?.wear || [],
+    };
+  });
+
+  const promptBreakdown = {
+    sourceType: 'scene',
+    llmSceneRaw: {
+      characters: Array.isArray(scene.characters) ? scene.characters : [],
+      resolvedActiveCharacters: activeNames,
+      shot_type: scene.shot_type || '',
+      camera_angle: scene.camera_angle || '',
+      interaction_mode: scene.interaction_mode || '',
+      safety: scene.safety || '',
+      character_placements: Array.isArray(scene.character_placements) ? scene.character_placements : [],
+      spatial_layout: scene.spatial_layout || '',
+      action_expression: scene.action_expression || '',
+      gaze_direction: scene.gaze_direction || '',
+      background_details: scene.background_details || '',
+      lighting_env: scene.lighting_env || '',
+      registryLoc: reg.loc || '',
+    },
+    activeCharacters: activeCharactersBreakdown,
+    hardcodedSegments: {
+      stylePrefix: styleNorm,
+      safetyClause: safetyTag ? `uncensored, ${safetyTag}.` : '',
+      castHeader: debugCastHeader,
+      heightScaleClause: relativeHeightClause || '',
+      cameraClause: `Camera: ${cameraAngleDesc}, ${shotTag}.`,
+      placementClause: debugPlacementClause,
+      environmentClause: `Environment: ${envBlock}.`,
+      overrideTail: debugOverrideTail,
+    },
+    negativeLayers: {
+      baseNegative: baseNeg || '',
+      poseBleedNegative: SCENE_POSE_BLEED_NEGATIVE_TAGS,
+      countAndCloneNegative: countAndAnatomyNeg || '',
+      barefootNegative: sceneBarefootNeg || '',
+      hairGuardNegative: sceneHairNeg || '',
+    },
+  };
+
   return {
     shotType: shot,
     cameraAngle: cameraAngleKey,
@@ -3833,6 +4128,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     refGuidance: isExplicitIntimate ? Math.min(cfg.refGuidanceModified, 1.9) : (anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact),
     refStrength: isExplicitIntimate ? Math.min(cfg.refStrengthModified, 0.54) : (anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact),
     isDirectEdit: false,
+    promptBreakdown,
   };
 }
 
@@ -4175,16 +4471,46 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     if (!hasBodyDisk || c.body_sheet.needs_regen) {
       updateJobStatus('assets', `${c.name} tam vücut referansı üretiliyor...`, uploadedEntries.length + 1, targetNames.length);
       let prevComfyRef = null;
+      let prevLocalBodyName = '';
       if (supportsRef && hasBodyDisk && !c.body_sheet.skip_prev_ref) {
-        prevComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingBodyPath), path.basename(existingBodyPath));
+        prevLocalBodyName = path.basename(existingBodyPath);
+        prevComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingBodyPath), prevLocalBodyName);
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const bodyFilename = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
       const bodySpec = buildBodySheetPrompt(c, cfg, prevComfyRef);
       const bodySeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 31;
       const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, cfg.refSheetSteps || cfg.steps, caps);
-      const bodyBuf = await executeComfyWorkflow(cfg, bodyGraph);
+      const bodyExec = await executeComfyWorkflowWithMeta(cfg, bodyGraph);
+      const bodyBuf = bodyExec.buffer;
       fs.writeFileSync(path.join(REFS_DIR, bodyFilename), bodyBuf);
+
+      const bodyWfDebug = extractWorkflowDebugParams(bodyGraph, bodySpec, cfg, bodySeed);
+      recordDebugGenerationTrace(
+        {
+          kind: 'body_sheet',
+          chatId,
+          turnNumber: reg.turn_count || 0,
+          characterName: c.name || key,
+          selectedAsFinal: true,
+          comfyFilename: bodyExec.comfyFilename || bodyFilename,
+          comfySubfolder: bodyExec.comfySubfolder,
+          comfyPromptId: bodyExec.promptId,
+          savedAssetFilename: bodyFilename,
+          durationMs: bodyExec.durationMs,
+          width: bodySpec.width,
+          height: bodySpec.height,
+          workflow: bodyWfDebug,
+          referenceSlots: prevComfyRef
+            ? [{ slot: '<image1>', characterName: c.name || key, sourceType: 'body_ref', filename: prevLocalBodyName || prevComfyRef, comfyInputName: prevComfyRef }]
+            : [],
+          finalPositivePrompt: bodyWfDebug.actualPositiveSent,
+          finalNegativePrompt: bodyWfDebug.actualNegativeSent,
+          compiledNegativePrompt: bodySpec.negativePrompt,
+          promptBreakdown: bodySpec.promptBreakdown || null,
+        },
+        bodyBuf
+      );
 
       c.body_sheet.image_file = bodyFilename;
       c.body_sheet.version = nextVer;
@@ -4205,6 +4531,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
 
     // 2. Single-Variant Character-Locked Dressed Outfit Card (virtual try-on edit directly on body_sheet!)
     let comfyOutfitName = null;
+    let outfitLocalFile = null;
     if (!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]) {
       const outfit = c.wardrobe[c.active_outfit_id];
       const safeOutfitId = slugifyId(outfit.id, 'outfit');
@@ -4236,12 +4563,18 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       if (!hasOutfitDisk || outfit.needs_regen) {
         updateJobStatus('assets', `${c.name} · ${outfit.label} sanal giydirme kartı hazırlanıyor...`, uploadedEntries.length + 1, targetNames.length);
         let anchorComfyRef = null;
+        let anchorLocalName = '';
+        let anchorSourceType = 'body_ref';
         // If modifying an existing outfit (torn/wet), anchor to base_image_file; otherwise anchor directly to body_sheet so face/hair/body match 100%!
         const localOutfitAnchor = outfit.skip_prev_ref ? null : (outfit.base_image_file || outfit.current_image_file);
         const anchorDisk = localOutfitAnchor ? path.join(REFS_DIR, path.basename(localOutfitAnchor)) : '';
         if (supportsRef && anchorDisk && fs.existsSync(anchorDisk)) {
-          anchorComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), path.basename(localOutfitAnchor));
+          anchorLocalName = path.basename(localOutfitAnchor);
+          anchorSourceType = 'outfit_ref';
+          anchorComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorLocalName);
         } else if (comfyBodyName) {
+          anchorLocalName = bodyFile || comfyBodyName;
+          anchorSourceType = 'body_ref';
           anchorComfyRef = comfyBodyName;
         }
 
@@ -4250,8 +4583,37 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef);
         const outfitSeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 47;
         const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, cfg.refSheetSteps || cfg.steps, caps);
-        const outfitBuf = await executeComfyWorkflow(cfg, outfitGraph);
+        const outfitExec = await executeComfyWorkflowWithMeta(cfg, outfitGraph);
+        const outfitBuf = outfitExec.buffer;
         fs.writeFileSync(path.join(REFS_DIR, outfitFilename), outfitBuf);
+
+        const outfitWfDebug = extractWorkflowDebugParams(outfitGraph, outfitSpec, cfg, outfitSeed);
+        recordDebugGenerationTrace(
+          {
+            kind: 'outfit_sheet',
+            chatId,
+            turnNumber: reg.turn_count || 0,
+            characterName: c.name || key,
+            outfitLabel: outfit.label || outfit.id || '',
+            selectedAsFinal: true,
+            comfyFilename: outfitExec.comfyFilename || outfitFilename,
+            comfySubfolder: outfitExec.comfySubfolder,
+            comfyPromptId: outfitExec.promptId,
+            savedAssetFilename: outfitFilename,
+            durationMs: outfitExec.durationMs,
+            width: outfitSpec.width,
+            height: outfitSpec.height,
+            workflow: outfitWfDebug,
+            referenceSlots: anchorComfyRef
+              ? [{ slot: '<image1>', characterName: c.name || key, sourceType: anchorSourceType, filename: anchorLocalName || anchorComfyRef, comfyInputName: anchorComfyRef }]
+              : [],
+            finalPositivePrompt: outfitWfDebug.actualPositiveSent,
+            finalNegativePrompt: outfitWfDebug.actualNegativeSent,
+            compiledNegativePrompt: outfitSpec.negativePrompt,
+            promptBreakdown: outfitSpec.promptBreakdown || null,
+          },
+          outfitBuf
+        );
 
         if (!outfit.base_image_file || outfit.skip_prev_ref) {
           outfit.base_image_file = outfitFilename;
@@ -4266,6 +4628,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       }
 
       const outfitFile = outfit.current_image_file ? path.basename(outfit.current_image_file) : null;
+      outfitLocalFile = outfitFile;
       const outfitDisk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
       if (supportsRef && outfitDisk && fs.existsSync(outfitDisk)) {
         comfyOutfitName = await uploadBufferToComfy(cfg, fs.readFileSync(outfitDisk), outfitFile);
@@ -4275,11 +4638,14 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     const useBodyForThisEntry = Boolean(c.is_nude || (preferBodyRef && comfyBodyName));
     const primaryRef = (!useBodyForThisEntry && comfyOutfitName) ? comfyOutfitName : comfyBodyName;
     if (primaryRef) {
+      const isBody = primaryRef === comfyBodyName;
       uploadedEntries.push({
         name: key,
         bodyRef: primaryRef,
         outfitRef: null,
-        isBodyRef: primaryRef === comfyBodyName,
+        isBodyRef: isBody,
+        sourceType: isBody ? 'body_ref' : 'outfit_ref',
+        localAssetFilename: isBody ? (bodyFile || primaryRef) : (outfitLocalFile || primaryRef),
       });
     }
   }
@@ -4552,14 +4918,15 @@ function buildFallbackVisualEditInstruction(qcEval, activeNames = [], reg = null
   return fixes.join(' ') || 'Fix the detected anatomical and visual flaw cleanly in place while keeping the rest of the image unchanged.';
 }
 
-function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEval, activeNames = [], reg = null, cfg = {}) {
+function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEval, activeNames = [], reg = null, cfg = {}, sourceOriginalFilename = '') {
   const rawEdit = String(qcEval?.editInstructionEn || '')
     .replace(/<image\d+>/gi, '<image1>')
     .replace(/\s+/g, ' ')
     .trim();
-  const editBody = rawEdit.length >= 16
-    ? rawEdit
-    : buildFallbackVisualEditInstruction(qcEval, activeNames, reg);
+  const usedFallbackInstruction = rawEdit.length < 16;
+  const editBody = usedFallbackInstruction
+    ? buildFallbackVisualEditInstruction(qcEval, activeNames, reg)
+    : rawEdit;
 
   const cleanEditSentence = /[.!?]$/.test(editBody) ? editBody : `${editBody}.`;
   // Pure surgical single-image edit prompt for Qwen-Image-2.1: NO Cast Lock, NO full scene re-description, ONLY the exact English corrections!
@@ -4581,6 +4948,8 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
         bodyRef: sourceComfyImageName,
         outfitRef: null,
         isBodyRef: false,
+        sourceType: 'qc_source_image',
+        localAssetFilename: sourceOriginalFilename || sourceComfyImageName,
       },
     ],
     isDirectEdit: true,
@@ -4588,6 +4957,30 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     cfg: canUseTurbo ? 1.0 : 3.5,
     auraFlowShift: 3.0,
     steps: canUseTurbo ? Math.max(4, Math.min(baseSteps, 12)) : Math.max(24, Math.min(baseSteps, 30)),
+    qcEditMeta: {
+      editedFromComfyFilename: sourceOriginalFilename || sourceComfyImageName,
+      uploadedSourceName: sourceComfyImageName,
+      vlmEditInstructionEn: rawEdit,
+      appliedEditInstructionEn: cleanEditSentence,
+      usedFallbackInstruction,
+      sourceDefects: Array.isArray(qcEval?.defects) ? qcEval.defects : [],
+      sourceScore: Number.isFinite(Number(qcEval?.score)) ? Number(qcEval.score) : null,
+      sourceSummaryTr: String(qcEval?.summaryTr || ''),
+    },
+    promptBreakdown: {
+      sourceType: 'qc_edit',
+      vlmEditInstructionEn: rawEdit,
+      appliedEditInstructionEn: cleanEditSentence,
+      usedFallbackInstruction,
+      hardcodedSegments: {
+        editWrapperPrefix: 'Edit <image1> by applying ONLY these exact visual fixes:',
+        editPreservationSuffix: 'Keep everything else in <image1> strictly identical — preserve the exact anime/webtoon art style, composition, camera angle, lighting, background, and all already-correct character faces, hair colors, outfits, and poses.',
+      },
+      negativeLayers: {
+        qcEditNegative: cleanEditNegative,
+      },
+      originalSceneBreakdown: baseCompiled?.promptBreakdown || null,
+    },
   };
 }
 
@@ -4848,7 +5241,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
   }
 }
 
-async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = false) {
+async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = false, storyContext = null) {
   updateJobStatus('unloading_llm', 'LM Studio VRAM temizleniyor...', 0, scenes.length);
   await unloadLmStudioModels(cfg);
 
@@ -4907,6 +5300,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       let pendingDirectEdit = null;
       const canUseQwenDirectEdit = Boolean(cfg.engineMode !== 'anima' && supportsRef);
       const totalAllowedAttempts = 1 + qcMaxRetries;
+      const traceGroupId = `grp_${Date.now()}_t${reg.turn_count || 0}_p${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
 
       for (let attempt = 1; attempt <= totalAllowedAttempts; attempt++) {
         // If a previous QC check loaded LM Studio into VRAM, unload it before ComfyUI renders the retry
@@ -4932,7 +5326,8 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             pendingDirectEdit.qcEval,
             activeNames,
             reg,
-            cfg
+            cfg,
+            pendingDirectEdit.comfyFilename || editSrcFilename
           );
           pendingDirectEdit = null;
         }
@@ -4949,14 +5344,61 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         updateJobStatus('comfy_scene', stepMsg, i + 1, panelList.length);
 
         const graph = buildWorkflow(activeCompiled, cfg, attemptSeed, undefined, caps);
-        const pngBuffer = await executeComfyWorkflow(cfg, graph);
+        const execMeta = await executeComfyWorkflowWithMeta(cfg, graph);
+        const pngBuffer = execMeta.buffer;
+        const wfDebug = extractWorkflowDebugParams(graph, activeCompiled, cfg, attemptSeed);
+        const referenceSlots = (Array.isArray(activeCompiled.characterRefEntries) ? activeCompiled.characterRefEntries : [])
+          .slice(0, 4)
+          .map((e, idx) => ({
+            slot: `<image${idx + 1}>`,
+            characterName: e.name === '__qc_edit_source__' ? 'Önceki Hatalı Görsel (QC Edit)' : String(e.name || ''),
+            sourceType: e.sourceType || (e.name === '__qc_edit_source__' ? 'qc_source_image' : e.isBodyRef ? 'body_ref' : 'outfit_ref'),
+            filename: String(e.localAssetFilename || e.bodyRef || ''),
+            comfyInputName: String(e.bodyRef || ''),
+          }));
+        const traceKind = attempt === 1 ? 'scene' : activeCompiled.isQcDirectEdit ? 'qc_edit' : 'qc_retry';
 
         if (!qcEnabled) {
+          const savedTrace = recordDebugGenerationTrace(
+            {
+              traceGroupId,
+              kind: traceKind,
+              chatId,
+              turnNumber: reg.turn_count || 0,
+              panelIndex: i + 1,
+              attempt,
+              totalAttempts: totalAllowedAttempts,
+              characterName: activeNames.join(', '),
+              selectedAsFinal: true,
+              comfyFilename: execMeta.comfyFilename,
+              comfySubfolder: execMeta.comfySubfolder,
+              comfyPromptId: execMeta.promptId,
+              durationMs: execMeta.durationMs,
+              width: activeCompiled.width,
+              height: activeCompiled.height,
+              shotType: activeCompiled.shotType,
+              cameraAngle: activeCompiled.cameraAngle,
+              interactionMode: activeCompiled.interactionMode,
+              safetyTag: activeCompiled.safetyTag,
+              workflow: wfDebug,
+              referenceSlots,
+              finalPositivePrompt: wfDebug.actualPositiveSent,
+              finalNegativePrompt: wfDebug.actualNegativeSent,
+              compiledNegativePrompt: activeCompiled.negativePrompt,
+              promptBreakdown: activeCompiled.promptBreakdown || null,
+              qc: { enabled: false },
+              qcEditMeta: activeCompiled.qcEditMeta || null,
+              storyContext,
+            },
+            pngBuffer
+          );
           bestCandidate = {
             pngBuffer,
             compiled: activeCompiled,
             seed: attemptSeed,
             attempt,
+            comfyFilename: execMeta.comfyFilename,
+            traceId: savedTrace?.id || null,
             qcReport: null,
           };
           break;
@@ -4974,11 +5416,63 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         comfyVramAlreadyFreed = true;
 
         const qcEval = await runVisualQualityCheckVlm(cfg, pngBuffer, workingScene, reg, activeNames, activeCompiled.prompt);
+        const savedTrace = recordDebugGenerationTrace(
+          {
+            traceGroupId,
+            kind: traceKind,
+            chatId,
+            turnNumber: reg.turn_count || 0,
+            panelIndex: i + 1,
+            attempt,
+            totalAttempts: totalAllowedAttempts,
+            characterName: activeNames.join(', '),
+            selectedAsFinal: false,
+            comfyFilename: execMeta.comfyFilename,
+            comfySubfolder: execMeta.comfySubfolder,
+            comfyPromptId: execMeta.promptId,
+            durationMs: execMeta.durationMs,
+            width: activeCompiled.width,
+            height: activeCompiled.height,
+            shotType: activeCompiled.shotType,
+            cameraAngle: activeCompiled.cameraAngle,
+            interactionMode: activeCompiled.interactionMode,
+            safetyTag: activeCompiled.safetyTag,
+            workflow: wfDebug,
+            referenceSlots,
+            finalPositivePrompt: wfDebug.actualPositiveSent,
+            finalNegativePrompt: wfDebug.actualNegativeSent,
+            compiledNegativePrompt: activeCompiled.negativePrompt,
+            promptBreakdown: activeCompiled.promptBreakdown || null,
+            qc: {
+              enabled: true,
+              modelUsed: qcEval.modelUsed || '',
+              passed: Boolean(qcEval.passed),
+              skippedVisionError: Boolean(qcEval.skippedVisionError),
+              score: Number(qcEval.score ?? 0),
+              threshold: Number(qcEval.threshold ?? 0),
+              strictness: qcStrictness,
+              personCountDetected: Number(qcEval.personCountDetected ?? 0),
+              expectedPersonCount: activeNames.length,
+              defects: Array.isArray(qcEval.defects) ? qcEval.defects : [],
+              blockingDefects: Array.isArray(qcEval.blockingDefects) ? qcEval.blockingDefects : [],
+              summaryTr: String(qcEval.summaryTr || ''),
+              promptIssueEn: String(qcEval.promptIssueEn || ''),
+              editInstructionEn: String(qcEval.editInstructionEn || ''),
+              correctedSceneLayoutEn: String(qcEval.correctedSceneLayoutEn || ''),
+            },
+            qcEditMeta: activeCompiled.qcEditMeta || null,
+            storyContext,
+          },
+          pngBuffer
+        );
+
         const candidate = {
           pngBuffer,
           compiled: activeCompiled,
           seed: attemptSeed,
           attempt,
+          comfyFilename: execMeta.comfyFilename,
+          traceId: savedTrace?.id || null,
           qcReport: {
             ...qcEval,
             strictness: qcStrictness,
@@ -5008,6 +5502,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             pendingDirectEdit = {
               pngBuffer: sourceForEdit.pngBuffer,
               qcEval: sourceForEdit.qcReport,
+              comfyFilename: sourceForEdit.comfyFilename || '',
             };
             updateJobStatus(
               'qc_retry',
@@ -5037,6 +5532,9 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       }
 
       const chosen = bestCandidate;
+      if (chosen?.traceId) {
+        updateDebugTraceById(chosen.traceId, { selectedAsFinal: true });
+      }
       const qcMeta = chosen.qcReport
         ? {
             enabled: true,
@@ -5068,6 +5566,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
         base64: chosen.pngBuffer.toString('base64'),
         prompt: `${qcTitlePrefix}${chosen.compiled.prompt}`,
         rawPrompt: chosen.compiled.prompt,
+        comfyFilename: chosen.comfyFilename || '',
         shotType: chosen.compiled.shotType,
         cameraAngle: chosen.compiled.cameraAngle,
         usedRefAdapter: chosen.compiled.characterRefEntries.length > 0,
@@ -5437,6 +5936,42 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (reqUrl.pathname === '/v1/debug/traces' && req.method === 'GET') {
+      const traces = readDebugTraces();
+      sendJson(res, 200, { ok: true, count: traces.length, maxTraces: MAX_DEBUG_TRACES, traces });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith('/v1/debug/image/') && req.method === 'GET') {
+      const rawName = decodeURIComponent(reqUrl.pathname.slice('/v1/debug/image/'.length));
+      const safeFile = path.basename(rawName);
+      if (!safeFile || !safeFile.endsWith('.png')) {
+        sendJson(res, 400, { error: 'Geçersiz dosya adı' });
+        return;
+      }
+      const dbgPath = path.join(DEBUG_DIR, safeFile);
+      const refPath = path.join(REFS_DIR, safeFile);
+      const fullPath = fs.existsSync(dbgPath) ? dbgPath : fs.existsSync(refPath) ? refPath : '';
+      if (!fullPath) {
+        sendJson(res, 404, { error: 'Önizleme bulunamadı' });
+        return;
+      }
+      const buf = fs.readFileSync(fullPath);
+      res.writeHead(200, corsHeaders({
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'Content-Length': String(buf.length),
+      }));
+      res.end(buf);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/debug/clear' && req.method === 'POST') {
+      clearDebugTraces();
+      sendJson(res, 200, { ok: true, count: 0 });
+      return;
+    }
+
     if (reqUrl.pathname === '/v1/context-block' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const chatId = String(body.chatId || 'default');
@@ -5492,7 +6027,11 @@ const server = http.createServer(async (req, res) => {
           const nextSnap = applyPass2Delta(prevSnap, delta, fullStoryContext);
           synthesizeUserCharacterIfNeeded(nextSnap, delta, userName, userPersona, assistantMessage, userMessage);
           saveChatState(chatId, nextSnap);
-          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextSnap, nextSnap.scenes);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextSnap, nextSnap.scenes, false, {
+            sourceAction: 'turn_process',
+            userMessageExcerpt: userMessage.slice(0, 600),
+            assistantMessageExcerpt: assistantMessage.slice(0, 900),
+          });
           saveChatState(chatId, nextSnap);
           return { snapshot: nextSnap, images, hasRefAdapter };
         } finally {
@@ -5527,7 +6066,11 @@ const server = http.createServer(async (req, res) => {
 
       const result = await withGpuMutex(async () => {
         try {
-          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, snap, scenes, true);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, snap, scenes, true, {
+            sourceAction: 'turn_redraw',
+            userMessageExcerpt: '',
+            assistantMessageExcerpt: '',
+          });
           saveChatState(chatId, snap);
           return { snapshot: snap, images, hasRefAdapter };
         } finally {
@@ -5690,7 +6233,11 @@ const server = http.createServer(async (req, res) => {
           nextReg.scenes = [openingVisual];
           nextReg.last_camera_angle = openingVisual.camera_angle || 'three-quarter-side';
 
-          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextReg, nextReg.scenes);
+          const { images, hasRefAdapter } = await generateScenesBatch(readDb().config, chatId, nextReg, nextReg.scenes, false, {
+            sourceAction: 'director_start',
+            userMessageExcerpt: idea.slice(0, 600),
+            assistantMessageExcerpt: String(dirData.opening?.scene || '').slice(0, 900),
+          });
           saveChatState(chatId, nextReg);
 
           return {

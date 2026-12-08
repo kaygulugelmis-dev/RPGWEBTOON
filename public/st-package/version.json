@@ -1,8 +1,8 @@
 {
-  "version": "6.10.0",
+  "version": "6.11.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.10.0: Sidecar Kasa (:3847) Tamiri & Prompt/Kod Temizliği — Sidecar web arayüzünde sekmelerin ve verilerin açılmasını engelleyen inline JavaScript kaçış hatası giderildi; pozitif promptlardaki çift karakter/sahne tekrarı (Cast Lock + Identity Lock, Overall staging + character_placements) ve negatif prompttaki 3x anatomi etiketi tekrarı tamamen temizlenip dedupeNegativeTags ile tekilleştirildi; kullanılmayan ölü fonksiyonlar kaldırıldı."
+  "notes": "v6.11.0: Launcher Hata Ayıklama & Prompt Müfettişi (AI Kanıt Paketi) — Launcher (:3848) arayüzüne yeni Hata Ayıklama sekmesi eklendi; sahne, vücut/kıyafet kartı ve tüm QC edit denemelerinin (son 50 üretim) gerçek dosya adları, modele giden birebir pozitif/negatif promptları, LLM vs. hardcode kırılımı, <image1>..4 referans slotları, VLM QC raporu ve QC edit komutları kalıcı olarak kaydedilir ve tek tıkla AI Kanıt Paketi olarak kopyalanabilir veya JSON indirilebilir."
 }

@@ -18,6 +18,9 @@ const LAUNCHER_PORT = Number(process.env.LAUNCHER_PORT || 3848);
 const CONFIG_PATH = path.join(__dirname, 'launcher-config.json');
 const VERSION_PATH = path.join(__dirname, 'version.json');
 const SIDECAR_DB_PATH = path.join(__dirname, 'sidecar-data', 'sidecar-db.json');
+const SIDECAR_DEBUG_DIR = path.join(__dirname, 'sidecar-data', 'debug');
+const SIDECAR_REFS_DIR = path.join(__dirname, 'sidecar-data', 'refs');
+const SIDECAR_DEBUG_TRACES_PATH = path.join(__dirname, 'sidecar-data', 'debug-traces.json');
 
 const CORE_FILES_FOR_ST_ROOT = [
   'sidecar-server.mjs',
@@ -39,7 +42,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.10.0',
+      version: '6.11.0',
       releasedAt: '2026-12-08',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -47,6 +50,40 @@ function readVersionMeta() {
       notes: '',
     };
   }
+}
+
+function readLauncherDebugTraces() {
+  try {
+    if (!fs.existsSync(SIDECAR_DEBUG_TRACES_PATH)) {
+      return { updatedAt: null, maxTraces: 50, traces: [] };
+    }
+    const parsed = JSON.parse(fs.readFileSync(SIDECAR_DEBUG_TRACES_PATH, 'utf8'));
+    return {
+      updatedAt: parsed?.updatedAt || null,
+      maxTraces: Number(parsed?.maxTraces || 50),
+      traces: Array.isArray(parsed?.traces) ? parsed.traces : [],
+    };
+  } catch {
+    return { updatedAt: null, maxTraces: 50, traces: [] };
+  }
+}
+
+function clearLauncherDebugTraces() {
+  try {
+    const dataDir = path.dirname(SIDECAR_DEBUG_TRACES_PATH);
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    if (fs.existsSync(SIDECAR_DEBUG_DIR)) {
+      for (const f of fs.readdirSync(SIDECAR_DEBUG_DIR)) {
+        if (f.endsWith('.png')) {
+          try { fs.unlinkSync(path.join(SIDECAR_DEBUG_DIR, f)); } catch {}
+        }
+      }
+    }
+    const payload = JSON.stringify({ updatedAt: new Date().toISOString(), maxTraces: 50, traces: [] }, null, 2);
+    const tmpPath = `${SIDECAR_DEBUG_TRACES_PATH}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, SIDECAR_DEBUG_TRACES_PATH);
+  } catch {}
 }
 
 function getLocalLanIpv4List() {
@@ -1672,6 +1709,54 @@ function renderLauncherHtml() {
     .notice { border:1px solid var(--border); background:var(--surface); padding:10px 14px; border-radius:8px; font-size:12.5px; display:none; }
     .notice.show { display:block; }
     .banner-warn { border:1px solid rgba(251,191,36,0.35); background:rgba(251,191,36,0.07); border-radius:10px; padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12.5px; flex-wrap:wrap; }
+    .dbg-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .dbg-filters { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .dbg-layout { display:grid; grid-template-columns:340px minmax(0,1fr); gap:16px; align-items:start; min-width:0; }
+    .dbg-list-wrap { background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; display:flex; flex-direction:column; max-height:calc(100vh - 220px); }
+    .dbg-list-head { padding:10px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--muted); }
+    .dbg-list { overflow:auto; display:flex; flex-direction:column; }
+    .dbg-row { display:flex; gap:10px; padding:10px 12px; border:none; border-bottom:1px solid rgba(30,41,59,0.75); background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; width:100%; align-items:flex-start; }
+    .dbg-row:last-child { border-bottom:none; }
+    .dbg-row:hover { background:rgba(30,41,59,0.45); }
+    .dbg-row.active { background:#151d2b; box-shadow:inset 2px 0 0 var(--accent); }
+    .dbg-thumb { width:52px; height:68px; border-radius:6px; object-fit:cover; background:#070a10; border:1px solid var(--border); flex-shrink:0; }
+    .dbg-thumb-empty { width:52px; height:68px; border-radius:6px; background:#070a10; border:1px solid var(--border); display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:10px; flex-shrink:0; }
+    .dbg-row-body { min-width:0; flex:1; display:flex; flex-direction:column; gap:3px; }
+    .dbg-row-file { font-size:12px; font-weight:600; color:#f8fafc; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .dbg-row-meta { font-size:11.5px; color:var(--muted); line-height:1.4; }
+    .dbg-detail { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:18px; display:flex; flex-direction:column; gap:16px; min-width:0; }
+    .dbg-hero { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:16px; }
+    .dbg-preview-img { width:168px; max-height:240px; object-fit:contain; border-radius:8px; border:1px solid var(--border); background:#070a10; cursor:zoom-in; flex-shrink:0; }
+    .dbg-hero-meta { flex:1; min-width:240px; display:flex; flex-direction:column; gap:10px; }
+    .dbg-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px 14px; padding-top:8px; border-top:1px solid rgba(30,41,59,0.8); }
+    .dbg-metric-k { font-size:10.5px; text-transform:uppercase; letter-spacing:0.05em; color:var(--dim); }
+    .dbg-metric-v { font-size:12px; color:#e2e8f0; margin-top:2px; word-break:break-word; }
+    .dbg-section { border-top:1px solid var(--border); padding-top:14px; display:flex; flex-direction:column; gap:8px; }
+    .dbg-section:first-child { border-top:none; padding-top:0; }
+    .dbg-sec-title { font-size:12.5px; font-weight:600; color:#f8fafc; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    .dbg-code { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:11.5px; line-height:1.55; color:#e2e8f0; white-space:pre-wrap; word-break:break-word; margin:0; max-height:260px; overflow:auto; }
+    .dbg-table { width:100%; border-collapse:collapse; font-size:12px; }
+    .dbg-table th, .dbg-table td { text-align:left; padding:7px 8px; border-bottom:1px solid rgba(30,41,59,0.8); vertical-align:top; }
+    .dbg-table th { font-size:11px; text-transform:uppercase; letter-spacing:0.04em; color:var(--dim); font-weight:600; }
+    .dbg-qc-box { border-left:2px solid var(--warn); background:rgba(251,191,36,0.05); padding:10px 12px; border-radius:0 8px 8px 0; display:flex; flex-direction:column; gap:6px; font-size:12px; }
+    .dbg-qc-box.passed { border-left-color:var(--ok); background:rgba(52,211,153,0.05); }
+    .dbg-qc-box.failed { border-left-color:var(--err); background:rgba(251,113,133,0.05); }
+    .dbg-chain-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:8px 10px; background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+    details.dbg-details { border:1px solid var(--border); border-radius:8px; background:rgba(11,14,20,0.65); }
+    details.dbg-details summary { cursor:pointer; padding:9px 12px; font-size:12px; font-weight:600; color:#cbd5e1; user-select:none; }
+    details.dbg-details[open] summary { border-bottom:1px solid var(--border); }
+    .dbg-details-body { padding:10px 12px; display:flex; flex-direction:column; gap:10px; }
+    .dbg-kv { display:grid; grid-template-columns:160px minmax(0,1fr); gap:6px 12px; font-size:12px; }
+    .dbg-kv-k { color:var(--dim); }
+    .dbg-kv-v { color:#e2e8f0; word-break:break-word; }
+    .dbg-lightbox { position:fixed; inset:0; background:rgba(5,7,11,0.88); display:none; align-items:center; justify-content:center; padding:24px; z-index:9999; }
+    .dbg-lightbox.open { display:flex; }
+    .dbg-lightbox-inner { max-width:92vw; max-height:92vh; display:flex; flex-direction:column; gap:10px; align-items:center; }
+    .dbg-lightbox-inner img { max-width:90vw; max-height:82vh; border-radius:8px; border:1px solid #334155; background:#070a10; }
+    @media (max-width: 1120px) {
+      .dbg-layout { grid-template-columns:1fr; }
+      .dbg-list-wrap { max-height:360px; }
+    }
     @media (max-width: 920px) {
       .app-shell { grid-template-columns:1fr; }
       aside.sidebar { position:static; height:auto; border-right:none; border-bottom:1px solid var(--border); }
@@ -1693,6 +1778,10 @@ function renderLauncherHtml() {
           <button type="button" class="nav-btn" data-tab="diagnostics">
             <span>Ön-Kontrol Teşhis</span>
             <span id="nav-diag-count" class="nav-count"></span>
+          </button>
+          <button type="button" class="nav-btn" data-tab="debug">
+            <span>Hata Ayıklama</span>
+            <span id="nav-debug-count" class="nav-count" style="color:var(--accent);"></span>
           </button>
           <button type="button" class="nav-btn" data-tab="paths">
             <span>Yollar &amp; Kurulum</span>
@@ -1760,6 +1849,46 @@ function renderLauncherHtml() {
           <button type="button" id="recheck-diag-btn" class="btn btn-primary">Yeniden Tara</button>
         </div>
         <div id="diag-list" class="grid-2"></div>
+      </section>
+
+      <section id="tab-debug" class="tab-panel" style="display:none;flex-direction:column;gap:14px;">
+        <div class="top-bar">
+          <div>
+            <h1 class="page-title">Hata Ayıklama &amp; Prompt Müfettişi</h1>
+            <p class="page-desc">Görsel modele gönderilen her pozitif, negatif ve QC edit promptunu gerçek dosya adı, LLM/hardcode kırılımı ve referans slotlarıyla inceler (son 50 üretim).</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="dbg-refresh-btn" class="btn">Yenile</button>
+            <button type="button" id="dbg-clear-btn" class="btn btn-danger">Geçmişi Temizle</button>
+          </div>
+        </div>
+
+        <div class="dbg-toolbar">
+          <div class="dbg-filters">
+            <button type="button" class="btn btn-sm dbg-filter-btn active-tab" data-dbg-filter="all">Tümü</button>
+            <button type="button" class="btn btn-sm dbg-filter-btn" data-dbg-filter="scene">Sahne</button>
+            <button type="button" class="btn btn-sm dbg-filter-btn" data-dbg-filter="qc_edit">QC Edit / Revize</button>
+            <button type="button" class="btn btn-sm dbg-filter-btn" data-dbg-filter="card">Vücut / Kıyafet Kartı</button>
+            <button type="button" class="btn btn-sm dbg-filter-btn" data-dbg-filter="qc_fail">QC Hatalı</button>
+          </div>
+          <input id="dbg-search" class="input mono" style="max-width:300px;" placeholder="Dosya adı, karakter veya prompt ara..." />
+        </div>
+
+        <div class="dbg-layout">
+          <div class="dbg-list-wrap">
+            <div class="dbg-list-head">
+              <span>Üretim Zaman Çizelgesi</span>
+              <span id="dbg-list-count" class="mono">0 / 50</span>
+            </div>
+            <div id="dbg-timeline" class="dbg-list">
+              <div style="padding:18px;" class="muted">Yükleniyor...</div>
+            </div>
+          </div>
+
+          <div id="dbg-inspector" class="dbg-detail">
+            <div class="muted">İncelemek için sol zaman çizelgesinden bir görsel seçin.</div>
+          </div>
+        </div>
       </section>
 
       <section id="tab-paths" class="tab-panel" style="display:none;flex-direction:column;gap:16px;">
@@ -1858,6 +1987,7 @@ function renderLauncherHtml() {
       document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
       document.querySelectorAll('.tab-panel').forEach((p) => { p.style.display = p.id === 'tab-' + tabId ? 'flex' : 'none'; });
       if (tabId === 'diagnostics') loadDiagnostics();
+      if (tabId === 'debug') loadDebugTraces();
     }
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
@@ -2212,12 +2342,514 @@ function renderLauncherHtml() {
       }
     });
 
+    let debugTraces = [];
+    let selectedDebugId = '';
+    let debugFilter = 'all';
+    let debugSearchQuery = '';
+    let debugClearArmed = false;
+    let debugClearTimer = null;
+
+    function dbgKindLabel(kind) {
+      if (kind === 'qc_edit') return 'QC Edit';
+      if (kind === 'qc_retry') return 'QC Yeniden Çizim';
+      if (kind === 'body_sheet') return 'Vücut Kartı';
+      if (kind === 'outfit_sheet') return 'Kıyafet Kartı';
+      return 'Sahne';
+    }
+
+    function dbgTimeShort(iso) {
+      if (!iso) return '-';
+      try {
+        const d = new Date(iso);
+        return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      } catch {
+        return String(iso);
+      }
+    }
+
+    async function copyTextReliable(text, okMsg) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          notify(okMsg || 'Panoya kopyalandı.', 'ok');
+          return;
+        }
+      } catch {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        notify(okMsg || 'Panoya kopyalandı.', 'ok');
+      } catch (e) {
+        notify('Panoya kopyalanamadı: ' + (e.message || e), 'err');
+      }
+    }
+
+    function formatSingleTraceMarkdown(t) {
+      const FENCE = String.fromCharCode(96, 96, 96);
+      const wf = t.workflow || {};
+      const lines = [];
+      lines.push('### ' + (t.comfyFilename || t.savedAssetFilename || t.id) + ' (' + dbgKindLabel(t.kind) + ' · Deneme ' + (t.attempt || 1) + '/' + (t.totalAttempts || 1) + (t.selectedAsFinal ? ' · SEÇİLEN FİNAL' : '') + ')');
+      lines.push('- **Zaman / Süre:** ' + (t.createdAt || '-') + ' · ' + (t.durationMs ? (t.durationMs / 1000).toFixed(1) + 's' : '-'));
+      lines.push('- **Sohbet / Tur / Panel:** chat=' + (t.chatId || '-') + ' · tur=' + (t.turnNumber || 0) + (t.panelIndex ? ' · panel=' + t.panelIndex : '') + (t.characterName ? ' · karakter=' + t.characterName : '') + (t.outfitLabel ? ' · kıyafet=' + t.outfitLabel : ''));
+      if (t.savedAssetFilename && t.savedAssetFilename !== t.comfyFilename) {
+        lines.push('- **Kaydedilen Kart Dosyası:** ' + t.savedAssetFilename);
+      }
+      lines.push('- **Çözünürlük & Çerçeve:** ' + (t.width || 0) + 'x' + (t.height || 0) + (t.shotType ? ' · shot=' + t.shotType : '') + (t.cameraAngle ? ' · angle=' + t.cameraAngle : '') + (t.interactionMode ? ' · interaction=' + t.interactionMode : '') + (t.safetyTag ? ' · safety=' + t.safetyTag : ''));
+      lines.push('- **Motor & Örnekleme:** engine=' + (wf.engineMode || '-') + ' · encoder=' + (wf.encoderNode || '-') + ' · unet=' + (wf.unetName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' · shift=' + wf.auraFlowShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + (wf.refResolution ? ' · refRes=' + wf.refResolution : '') + (wf.useTurboLora ? ' · TurboLoRA=' + (wf.turboLoraName || 'ON') : ''));
+
+      if (Array.isArray(t.referenceSlots) && t.referenceSlots.length) {
+        lines.push('');
+        lines.push('#### Referans Slotları (<image1>..4)');
+        for (const r of t.referenceSlots) {
+          lines.push('- ' + r.slot + ': ' + (r.characterName || '-') + ' [' + (r.sourceType || '-') + '] -> ' + (r.filename || r.comfyInputName || '-'));
+        }
+      }
+
+      if (t.qcEditMeta) {
+        lines.push('');
+        lines.push('#### QC Direct Edit Kaynağı & Komutu');
+        lines.push('- **Düzenlenen Hatalı Görsel:** ' + (t.qcEditMeta.editedFromComfyFilename || '-'));
+        if (t.qcEditMeta.sourceScore !== null && t.qcEditMeta.sourceScore !== undefined) {
+          lines.push('- **Kaynak QC Skoru / Kusurlar:** ' + t.qcEditMeta.sourceScore + '/100 · ' + ((t.qcEditMeta.sourceDefects || []).join(', ') || 'yok'));
+        }
+        lines.push('- **VLM Ham Edit Komutu (edit_instruction_en):** ' + (t.qcEditMeta.vlmEditInstructionEn || '(boş — fallback kullanıldı)'));
+        lines.push('- **Modele Uygulanan Edit Komutu:** ' + (t.qcEditMeta.appliedEditInstructionEn || '-'));
+      }
+
+      if (t.qc && t.qc.enabled) {
+        lines.push('');
+        lines.push('#### VLM Kalite Kontrol Raporu');
+        lines.push('- **Sonuç:** ' + (t.qc.passed ? 'ONAYLANDI' : t.qc.skippedVisionError ? 'VLM ATLANDI' : 'REDDEDİLDİ') + ' · Skor: ' + (t.qc.score ?? 0) + '/' + (t.qc.threshold ?? 0) + ' (' + (t.qc.strictness || '-') + ') · Model: ' + (t.qc.modelUsed || '-'));
+        lines.push('- **Kişi Sayısı:** algılanan=' + (t.qc.personCountDetected ?? '-') + ' / beklenen=' + (t.qc.expectedPersonCount ?? '-'));
+        lines.push('- **Kusurlar:** ' + ((t.qc.defects || []).join(', ') || 'yok') + ((t.qc.blockingDefects || []).length ? ' · Engelleyici: ' + t.qc.blockingDefects.join(', ') : ''));
+        if (t.qc.summaryTr) lines.push('- **Özet (TR):** ' + t.qc.summaryTr);
+        if (t.qc.promptIssueEn) lines.push('- **Prompt Sorunu (EN):** ' + t.qc.promptIssueEn);
+        if (t.qc.editInstructionEn) lines.push('- **Sonraki QC Edit Komutu (edit_instruction_en):** ' + t.qc.editInstructionEn);
+        if (t.qc.correctedSceneLayoutEn) lines.push('- **Anima Rewrite (corrected_scene_layout_en):** ' + t.qc.correctedSceneLayoutEn);
+      }
+
+      lines.push('');
+      lines.push('#### Modele Gönderilen NİHAİ Pozitif Prompt (' + (t.positiveCharCount || 0) + ' kar / ~' + (t.approxPositiveTokens || 0) + ' tok)');
+      lines.push(FENCE + 'text');
+      lines.push(t.finalPositivePrompt || '');
+      lines.push(FENCE);
+
+      lines.push('');
+      lines.push('#### Modele Gönderilen NİHAİ Negatif Prompt (' + (t.negativeTagCount || 0) + ' etiket)');
+      lines.push(FENCE + 'text');
+      lines.push(t.finalNegativePrompt || '(boş)');
+      lines.push(FENCE);
+      if (t.compiledNegativePrompt && t.compiledNegativePrompt.trim() !== (t.finalNegativePrompt || '').trim()) {
+        lines.push('*(Not: Turbo LoRA nedeniyle ComfyUI\\'ye boş negatif gitti; derlenen tam negatif prompt aşağıdadır:)*');
+        lines.push(FENCE + 'text');
+        lines.push(t.compiledNegativePrompt);
+        lines.push(FENCE);
+      }
+
+      if (t.promptBreakdown) {
+        lines.push('');
+        lines.push('#### Prompt Kaynak Ayrıştırması (LLM vs Hardcode)');
+        lines.push(FENCE + 'json');
+        lines.push(JSON.stringify(t.promptBreakdown, null, 2));
+        lines.push(FENCE);
+      }
+
+      if (t.storyContext && (t.storyContext.userMessageExcerpt || t.storyContext.assistantMessageExcerpt)) {
+        lines.push('');
+        lines.push('#### Hikaye Bağlamı (' + (t.storyContext.sourceAction || '-') + ')');
+        if (t.storyContext.userMessageExcerpt) lines.push('- **Kullanıcı:** ' + t.storyContext.userMessageExcerpt);
+        if (t.storyContext.assistantMessageExcerpt) lines.push('- **Asistan:** ' + t.storyContext.assistantMessageExcerpt);
+      }
+
+      return lines.join('\\n');
+    }
+
+    function buildAiEvidenceBundle(trace, includeChain) {
+      const chain = includeChain && trace.traceGroupId
+        ? debugTraces
+            .filter((x) => x.traceGroupId === trace.traceGroupId)
+            .slice()
+            .sort((a, b) => (a.attempt || 0) - (b.attempt || 0))
+        : [trace];
+      const header = [
+        '# Webtoon RPG Studio — AI Hata Kanıt Paketi',
+        '- **Kapsam:** ' + (chain.length > 1 ? 'Tam QC Deneme Zinciri (' + chain.length + ' deneme)' : 'Tekil Görsel Üretimi'),
+        '- **Dışa Aktarım:** ' + new Date().toISOString(),
+        '',
+      ];
+      return header.join('\\n') + chain.map(formatSingleTraceMarkdown).join('\\n\\n---\\n\\n');
+    }
+
+    function downloadDebugJson(trace, includeChain) {
+      const chain = includeChain && trace.traceGroupId
+        ? debugTraces.filter((x) => x.traceGroupId === trace.traceGroupId).slice().sort((a, b) => (a.attempt || 0) - (b.attempt || 0))
+        : [trace];
+      const payload = chain.length > 1 ? { traceGroupId: trace.traceGroupId, attempts: chain } : trace;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const baseName = (trace.comfyFilename || trace.savedAssetFilename || trace.id || 'debug-trace').replace(/\\.png$/i, '');
+      a.href = url;
+      a.download = baseName + (chain.length > 1 ? '_qc_chain' : '') + '_evidence.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify('JSON kanıt dosyası indirildi.', 'ok');
+    }
+
+    function getFilteredDebugTraces() {
+      const q = debugSearchQuery.trim().toLowerCase();
+      return debugTraces.filter((t) => {
+        if (debugFilter === 'scene' && t.kind !== 'scene') return false;
+        if (debugFilter === 'qc_edit' && t.kind !== 'qc_edit' && t.kind !== 'qc_retry') return false;
+        if (debugFilter === 'card' && t.kind !== 'body_sheet' && t.kind !== 'outfit_sheet') return false;
+        if (debugFilter === 'qc_fail' && !(t.qc && t.qc.enabled && !t.qc.passed && !t.qc.skippedVisionError)) return false;
+        if (q) {
+          const hay = [
+            t.comfyFilename,
+            t.savedAssetFilename,
+            t.characterName,
+            t.outfitLabel,
+            t.chatId,
+            t.finalPositivePrompt,
+            t.finalNegativePrompt,
+            t.qc?.summaryTr,
+            t.qc?.editInstructionEn,
+            t.qcEditMeta?.appliedEditInstructionEn,
+          ].filter(Boolean).join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderDebugTimeline() {
+      const listEl = document.getElementById('dbg-timeline');
+      const countEl = document.getElementById('dbg-list-count');
+      const navBadge = document.getElementById('nav-debug-count');
+      if (navBadge) navBadge.textContent = debugTraces.length ? String(debugTraces.length) : '';
+      const filtered = getFilteredDebugTraces();
+      if (countEl) countEl.textContent = filtered.length + ' / ' + debugTraces.length;
+
+      if (!debugTraces.length) {
+        listEl.innerHTML = '<div style="padding:20px;display:flex;flex-direction:column;gap:8px;">' +
+          '<strong style="font-size:13px;">Henüz kaydedilmiş görsel üretimi yok</strong>' +
+          '<span class="muted">SillyTavern üzerinden ilk sahne veya karakter kartı üretildiğinde tüm pozitif/negatif promptlar ve QC denemeleri burada otomatik listelenir.</span>' +
+        '</div>';
+        document.getElementById('dbg-inspector').innerHTML = '<div class="muted">Kayıt oluştuğunda dosya adı, referans slotları, LLM/hardcode kırılımı ve QC edit promptları burada görünecek.</div>';
+        return;
+      }
+
+      if (!filtered.length) {
+        listEl.innerHTML = '<div style="padding:18px;display:flex;flex-direction:column;gap:8px;">' +
+          '<span class="muted">Aktif filtre veya arama ile eşleşen kayıt bulunamadı.</span>' +
+          '<button type="button" id="dbg-reset-filters" class="btn btn-sm" style="align-self:flex-start;">Filtreyi Sıfırla</button>' +
+        '</div>';
+        document.getElementById('dbg-reset-filters')?.addEventListener('click', () => {
+          debugFilter = 'all';
+          debugSearchQuery = '';
+          const si = document.getElementById('dbg-search');
+          if (si) si.value = '';
+          document.querySelectorAll('.dbg-filter-btn').forEach((b) => b.classList.toggle('active-tab', b.dataset.dbgFilter === 'all'));
+          renderDebugTimeline();
+        });
+        return;
+      }
+
+      if (!selectedDebugId || !filtered.some((x) => x.id === selectedDebugId)) {
+        selectedDebugId = filtered[0].id;
+      }
+
+      listEl.innerHTML = filtered.map((t) => {
+        const displayFile = t.comfyFilename || t.savedAssetFilename || t.id;
+        const imgUrl = t.previewImageFile ? '/api/debug/image/' + encodeURIComponent(t.previewImageFile) : '';
+        let qcPart = '';
+        if (t.qc && t.qc.enabled) {
+          const cls = t.qc.passed ? 'ok-txt' : t.qc.skippedVisionError ? 'warn-txt' : 'err-txt';
+          qcPart = ' · <span class="' + cls + ' mono">QC ' + (t.qc.score ?? 0) + '/' + (t.qc.threshold ?? 0) + '</span>';
+        }
+        const attemptPart = (t.totalAttempts || 1) > 1 ? ' · Deneme ' + (t.attempt || 1) + '/' + t.totalAttempts : '';
+        const finalMark = t.selectedAsFinal && (t.totalAttempts || 1) > 1 ? ' · <span class="ok-txt">Final</span>' : '';
+        const kindTone = t.kind === 'qc_edit' || t.kind === 'qc_retry' ? 'warn-txt' : (t.kind === 'body_sheet' || t.kind === 'outfit_sheet') ? 'muted' : '';
+        return '<button type="button" class="dbg-row' + (t.id === selectedDebugId ? ' active' : '') + '" data-dbg-id="' + esc(t.id) + '">' +
+          (imgUrl
+            ? '<img class="dbg-thumb" src="' + imgUrl + '" alt="" loading="lazy" />'
+            : '<div class="dbg-thumb-empty mono">PNG</div>') +
+          '<div class="dbg-row-body">' +
+            '<div class="dbg-row-file mono" title="' + esc(displayFile) + '">' + esc(displayFile) + '</div>' +
+            '<div class="dbg-row-meta"><span class="' + kindTone + '">' + esc(dbgKindLabel(t.kind)) + '</span>' + attemptPart + qcPart + finalMark + '</div>' +
+            '<div class="dim mono">' + esc(dbgTimeShort(t.createdAt)) + (t.turnNumber ? ' · T' + t.turnNumber : '') + (t.characterName ? ' · ' + esc(t.characterName) : '') + '</div>' +
+          '</div>' +
+        '</button>';
+      }).join('');
+
+      listEl.querySelectorAll('.dbg-row').forEach((row) => {
+        row.addEventListener('click', () => {
+          selectedDebugId = row.dataset.dbgId || '';
+          renderDebugTimeline();
+        });
+      });
+
+      const activeTrace = filtered.find((x) => x.id === selectedDebugId) || filtered[0];
+      renderDebugInspector(activeTrace);
+    }
+
+    function openDebugLightbox(imgUrl, caption) {
+      const lb = document.getElementById('dbg-lightbox');
+      const img = document.getElementById('dbg-lightbox-img');
+      const cap = document.getElementById('dbg-lightbox-cap');
+      if (!lb || !img) return;
+      img.src = imgUrl;
+      if (cap) cap.textContent = caption || '';
+      lb.classList.add('open');
+    }
+
+    function closeDebugLightbox() {
+      const lb = document.getElementById('dbg-lightbox');
+      if (lb) lb.classList.remove('open');
+    }
+
+    function renderDebugInspector(t) {
+      const host = document.getElementById('dbg-inspector');
+      if (!t) {
+        host.innerHTML = '<div class="muted">İncelemek için bir kayıt seçin.</div>';
+        return;
+      }
+
+      const wf = t.workflow || {};
+      const displayFile = t.comfyFilename || t.savedAssetFilename || t.id;
+      const imgUrl = t.previewImageFile ? '/api/debug/image/' + encodeURIComponent(t.previewImageFile) : '';
+      const chain = t.traceGroupId
+        ? debugTraces.filter((x) => x.traceGroupId === t.traceGroupId).slice().sort((a, b) => (a.attempt || 0) - (b.attempt || 0))
+        : [t];
+
+      let chainHtml = '';
+      if (chain.length > 1) {
+        chainHtml = '<div class="dbg-chain-bar">' +
+          '<span class="dim">Aynı Sahne Deneme Zinciri:</span>' +
+          chain.map((c) => {
+            const label = 'Deneme ' + (c.attempt || 1) + ' (' + dbgKindLabel(c.kind) + (c.qc && c.qc.enabled ? ' · ' + c.qc.score + 'p' : '') + (c.selectedAsFinal ? ' · Final' : '') + ')';
+            return '<button type="button" class="btn btn-sm dbg-chain-pick' + (c.id === t.id ? ' active-tab' : '') + '" data-pick-id="' + esc(c.id) + '">' + esc(label) + '</button>';
+          }).join('') +
+        '</div>';
+      }
+
+      let refHtml = '';
+      if (Array.isArray(t.referenceSlots) && t.referenceSlots.length) {
+        refHtml = '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>Referans Slot Eşlemesi (&lt;image1&gt;..4)</span><span class="dim mono">' + t.referenceSlots.length + ' slot</span></div>' +
+          '<table class="dbg-table mono"><thead><tr><th>Slot</th><th>Karakter / Rol</th><th>Kaynak Türü</th><th>Dosya Adı</th></tr></thead><tbody>' +
+          t.referenceSlots.map((r) => '<tr><td>' + esc(r.slot) + '</td><td>' + esc(r.characterName || '-') + '</td><td class="muted">' + esc(r.sourceType || '-') + '</td><td>' + esc(r.filename || r.comfyInputName || '-') + '</td></tr>').join('') +
+          '</tbody></table>' +
+        '</div>';
+      }
+
+      let qcEditHtml = '';
+      if (t.qcEditMeta) {
+        qcEditHtml = '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>QC Direct Edit (Qwen Doğrudan Görsel Düzeltme)</span><span class="warn-txt mono">Kaynak: ' + esc(t.qcEditMeta.editedFromComfyFilename || '-') + '</span></div>' +
+          '<div class="dbg-qc-box">' +
+            '<div><strong>VLM Ham Edit Komutu (edit_instruction_en):</strong> <span class="mono">' + esc(t.qcEditMeta.vlmEditInstructionEn || '(boş — otomatik fallback kullanıldı)') + '</span></div>' +
+            '<div><strong>Qwen\\'e Gömülen Düzeltme Cümlesi:</strong> <span class="mono">' + esc(t.qcEditMeta.appliedEditInstructionEn || '-') + '</span></div>' +
+            (t.qcEditMeta.sourceDefects && t.qcEditMeta.sourceDefects.length ? '<div class="muted">Kaynak Kusurlar: <span class="mono">' + esc(t.qcEditMeta.sourceDefects.join(', ')) + '</span> (Önceki Skor: ' + esc(String(t.qcEditMeta.sourceScore ?? '-')) + ')</div>' : '') +
+          '</div>' +
+        '</div>';
+      }
+
+      let qcReportHtml = '';
+      if (t.qc && t.qc.enabled) {
+        const boxCls = t.qc.passed ? 'passed' : t.qc.skippedVisionError ? '' : 'failed';
+        const statusTxt = t.qc.passed ? 'ONAYLANDI' : t.qc.skippedVisionError ? 'VLM ATLANDI' : 'REDDEDİLDİ';
+        qcReportHtml = '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>VLM Kalite Kontrol Raporu</span><span class="mono ' + (t.qc.passed ? 'ok-txt' : t.qc.skippedVisionError ? 'warn-txt' : 'err-txt') + '">' + statusTxt + ' · ' + esc(String(t.qc.score ?? 0)) + '/' + esc(String(t.qc.threshold ?? 0)) + ' (' + esc(t.qc.strictness || '-') + ')</span></div>' +
+          '<div class="dbg-qc-box ' + boxCls + '">' +
+            '<div class="mono">Model: ' + esc(t.qc.modelUsed || '-') + ' · Algılanan Kişi: ' + esc(String(t.qc.personCountDetected ?? '-')) + ' / Beklenen: ' + esc(String(t.qc.expectedPersonCount ?? '-')) + '</div>' +
+            (t.qc.summaryTr ? '<div><strong>Özet:</strong> ' + esc(t.qc.summaryTr) + '</div>' : '') +
+            '<div><strong>Kusurlar:</strong> <span class="mono">' + esc((t.qc.defects || []).join(', ') || 'Yok') + '</span>' + ((t.qc.blockingDefects || []).length ? ' · <span class="err-txt mono">Engelleyici: ' + esc(t.qc.blockingDefects.join(', ')) + '</span>' : '') + '</div>' +
+            (t.qc.promptIssueEn ? '<div><strong>Prompt Sorunu:</strong> <span class="mono">' + esc(t.qc.promptIssueEn) + '</span></div>' : '') +
+            (t.qc.editInstructionEn ? '<div><strong>Sonraki Revize İçin Üretilen QC Edit Promptu (EN):</strong><pre class="dbg-code mono" style="margin-top:6px;">' + esc(t.qc.editInstructionEn) + '</pre></div>' : '') +
+            (t.qc.correctedSceneLayoutEn ? '<div><strong>Anima Rewrite Layout:</strong><pre class="dbg-code mono" style="margin-top:6px;">' + esc(t.qc.correctedSceneLayoutEn) + '</pre></div>' : '') +
+          '</div>' +
+        '</div>';
+      }
+
+      const turboBlankNegNote = t.compiledNegativePrompt && t.compiledNegativePrompt.trim() !== (t.finalNegativePrompt || '').trim()
+        ? '<div class="warn-txt" style="font-size:11.5px;">Not: Turbo LoRA aktif olduğu için ComfyUI\\'ye boş negatif prompt gitti. Aşağıda derlenen tam negatif prompt da saklanmıştır.</div>' +
+          '<pre class="dbg-code mono">' + esc(t.compiledNegativePrompt) + '</pre>'
+        : '';
+
+      let breakdownHtml = '';
+      if (t.promptBreakdown) {
+        const pb = t.promptBreakdown;
+        const hc = pb.hardcodedSegments || {};
+        const nl = pb.negativeLayers || {};
+        const hcRows = Object.entries(hc).filter(([, v]) => Boolean(v)).map(([k, v]) => '<div class="dbg-kv-k mono">' + esc(k) + '</div><div class="dbg-kv-v mono">' + esc(String(v)) + '</div>').join('');
+        const nlRows = Object.entries(nl).filter(([, v]) => Boolean(v)).map(([k, v]) => '<div class="dbg-kv-k mono">' + esc(k) + '</div><div class="dbg-kv-v mono">' + esc(String(v)) + '</div>').join('');
+        const llmObj = pb.llmSceneRaw || pb.llmInputs || null;
+        breakdownHtml = '<div class="dbg-section">' +
+          '<details class="dbg-details">' +
+            '<summary>Prompt Kaynak Ayrıştırması — LLM Ham Çıktısı vs. Hardcode / Sistem Katmanları</summary>' +
+            '<div class="dbg-details-body">' +
+              (hcRows ? '<div><div class="muted" style="margin-bottom:6px;">Hardcode / Sistem Pozitif Parçaları</div><div class="dbg-kv">' + hcRows + '</div></div>' : '') +
+              (nlRows ? '<div><div class="muted" style="margin-bottom:6px;">Negatif Prompt Alt Katmanları</div><div class="dbg-kv">' + nlRows + '</div></div>' : '') +
+              (llmObj ? '<div><div class="muted" style="margin-bottom:6px;">LLM Ham Girdisi (JSON)</div><pre class="dbg-code mono">' + esc(JSON.stringify(llmObj, null, 2)) + '</pre></div>' : '') +
+              (Array.isArray(pb.activeCharacters) && pb.activeCharacters.length ? '<div><div class="muted" style="margin-bottom:6px;">Aktif Karakter Kayıtları</div><pre class="dbg-code mono">' + esc(JSON.stringify(pb.activeCharacters, null, 2)) + '</pre></div>' : '') +
+            '</div>' +
+          '</details>' +
+        '</div>';
+      }
+
+      let storyHtml = '';
+      if (t.storyContext && (t.storyContext.userMessageExcerpt || t.storyContext.assistantMessageExcerpt)) {
+        storyHtml = '<div class="dbg-section">' +
+          '<details class="dbg-details">' +
+            '<summary>Hikaye Bağlamı (' + esc(t.storyContext.sourceAction || 'turn') + ')</summary>' +
+            '<div class="dbg-details-body">' +
+              (t.storyContext.userMessageExcerpt ? '<div><div class="dim">Kullanıcı Mesajı</div><pre class="dbg-code">' + esc(t.storyContext.userMessageExcerpt) + '</pre></div>' : '') +
+              (t.storyContext.assistantMessageExcerpt ? '<div><div class="dim">Asistan Hikayesi</div><pre class="dbg-code">' + esc(t.storyContext.assistantMessageExcerpt) + '</pre></div>' : '') +
+            '</div>' +
+          '</details>' +
+        '</div>';
+      }
+
+      host.innerHTML =
+        chainHtml +
+        '<div class="dbg-hero">' +
+          (imgUrl ? '<img id="dbg-hero-img" class="dbg-preview-img" src="' + imgUrl + '" alt="' + esc(displayFile) + '" title="Tam boy görmek için tıklayın" />' : '') +
+          '<div class="dbg-hero-meta">' +
+            '<div class="row-between">' +
+              '<div>' +
+                '<div class="mono" style="font-size:15px;font-weight:700;color:#fff;">' + esc(displayFile) + '</div>' +
+                '<div class="muted" style="margin-top:3px;">' + esc(dbgKindLabel(t.kind)) + ' · Tur ' + esc(String(t.turnNumber || 0)) + (t.panelIndex ? ' · Panel ' + t.panelIndex : '') + ' · Deneme ' + esc(String(t.attempt || 1)) + '/' + esc(String(t.totalAttempts || 1)) + (t.characterName ? ' · ' + esc(t.characterName) : '') + (t.outfitLabel ? ' (' + esc(t.outfitLabel) + ')' : '') + '</div>' +
+                (t.savedAssetFilename && t.savedAssetFilename !== displayFile ? '<div class="dim mono" style="margin-top:2px;">Disk Kartı: ' + esc(t.savedAssetFilename) + '</div>' : '') +
+              '</div>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+                '<button type="button" id="dbg-copy-bundle-btn" class="btn btn-primary btn-sm">AI Kanıt Paketi Kopyala</button>' +
+                (chain.length > 1 ? '<button type="button" id="dbg-copy-chain-btn" class="btn btn-sm">Tüm QC Zincirini Kopyala (' + chain.length + ')</button>' : '') +
+                '<button type="button" id="dbg-dl-json-btn" class="btn btn-sm">JSON İndir</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="dbg-metrics mono">' +
+              '<div><div class="dbg-metric-k">Çözünürlük</div><div class="dbg-metric-v">' + esc(String(t.width || 0)) + ' × ' + esc(String(t.height || 0)) + '</div></div>' +
+              '<div><div class="dbg-metric-k">Süre</div><div class="dbg-metric-v">' + (t.durationMs ? (t.durationMs / 1000).toFixed(1) + ' sn' : '-') + '</div></div>' +
+              '<div><div class="dbg-metric-k">Seed</div><div class="dbg-metric-v">' + esc(String(wf.seed ?? '-')) + '</div></div>' +
+              '<div><div class="dbg-metric-k">Steps / CFG / Shift</div><div class="dbg-metric-v">' + esc(String(wf.steps ?? '-')) + ' / ' + esc(String(wf.cfg ?? '-')) + (wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' / ' + wf.auraFlowShift : '') + '</div></div>' +
+              '<div><div class="dbg-metric-k">Sampler / Sched</div><div class="dbg-metric-v">' + esc((wf.samplerName || '-') + ' · ' + (wf.scheduler || '-')) + '</div></div>' +
+              '<div><div class="dbg-metric-k">Motor / RefRes</div><div class="dbg-metric-v">' + esc((wf.engineMode || '-') + (wf.refResolution ? ' · ' + wf.refResolution + 'px' : '') + (wf.useTurboLora ? ' · Turbo' : '')) + '</div></div>' +
+              (t.shotType || t.cameraAngle ? '<div><div class="dbg-metric-k">Çerçeve / Açı</div><div class="dbg-metric-v">' + esc((t.shotType || '-') + ' · ' + (t.cameraAngle || '-')) + '</div></div>' : '') +
+              '<div><div class="dbg-metric-k">Saat</div><div class="dbg-metric-v">' + esc(dbgTimeShort(t.createdAt)) + '</div></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        refHtml +
+        qcEditHtml +
+        qcReportHtml +
+        '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>Nihai Pozitif Prompt (Modele Birebir Giden)</span><div style="display:flex;gap:8px;align-items:center;"><span class="dim mono">' + esc(String(t.positiveCharCount || 0)) + ' kar · ~' + esc(String(t.approxPositiveTokens || 0)) + ' tok</span><button type="button" id="dbg-copy-pos-btn" class="btn btn-sm">Kopyala</button></div></div>' +
+          '<pre class="dbg-code mono">' + esc(t.finalPositivePrompt || '(boş)') + '</pre>' +
+        '</div>' +
+        '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>Nihai Negatif Prompt (Modele Birebir Giden)</span><div style="display:flex;gap:8px;align-items:center;"><span class="dim mono">' + esc(String(t.negativeTagCount || 0)) + ' etiket</span><button type="button" id="dbg-copy-neg-btn" class="btn btn-sm">Kopyala</button></div></div>' +
+          '<pre class="dbg-code mono">' + esc(t.finalNegativePrompt || '(boş)') + '</pre>' +
+          turboBlankNegNote +
+        '</div>' +
+        breakdownHtml +
+        storyHtml;
+
+      document.getElementById('dbg-hero-img')?.addEventListener('click', () => openDebugLightbox(imgUrl, displayFile));
+      document.getElementById('dbg-copy-bundle-btn')?.addEventListener('click', () => copyTextReliable(buildAiEvidenceBundle(t, false), 'AI Kanıt Paketi panoya kopyalandı.'));
+      document.getElementById('dbg-copy-chain-btn')?.addEventListener('click', () => copyTextReliable(buildAiEvidenceBundle(t, true), 'Tüm QC deneme zinciri AI Kanıt Paketi olarak kopyalandı.'));
+      document.getElementById('dbg-dl-json-btn')?.addEventListener('click', () => downloadDebugJson(t, chain.length > 1));
+      document.getElementById('dbg-copy-pos-btn')?.addEventListener('click', () => copyTextReliable(t.finalPositivePrompt || '', 'Pozitif prompt kopyalandı.'));
+      document.getElementById('dbg-copy-neg-btn')?.addEventListener('click', () => copyTextReliable(t.finalNegativePrompt || t.compiledNegativePrompt || '', 'Negatif prompt kopyalandı.'));
+      host.querySelectorAll('.dbg-chain-pick').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedDebugId = btn.dataset.pickId || '';
+          renderDebugTimeline();
+        });
+      });
+    }
+
+    async function loadDebugTraces(showFeedback) {
+      try {
+        const res = await api('/api/debug/traces');
+        debugTraces = Array.isArray(res.traces) ? res.traces : [];
+        renderDebugTimeline();
+        if (showFeedback) notify('Hata ayıklama kayıtları yenilendi (' + debugTraces.length + ' kayıt).', 'ok');
+      } catch (e) {
+        notify('Hata ayıklama kayıtları okunamadı: ' + (e.message || e), 'err');
+      }
+    }
+
+    document.querySelectorAll('.dbg-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        debugFilter = btn.dataset.dbgFilter || 'all';
+        document.querySelectorAll('.dbg-filter-btn').forEach((b) => b.classList.toggle('active-tab', b === btn));
+        renderDebugTimeline();
+      });
+    });
+
+    document.getElementById('dbg-search')?.addEventListener('input', (e) => {
+      debugSearchQuery = e.target.value || '';
+      renderDebugTimeline();
+    });
+
+    document.getElementById('dbg-refresh-btn')?.addEventListener('click', () => loadDebugTraces(true));
+
+    document.getElementById('dbg-clear-btn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('dbg-clear-btn');
+      if (!debugClearArmed) {
+        debugClearArmed = true;
+        if (btn) btn.textContent = 'Emin misiniz? Tekrar Tıkla';
+        clearTimeout(debugClearTimer);
+        debugClearTimer = setTimeout(() => {
+          debugClearArmed = false;
+          if (btn) btn.textContent = 'Geçmişi Temizle';
+        }, 4200);
+        return;
+      }
+      debugClearArmed = false;
+      clearTimeout(debugClearTimer);
+      if (btn) btn.textContent = 'Geçmişi Temizle';
+      try {
+        await api('/api/debug/clear', 'POST', {});
+        debugTraces = [];
+        selectedDebugId = '';
+        renderDebugTimeline();
+        notify('Tüm hata ayıklama kayıtları ve önizlemeleri temizlendi.', 'ok');
+      } catch (e) {
+        notify('Temizleme başarısız: ' + (e.message || e), 'err');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeDebugLightbox();
+    });
+
     loadConfigIntoForms().then(() => {
       refreshProcessStatus();
       loadDiagnostics();
+      loadDebugTraces(false);
     });
     setInterval(refreshProcessStatus, 2500);
   </script>
+  <div id="dbg-lightbox" class="dbg-lightbox" onclick="if(event.target===this)closeDebugLightbox()">
+    <div class="dbg-lightbox-inner">
+      <div class="row-between" style="width:100%;">
+        <span id="dbg-lightbox-cap" class="mono" style="color:#f8fafc;font-size:13px;"></span>
+        <button type="button" class="btn btn-sm" onclick="closeDebugLightbox()">Kapat (ESC)</button>
+      </div>
+      <img id="dbg-lightbox-img" src="" alt="" />
+    </div>
+  </div>
 </body>
 </html>`;
 }
@@ -2251,6 +2883,42 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/api/config' && req.method === 'GET') {
       sendJson(res, 200, { config: readLauncherConfig() });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/debug/traces' && req.method === 'GET') {
+      const data = readLauncherDebugTraces();
+      sendJson(res, 200, { ok: true, count: data.traces.length, maxTraces: data.maxTraces, updatedAt: data.updatedAt, traces: data.traces });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith('/api/debug/image/') && req.method === 'GET') {
+      const rawName = decodeURIComponent(reqUrl.pathname.slice('/api/debug/image/'.length));
+      const safeFile = path.basename(rawName);
+      if (!safeFile || !safeFile.endsWith('.png')) {
+        sendJson(res, 400, { error: 'Geçersiz dosya adı' });
+        return;
+      }
+      const dbgPath = path.join(SIDECAR_DEBUG_DIR, safeFile);
+      const refPath = path.join(SIDECAR_REFS_DIR, safeFile);
+      const fullPath = fs.existsSync(dbgPath) ? dbgPath : fs.existsSync(refPath) ? refPath : '';
+      if (!fullPath) {
+        sendJson(res, 404, { error: 'Önizleme bulunamadı' });
+        return;
+      }
+      const buf = fs.readFileSync(fullPath);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'Content-Length': String(buf.length),
+      });
+      res.end(buf);
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/debug/clear' && req.method === 'POST') {
+      clearLauncherDebugTraces();
+      sendJson(res, 200, { ok: true, count: 0 });
       return;
     }
 
