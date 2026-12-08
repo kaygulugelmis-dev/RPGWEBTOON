@@ -1,8 +1,8 @@
 {
-  "version": "6.6.1",
+  "version": "6.7.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.6.1: Dikey Webtoon Kadraj Oranı ve Kalıcı GitHub Token Entegrasyonu — 2, 3 ve 4 karakterli sahnelerde aspectMode kontrolünden önce yatay geniş kanvas boyutlarının (1280x832 / 1344x832) devreye girmesi engellendi; dikey Webtoon modunda (vertical_webtoon) 1 karakterde 768x1152, 2 karakterde 832x1216, 3 karakterde 832x1216, 4 karakterde 896x1280 dikey manhwa oranları (height > width) kesin kılındı ve landscape_16_9 seçeneği eklendi; kullanıcının GitHub API token'ı (entegre token) sunucuya ve web arayüzüne kalıcı olarak entegre edilerek tek tıkla doğrudan push sağlandı."
+  "notes": "v6.7.0: Çok Karakterli Sahnelerde Klonlama ve Kıyafet Karışmasını Önleyen Derin Mimari Revizyon (Qwen-Image-2.1 & Anima) — (1) Anima modunda referans görselleri 2 karakterle sınırlayan rawEntries.slice(0, 2) hatası giderilerek 4 karaktere kadar zincirleme ImageStitch (24px beyaz ayraçlı) desteği eklendi, Anima global CLIP promptundaki tüm kıyafetlerin birbirine karışmasına yol açan uzun gardırop dökümü kaldırılıp panel konum eşlemeli kompakt çapa sistemine geçildi ve AnimaRefAdapter ağırlıkları (refGuidanceIntact: 3.5, refStrengthIntact: 0.72, refEnd: 0.60) güçlendirildi; (2) Qwen-Image-2.1 çoklu referans modunda yüksek CFG (4.2-4.5) nedeniyle baskın referansın diğer karakterlerin üzerine kopyalanmasını önlemek için çoklu referans CFG değeri 3.2-3.5 aralığına çekildi, ModelSamplingAuraFlow shift değeri 3+ karakterde 3.4'e (2 karakterde 3.2'ye) yükseltildi ve referans çözünürlüğü 512px'ten 640/576px'e çıkarıldı; (3) İki karakterde ortak olan tür etiketlerinin ('cat ears' vb.) bireysel çapalarda tekrarlanarak cross-attention birleşmesi yaratması engellendi, her karaktere özel 'Identity & Outfit Separation Lock' eklendi, poz/bakış cümlelerindeki gruplu ifadeler ('both looking' -> 'each looking') ayrıştırılıp karakter adlarına doğrudan (<imageN>, saç rengi) bağlandı ve QC tekrar denemelerinde referans sırası rotasyonu aktif edildi."
 }

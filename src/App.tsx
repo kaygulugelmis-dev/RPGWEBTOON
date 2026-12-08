@@ -120,7 +120,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.6.1 (0.0.0.0 Ağ Desteği, ComfyUI VRAM Rezervli Başlatma & Otomatik Yeniden Başlatma · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.7.0 (0.0.0.0 Ağ Desteği, ComfyUI VRAM Rezervli Başlatma & Otomatik Yeniden Başlatma · :3848)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.6.1 (Dikey Webtoon Kadraj Garantisi, VRAM Sızıntı Koruması, VLM Kalite Kontrol Motoru & Katı Rubrik · :3847)',
+    role: 'Yerel Sidecar v6.7.0 (Anti-Klon & Kıyafet Ayrıştırma Motoru, Anima 4-Karakter ImageStitch, Qwen CFG 3.2/3.5 & AuraFlow Shift · :3847)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.6.1 (:3847)',
+    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.7.0 (:3847)',
     changed: true,
   },
   {
@@ -1317,7 +1317,7 @@ export default function App() {
                       ✓ Entegre Token Aktif
                     </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v6.6.1
+                      v6.7.0
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1373,7 +1373,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v6.6.1 — Dikey Webtoon kadraj & GitHub token"
+                      placeholder="Release v6.7.0 — Anti-klon & kıyafet ayrıştırma motoru"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1394,7 +1394,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v6.6.1)
+                          GitHub&apos;a Pushla (v6.7.0)
                         </>
                       )}
                     </button>
@@ -2263,9 +2263,9 @@ export default function App() {
                           setConfig({
                             ...config,
                             useTurboLora: on,
-                            steps: on ? 8 : 28,
-                            refSheetSteps: on ? 8 : 24,
-                            cfg: on ? 1.0 : 4.5,
+                            steps: on ? 8 : 30,
+                            refSheetSteps: on ? 8 : 26,
+                            cfg: on ? 1.0 : 3.6,
                           });
                         }}
                       />
@@ -2282,7 +2282,7 @@ export default function App() {
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
                     <p className="text-[11px] text-slate-500">
-                      Varsayılan mod Standart 28 adım / CFG 4.5 (negatif prompt tam aktif, çoklu karakterde otomatik 24 adım / CFG 4.2). Hız için 8-Adım Turbo LoRA açılabilir.
+                      Varsayılan mod Standart 30 adım / CFG 3.6 (çoklu karakterde otomatik CFG 3.2–3.5 ve AuraFlow shift 3.2–3.4 ile klonlama ve kıyafet karışmasını önler). Hız için 8-Adım Turbo LoRA açılabilir.
                     </p>
                   </div>
 

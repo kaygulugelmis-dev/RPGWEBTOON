@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.6.1';
+  return '6.7.0';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -81,18 +81,18 @@ const DEFAULT_CONFIG = {
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 28,
+  steps: 30,
   refSheetSteps: 24,
-  cfg: 4.5,
+  cfg: 3.6,
   samplerName: 'euler',
   scheduler: 'simple',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
-  refGuidanceIntact: 2.6,
-  refGuidanceModified: 2.0,
-  refStrengthIntact: 0.68,
-  refStrengthModified: 0.58,
-  refEnd: 0.50,
+  refGuidanceIntact: 3.5,
+  refGuidanceModified: 2.4,
+  refStrengthIntact: 0.72,
+  refStrengthModified: 0.60,
+  refEnd: 0.60,
   safetyMode: 'auto',
   aspectMode: 'vertical_webtoon',
   stylePrefix: DEFAULT_STYLE_PREFIX,
@@ -288,6 +288,18 @@ function readDb() {
         if (Number(mergedConfig.cfg) === 5.0) mergedConfig.cfg = 4.5;
       }
       mergedConfig.multiRefSpeedMigratedV650 = true;
+      needsPersist = true;
+    }
+    // One-time v6.7.0 anti-clone & multi-character cross-attention tuning migration
+    if (!mergedConfig.antiCloneMigratedV670) {
+      if (mergedConfig.engineMode === 'qwen21_omni' && !mergedConfig.useTurboLora) {
+        if (Number(mergedConfig.cfg) >= 4.2) mergedConfig.cfg = 3.6;
+        if (Number(mergedConfig.steps) === 28) mergedConfig.steps = 30;
+      }
+      if (Number(mergedConfig.refGuidanceIntact) <= 2.7) mergedConfig.refGuidanceIntact = 3.5;
+      if (Number(mergedConfig.refStrengthIntact) <= 0.69) mergedConfig.refStrengthIntact = 0.72;
+      if (Number(mergedConfig.refEnd) <= 0.52) mergedConfig.refEnd = 0.60;
+      mergedConfig.antiCloneMigratedV670 = true;
       needsPersist = true;
     }
     const dbObj = {
@@ -2062,8 +2074,9 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
           '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), ANTI-CLONE & CONCISE POSE DIRECTOR:',
           '   - EXACT SCENE CHARACTER SYNC: List EVERY character visible in the scene inside scene.characters (1 to 4 characters). EVERY character named in spatial_layout, action_expression, or gaze_direction MUST be listed in scene.characters — neither more nor fewer!',
+          '   - ZERO GROUPED CLAUSES (ANTI-CLONE RULE): NEVER group two characters into a single shared phrase like "Lyra and Mina are both looking at Berk" or "the two girls stand together". Instead, write a SEPARATE, distinct clause for EACH character naming their own unique hair color or position (e.g., "Golden-blonde Lyra crouches on the left looking relieved; crimson-haired Mina kneels on the right looking up at Berk").',
           '   - CONCISE NON-REDUNDANT SCENE TEXT: Because character reference images already carry clothing and hair, keep spatial_layout (1-2 short sentences describing where each character is positioned, their ONE frozen posture, and relative height/size difference) and action_expression (1-2 short sentences describing facial expressions, eye state, and hand actions) concise and direct.',
-          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, prefer shot_type="wide" or "medium".',
+          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, NEVER choose "eye-level-profile", "over-the-shoulder", or "from-behind" — ALWAYS use "three-quarter-side", "high-angle", or "low-angle" with shot_type="wide" or "medium".',
           '   - STRICT GEOMETRY FORBIDDEN RULES: NEVER choose "from-behind" if characters\' faces, expressions, smiles, smirks, kissing, or eye contact are described. NEVER choose "over-the-shoulder" for a solo character or 3+ characters. NEVER choose "top-down", "dutch-tilt", or "over-the-shoulder" for carries, hugs, grappling, or sexual/intimate positions!',
           '   - SINGLE FROZEN INSTANT & ZERO MULTI-POSE CONTRADICTION (ANTI-DOUBLE-TORSO RULE): A scene image is ONE single 1/1000s freeze-frame photograph. NEVER write two different postures for the same character (FORBIDDEN: writing "lying on the sacks/bed" in spatial_layout and "sitting up / upright" in action_expression). Put EACH character\'s ONE single final body posture and room placement ONLY in spatial_layout. Put ONLY facial expressions, eye state, hand placement, and emotional cues in action_expression WITHOUT repeating or changing body posture!',
           '   - PHYSICAL INTERACTIONS & CARRIES: Whenever characters touch, hug, carry in arms (princess/bridal carry), ride on shoulders, piggyback, pin against a wall, grapple, kiss, or perform explicit/intimate physical contact, set interaction_mode="unified_contact" and describe clean, physically plausible interlocking body mechanics in spatial_layout & action_expression.',
@@ -2788,47 +2801,79 @@ function describeCharacterTraitsOnly(charObj, shot) {
     .join(', ');
 }
 
-function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false) {
+function getSharedSpeciesTokens(activeNames = [], characters = {}) {
+  const shared = new Set();
+  if (activeNames.length < 2) return shared;
+  const counts = {};
+  for (const name of activeNames) {
+    const c = characters[name];
+    if (!c) continue;
+    const baseAndBody = `${c.base_tags || ''}, ${c.body_sheet?.body_tags || ''}`.toLowerCase();
+    for (const token of ['cat ears', 'fox ears', 'wolf ears', 'dog ears', 'animal ears', 'elf ears', 'pointed ears', 'horns', 'wings', 'tail', 'cat tail', 'fox tail']) {
+      if (baseAndBody.includes(token)) {
+        counts[token] = (counts[token] || 0) + 1;
+      }
+    }
+  }
+  for (const [token, cnt] of Object.entries(counts)) {
+    if (cnt >= 2) shared.add(token);
+  }
+  return shared;
+}
+
+function extractCompactOutfitLock(charObj) {
+  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
+  const activePieces = activeOutfit ? activeOutfit.pieces : charObj.wear;
+  if (charObj.species === 'other') return { outfitLock: '', stateOverride: '' };
+  if (charObj.is_nude || (activePieces?.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
+    return { outfitLock: 'completely nude', stateOverride: '' };
+  }
+  const cleanPieces = (activePieces || [])
+    .slice(0, 2)
+    .map((p) => {
+      const norm = normalizeAnimaFragment(p || '');
+      return norm.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+|\s+decorated\s+/i)[0].trim();
+    })
+    .filter(Boolean);
+  const outfitLock = cleanPieces.length ? `wearing ${cleanPieces.join(' and ')}` : '';
+  const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
+  const stateOverride = validConds.length ? validConds.join(', ') : '';
+  return { outfitLock, stateOverride };
+}
+
+function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false, sharedSpeciesTokens = new Set()) {
   if (!hasRefImage) {
     return describeCharacterTraitsOnly(charObj, shot);
   }
-  // When <imageN> is attached, Qwen-Image-2.1 directly reads the full outfit, face, and hair from <imageN>.
-  // Keep text anchor ultra-compact (height/stature, exact hair color lock, eye color, species traits, and ONLY nudity or torn garment overrides)
-  // so multi-character prompts stay crystal-clear and zero clothing text bleeds onto other characters!
+  // When <imageN> is attached, Qwen-Image-2.1 and Anima read visual features from the reference image,
+  // EXCEPT when 2+ characters share species tags (e.g. "cat ears"), which causes cross-attention to merge their queries!
+  // Therefore, strip any shared species tokens from individual text anchors when <imageN> is present,
+  // and bind each character to their unique height, hair color, eye color, and top+bottom outfit signature.
   const heightProfile = getCharacterHeightProfile(charObj);
   const baseAndBody = `${charObj.base_tags || ''}, ${charObj.body_sheet?.body_tags || ''}`;
   const hairPhrase = extractHairPhrase(baseAndBody);
   const eyeMatch = baseAndBody.match(/\b((?:amber|golden|emerald\s+green|green|blue|sapphire|crimson|red|violet|purple|hazel|brown|dark|grey|silver|heterochromia)\s+eyes)\b/i);
   const speciesMatch = baseAndBody.match(/\b((?:cat|fox|wolf|dog|animal|elf|demon|dragon|fluffy|pointed)\s+(?:ears|tail|horns|wings)(?:\s+and\s+[a-z\s]+(?:tail|ears|horns|wings))?|\btail\b)/i);
-  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
-
-  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
-  const activePieces = activeOutfit ? activeOutfit.pieces : charObj.wear;
-  let primaryOutfitAnchor = '';
-  let stateOverride = '';
-  if (charObj.species !== 'other') {
-    if (charObj.is_nude || (activePieces?.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
-      stateOverride = 'completely nude';
-    } else {
-      const topPiece = normalizeAnimaFragment((activePieces || [])[0] || '');
-      if (topPiece) {
-        const shortPiece = topPiece.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+/i)[0].trim();
-        if (shortPiece) primaryOutfitAnchor = `wearing ${shortPiece}`;
-      }
-      const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
-      if (validConds.length) {
-        stateOverride = validConds.join(', ');
+  let speciesText = speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '';
+  if (speciesText && sharedSpeciesTokens && sharedSpeciesTokens.size > 0) {
+    const lowerSp = speciesText.toLowerCase();
+    for (const sharedTok of sharedSpeciesTokens) {
+      if (lowerSp.includes(sharedTok)) {
+        speciesText = '';
+        break;
       }
     }
   }
+  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
+  const { outfitLock, stateOverride } = extractCompactOutfitLock(charObj);
 
   return [
     heightProfile.shortLabel,
-    hairPhrase,
+    hairPhrase ? `strictly ${hairPhrase}` : '',
     eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '',
-    speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '',
+    speciesText,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
-    primaryOutfitAnchor,
+    outfitLock,
     stateOverride,
   ]
     .filter(Boolean)
@@ -2854,53 +2899,63 @@ function buildRelativeHeightClause(activeNames = [], characters = {}) {
 
   if (sorted.length === 2) {
     const landmark = diff >= 24
-      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level when standing)`
+      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level)`
       : diff >= 12
-        ? ` (${shortest.name} is about a head shorter than ${tallest.name})`
+        ? ` (${shortest.name} is a full head shorter than ${tallest.name})`
         : '';
-    return `Height Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier}) is visibly taller and larger than ${shortest.name} (${shortest.cm}cm ${shortest.tier})${landmark}.`;
+    return `Height Scale: ${tallest.name} (${tallest.cm}cm) is visibly taller than ${shortest.name} (${shortest.cm}cm)${landmark}.`;
   }
 
-  // Keep 3+ character height hierarchy concise without repeating character names multiple times
-  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm ${p.tier})`).join(' > ');
-  return `Height Scale: ${hierarchy} in body size.`;
+  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm)`).join(' > ');
+  return `Height Scale: ${hierarchy}.`;
 }
 
-function buildDistinctIdentityClause(activeNames = [], characters = {}) {
+function buildDistinctIdentityClause(activeNames = [], characters = {}, characterRefEntries = []) {
   if (activeNames.length < 2) return '';
   const items = activeNames
     .map((name) => {
       const c = characters[name];
       if (!c) return '';
+      const refIdx = characterRefEntries.findIndex((e) => e.name === name);
+      const tag = refIdx >= 0 ? ` (<image${refIdx + 1}>)` : '';
       const hp = extractHairPhrase(c.base_tags || '') || 'distinct hair';
-      const prof = getCharacterHeightProfile(c);
-      return `${name} has ${hp} (${prof.cm}cm)`;
+      const { outfitLock } = extractCompactOutfitLock(c);
+      return `${name}${tag} ONLY has ${hp}${outfitLock ? ` and ${outfitLock}` : ''}`;
     })
     .filter(Boolean);
   if (items.length < 2) return '';
-  return `Anti-Clone Identity Lock: ${items.join(' vs. ')} — never copy one character's hair color, face, or outfit onto another character.`;
+  return `Identity & Outfit Separation Lock: ${items.join(' | ')} — NEVER copy one character's hair color, face, or clothing onto another character.`;
 }
 
-function injectImageTokensIntoSceneText(text, activeNames = [], characterRefEntries = []) {
+function injectImageTokensIntoSceneText(text, activeNames = [], characterRefEntries = [], characters = {}) {
   let out = String(text || '').trim();
-  if (!out || !activeNames.length || !characterRefEntries.length) return out;
+  if (!out || !activeNames.length) return out;
+  // Neutralize phrases that force two characters to share a unified attention query ("both looking", "Lyra and Mina are both...")
+  out = out
+    .replace(/\b([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+and\s+([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+are\s+both\s+/g, '$1 and $2 are each ')
+    .replace(/\bboth\s+looking\b/gi, 'each looking');
 
   for (const name of activeNames) {
     const refIdx = characterRefEntries.findIndex((e) => e.name === name);
-    if (refIdx < 0) continue;
-    const tag = `<image${refIdx + 1}>`;
+    const c = characters?.[name];
+    const hp = c ? extractHairPhrase(c.base_tags || '') : '';
+    const shortHair = hp ? hp.replace(/\blong\s+|\bshort\s+|\bwavy\s+|\bstraight\s+|\bbraided\s+|\bmessy\s+/gi, '').trim() : '';
+    const tag = refIdx >= 0
+      ? (shortHair ? `<image${refIdx + 1}>, ${shortHair}` : `<image${refIdx + 1}>`)
+      : shortHair;
+    if (!tag) continue;
+
     const cleanName = String(name).replace(/_/g, ' ').trim();
     const firstWord = cleanName.split(/\s+/)[0] || cleanName;
     if (!firstWord || firstWord.length < 2) continue;
     const escapedFull = cleanName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const escapedFirst = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const pattern = escapedFull !== escapedFirst ? `(?:${escapedFull}|${escapedFirst})` : escapedFirst;
-    // Match the character name (excluding possessive "'s" or if already followed by "(<imageN>)")
     const re = new RegExp(`\\b(${pattern})\\b(?!'s|\\s*\\(\\s*<image\\d+>)`, 'gi');
     let count = 0;
     out = out.replace(re, (m) => {
       count++;
-      // Bind <imageN> directly to the first occurrence of the character's name in each field so Qwen3-VL cross-attention routes the exact reference image to that spatial action!
+      // Bind (<imageN>, hair color) directly to the character's action sentence so DiT cross-attention never confuses two characters!
       return count === 1 ? `${m} (${tag})` : m;
     });
   }
@@ -3430,6 +3485,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     activeHairPhrases.every((hp) => !DARK_OR_BLACK_HAIR_REGEX.test(hp));
 
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
+  const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
+  const identitySeparationClause = buildDistinctIdentityClause(activeNames, reg.characters, characterRefEntries);
 
   let finalPrompt = '';
 
@@ -3440,12 +3497,12 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       const noun = inferNoun(c.gender_tag, c.base_tags);
       const refIdx = characterRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag));
+      const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
       const inPair = isContact && contactParticipants.has(name);
       const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
       if (imgTag) {
         refIntroLines.push(
-          `${idx + 1}. ${name} (${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
+          `${idx + 1}. ${name} (character in ${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
         );
       } else {
         refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
@@ -3463,18 +3520,18 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     const refRangeLabel = characterRefEntries.length > 1 ? `<image1>..${highestImgTag}` : '<image1>';
     const criticalOverrideTail = useRefForScene
       ? isExplicitIntimate
-        ? `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.`
-        : `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.`
+        ? `Keep each person's exact face, hair color, and clothing strictly matched to their assigned reference image (${refRangeLabel}) without mixing outfits or cloning faces; override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above.`
+        : `Keep each person's exact face, hair color, and clothing strictly matched to their assigned reference image (${refRangeLabel}) without mixing outfits or cloning faces; override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above.`
       : '';
 
     const boundLayout = useRefForScene
-      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, characterRefEntries)
+      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, characterRefEntries, reg.characters)
       : layoutNorm;
     const boundAction = useRefForScene
-      ? injectImageTokensIntoSceneText(actionNorm, activeNames, characterRefEntries)
+      ? injectImageTokensIntoSceneText(actionNorm, activeNames, characterRefEntries, reg.characters)
       : actionNorm;
     const boundGaze = useRefForScene
-      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, characterRefEntries)
+      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, characterRefEntries, reg.characters)
       : gazeNorm;
 
     const poseClause = isContact && activeNames.length >= 2
@@ -3485,6 +3542,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       castLockHeader,
+      identitySeparationClause,
       relativeHeightClause,
       `Camera: ${cameraAngleDesc}, ${shotTag}.`,
       poseClause,
@@ -3496,6 +3554,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     const budgetForBody = Math.max(2000, maxQwenPrompt - criticalOverrideTail.length - 1);
     finalPrompt = `${trimPromptCleanly(mainBody, budgetForBody)} ${criticalOverrideTail}`.trim();
   } else {
+    // Anima v1.1 + AnimaRefAdapter (v2) multi-character prompt compiler:
+    // CRITICAL RULE: When reference images are stitched left-to-right into AnimaRefAdapter, repeating full text outfit lists in the global CLIP prompt causes severe outfit & hair cross-bleeding!
+    // Instead, map each character strictly to their stitched reference slot (left/center/right reference panel) with only compact identity & outfit anchors.
     let refStitchHint = '';
     if (useRefForScene) {
       if (characterRefEntries.length === 1) {
@@ -3504,19 +3565,41 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
           ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle, strictly one single body and one head'
           : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle, strictly one single body and one head';
       } else if (characterRefEntries.length >= 2) {
-        refStitchHint = isContact
-          ? `matching identities and outfits from reference images in anatomically accurate unified physical pose, strictly ${activeNames.length} people total, one head and one torso per person, distinct faces and outfits`
-          : `matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly ${activeNames.length} people total, one head and one torso per person, clear spatial separation`;
+        const slotMap = activeNames
+          .map((name, idx) => {
+            const c = reg.characters[name];
+            const slotPos = activeNames.length === 2
+              ? (idx === 0 ? 'left reference panel' : 'right reference panel')
+              : activeNames.length === 3
+                ? (idx === 0 ? 'left reference panel' : idx === 1 ? 'middle reference panel' : 'right reference panel')
+                : `reference panel #${idx + 1}`;
+            const hp = extractHairPhrase(c?.base_tags || '') || 'distinct hair';
+            const { outfitLock } = extractCompactOutfitLock(c || {});
+            return `${name} matches ${slotPos} (${hp}${outfitLock ? `, ${outfitLock}` : ''})`;
+          })
+          .join('; ');
+        refStitchHint = `strictly ${activeNames.length} distinct people total (${genderCount}), zero clones, each character locked to their stitched reference slot (${slotMap}), completely new dynamic scene pose`;
       }
     }
 
     const charDescriptors = activeNames.map((name, idx) => {
-      const desc = describeCharacterForScene(reg.characters[name], shot);
+      const c = reg.characters[name];
+      const hasRef = useRefForScene && characterRefEntries.some((e) => e.name === name);
+      if (hasRef) {
+        const noun = inferNoun(c.gender_tag, c.base_tags);
+        const compact = describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens);
+        const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, contactParticipants.has(name));
+        return `character ${idx + 1} (${name}, ${zone}, single ${noun}: ${compact})`;
+      }
+      const desc = describeCharacterForScene(c, shot);
       if (activeNames.length >= 2 && !isContact) {
-        return `subject ${idx + 1} (${getPlacementZoneLabel(idx, activeNames.length, false, false)}): ${desc}`;
+        return `character ${idx + 1} (${getPlacementZoneLabel(idx, activeNames.length, false, false)}): ${desc}`;
       }
       return desc;
     });
+
+    const animaLayout = injectImageTokensIntoSceneText(layoutNorm, activeNames, [], reg.characters);
+    const animaAction = injectImageTokensIntoSceneText(actionNorm, activeNames, [], reg.characters);
 
     const foregroundBlock = [
       styleNorm,
@@ -3526,8 +3609,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       shotTag,
       refStitchHint,
       relativeHeightClause,
-      layoutNorm,
-      actionNorm,
+      animaLayout,
+      animaAction,
       gazeNorm || 'not looking at viewer',
       ...charDescriptors,
     ]
@@ -3649,21 +3732,21 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     const refsSlice = rawEntries.slice(0, 4);
     const refCount = refsSlice.length;
 
-    const baseSteps = stepsOverride || cfg.steps || (canUseTurbo ? 8 : 28);
-    // When 3-4 reference images are attached, every KSampler step runs cross-attention over all reference visual tokens;
-    // capping multi-ref scenes to 24-26 steps prevents late-step identity collapse and speeds up 3-4 character rendering by ~35%!
-    const multiRefStepCap = refCount >= 3 ? Math.min(baseSteps, 24) : refCount === 2 ? Math.min(baseSteps, 26) : baseSteps;
+    const baseSteps = compiled.steps || stepsOverride || cfg.steps || (canUseTurbo ? 8 : 30);
+    // Multi-character scenes need at least 28-30 steps so early AuraFlow steps separate spatial silhouettes and mid steps lock distinct identities
+    const multiRefSteps = refCount >= 2 ? Math.max(28, Math.min(baseSteps, 34)) : baseSteps;
     const effectiveSteps = canUseTurbo
       ? Math.max(4, Math.min(baseSteps, 12))
-      : Math.max(18, multiRefStepCap < 16 ? 26 : multiRefStepCap);
-    // Slightly gentler CFG (4.2-4.5) in multi-reference scenes prevents the strongest reference image from over-saturating and cloning onto smaller characters
-    const rawCfg = cfg.cfg > 1.5 ? cfg.cfg : 4.5;
+      : Math.max(20, multiRefSteps);
+    // CRITICAL ANTI-CLONE CFG: In Qwen-Image-2.1, CFG >= 4.2 with multiple reference latents causes cross-attention to over-saturate and clone the strongest reference onto other characters!
+    // Keeping CFG at 3.2 (for 3-4 refs) and 3.5 (for 2 refs) stops reference dominance and outfit cross-bleeding.
+    const rawCfg = compiled.cfg || (cfg.cfg > 1.5 ? cfg.cfg : 3.6);
     const effectiveCfg = canUseTurbo
       ? 1.0
       : refCount >= 3
-        ? Math.min(rawCfg, 4.2)
+        ? Math.min(rawCfg, 3.2)
         : refCount === 2
-          ? Math.min(rawCfg, 4.5)
+          ? Math.min(rawCfg, 3.5)
           : rawCfg;
 
     const graph = {
@@ -3701,13 +3784,16 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       modelOut = ['12', 0];
     }
 
-    // Prefer ModelSamplingAuraFlow (shift: 3.0) for Qwen-Image-2.1 (an AuraFlow/MMDiT architecture) so early steps lock distinct character slots before detail refinement!
+    // Prefer ModelSamplingAuraFlow for Qwen-Image-2.1 (an AuraFlow/MMDiT architecture).
+    // For 2+ character scenes, slightly higher shift (3.25-3.45) keeps the solver in the structural layout phase longer so characters occupy separate spatial slots before textures lock!
+    const baseShift = Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0;
+    const effectiveAuraShift = refCount >= 3 ? Math.max(baseShift, 3.4) : refCount === 2 ? Math.max(baseShift, 3.2) : baseShift;
     if (caps?.hasAuraFlow !== false) {
       graph['11'] = {
         class_type: 'ModelSamplingAuraFlow',
         inputs: {
           model: modelOut,
-          shift: Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0,
+          shift: effectiveAuraShift,
         },
       };
       modelOut = ['11', 0];
@@ -3750,10 +3836,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         qwenInputs.vae = ['3', 0];
       }
       if (caps?.qwen21HasResolution !== false) {
-        // Dynamic encoder resolution scaling: 768px for direct-edit outfit cards, 640px for 1-character scene, 512px for 2-4 character scenes.
-        // Because TextEncodeQwenImage21 encodes each reference image through BOTH Qwen3-VL-8B and the BF16 Causal VAE,
-        // 512px/640px reduces reference VAE latent tokens by 4x, preventing the 10.1 GB Shared GPU RAM spill and speeding up KSampler by 3x-5x!
-        qwenInputs.resolution = compiled.isDirectEdit ? 768 : refCount <= 1 ? 640 : 512;
+        // Dynamic encoder resolution scaling: 768px for direct-edit outfit cards, 640px for 1-2 character scenes, 576px for 3-4 character scenes.
+        // 576px/640px preserves crystal-clear face/hair/clothing borders for Qwen3-VL while keeping VRAM well below the 16GB threshold!
+        qwenInputs.resolution = compiled.isDirectEdit ? 768 : refCount <= 2 ? 640 : 576;
       }
       loadedImageRefs.forEach((refSock, idx) => {
         qwenInputs[`${imgPrefix}${idx + 1}`] = refSock;
@@ -3816,9 +3901,11 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     return graph;
   }
 
-  // Legacy Anima v1.1 + AnimaRefAdapter workflow (WITHOUT ConditioningSetAreaPercentage so tuple index out of range cannot occur)
+  // Anima v1.1 + AnimaRefAdapter (v2) workflow:
+  // Supports chaining ImageStitch for up to 4 characters (1, 2, 3, or 4 references side-by-side with 24px white dividers)
+  // so 3rd and 4th characters are NEVER dropped from AnimaRefAdapter!
   const canStitch = caps?.hasImageStitch !== false;
-  const entries = canStitch ? rawEntries.slice(0, 2) : rawEntries.slice(0, 1);
+  const entries = canStitch ? rawEntries.slice(0, 4) : rawEntries.slice(0, 1);
   const hasRefs = entries.length > 0;
 
   const graph = {
@@ -3831,8 +3918,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       class_type: 'KSampler',
       inputs: {
         seed,
-        steps: stepsOverride || cfg.steps,
-        cfg: cfg.cfg,
+        steps: compiled.steps || stepsOverride || cfg.steps,
+        cfg: compiled.cfg || cfg.cfg,
         sampler_name: cfg.samplerName,
         scheduler: cfg.scheduler,
         denoise: 1,
@@ -3860,20 +3947,33 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
   let finalImageRef = perCharOutputs[0];
   if (perCharOutputs.length >= 2 && canStitch) {
-    const masterStitchId = String(nextId++);
-    graph[masterStitchId] = {
-      class_type: 'ImageStitch',
-      inputs: {
-        image1: perCharOutputs[0],
-        image2: perCharOutputs[1],
-        direction: 'right',
-        match_image_size: true,
-        spacing_width: 12,
-        spacing_color: 'white',
-      },
-    };
-    finalImageRef = [masterStitchId, 0];
+    for (let sIdx = 1; sIdx < perCharOutputs.length; sIdx++) {
+      const stitchNodeId = String(nextId++);
+      graph[stitchNodeId] = {
+        class_type: 'ImageStitch',
+        inputs: {
+          image1: finalImageRef,
+          image2: perCharOutputs[sIdx],
+          direction: 'right',
+          match_image_size: true,
+          spacing_width: 24,
+          spacing_color: 'white',
+        },
+      };
+      finalImageRef = [stitchNodeId, 0];
+    }
   }
+
+  // Multi-character Anima scenes require strong offset-RoPE reference guidance (3.5-3.8) and ref_end (0.60) so characters don't blend outfits
+  const effectiveAnimaRefGuidance = entries.length >= 2
+    ? Math.max(compiled.refGuidance || 3.5, 3.5)
+    : (compiled.refGuidance || cfg.refGuidanceIntact);
+  const effectiveAnimaRefStrength = entries.length >= 2
+    ? Math.max(compiled.refStrength || 0.72, 0.72)
+    : (compiled.refStrength || cfg.refStrengthIntact);
+  const effectiveAnimaRefEnd = entries.length >= 2
+    ? Math.max(cfg.refEnd || 0.60, 0.60)
+    : (cfg.refEnd || 0.55);
 
   graph['12'] = {
     class_type: 'AnimaRefAdapter',
@@ -3882,10 +3982,10 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       vae: ['3', 0],
       image: finalImageRef,
       lora_name: resolvedLora,
-      ref_guidance: compiled.refGuidance,
+      ref_guidance: effectiveAnimaRefGuidance,
       correction: 'apg',
-      strength: compiled.refStrength,
-      ref_end: cfg.refEnd,
+      strength: effectiveAnimaRefStrength,
+      ref_end: effectiveAnimaRefEnd,
     },
   };
 
@@ -4271,6 +4371,7 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
     steps: compiled.steps,
     refStrength: compiled.refStrength,
     refGuidance: compiled.refGuidance,
+    characterRefEntries: Array.isArray(compiled.characterRefEntries) ? [...compiled.characterRefEntries] : [],
   };
 
   const defects = new Set(qcEval?.defects || []);
@@ -4294,12 +4395,18 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
     positiveFixes.push(
       'STRICT ANATOMY CORRECTION: each character has strictly ONE head, ONE torso, TWO natural arms, and TWO natural legs with anatomically grounded joints and clear limb separation'
     );
-    // Stabilize risky camera angles that triggered limb twisting
-    if (next.cameraAngle === 'low-angle' || next.cameraAngle === 'dutch-tilt' || next.cameraAngle === 'from-behind' || next.cameraAngle === 'top-down') {
+    // Stabilize risky camera angles that triggered limb twisting or side-profile occlusion
+    if (
+      next.cameraAngle === 'eye-level-profile' ||
+      next.cameraAngle === 'low-angle' ||
+      next.cameraAngle === 'dutch-tilt' ||
+      next.cameraAngle === 'from-behind' ||
+      next.cameraAngle === 'top-down'
+    ) {
       next.cameraAngle = 'three-quarter-side';
       next.prompt = next.prompt.replace(
-        /Camera & Framing:[^.]+/i,
-        `Camera & Framing: ${CAMERA_ANGLE_DESCRIPTORS['three-quarter-side']}`
+        /Camera(?: & Framing)?:[^.]+/i,
+        `Camera: ${CAMERA_ANGLE_DESCRIPTORS['three-quarter-side']}, cinematic wide environmental shot showing full bodies, relative heights, and deep atmospheric surroundings`
       );
     }
   }
@@ -4312,36 +4419,56 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
       '(twins:1.45)',
       '(identical faces:1.45)',
       '(identical hair:1.45)',
+      '(identical outfits:1.45)',
       count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.5)`
     );
+    // Lower CFG on clone retry so the dominant reference image stops over-saturating other characters
+    next.cfg = count >= 3 ? 2.9 : 3.2;
+
+    // Rotate characterRefEntries by 1 slot on clone retry so a single dominant reference slot (<image1>) does not monopolize attention,
+    // and re-compile the prompt with the rotated reference indices so Cast Lock and inline (<imageN>) match the rotated slots!
+    if (next.characterRefEntries.length >= 2) {
+      const rotatedRefs = [...next.characterRefEntries.slice(1), next.characterRefEntries[0]];
+      next.characterRefEntries = rotatedRefs;
+      try {
+        const recompiled = compileScenePrompt(scene, reg, readDb().config, rotatedRefs);
+        next.prompt = recompiled.prompt;
+      } catch {}
+    }
+
     const distinctDesc = activeNames
-      .map((name, idx) => {
+      .map((name) => {
         const c = reg?.characters?.[name];
+        const refIdx = next.characterRefEntries.findIndex((e) => e.name === name);
+        const tag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
         const hp = extractHairPhrase(c?.base_tags || '') || 'distinct hair';
+        const { outfitLock } = extractCompactOutfitLock(c || {});
         const g = (c?.gender_tag || '1person').includes('girl') ? 'woman' : 'man';
-        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>: ${g} with ${hp})`;
+        return `${name.replace(/_/g, ' ')} (${tag ? `${tag}: ` : ''}${g} with ONLY ${hp}${outfitLock ? ` and ${outfitLock}` : ''})`;
       })
       .join(' vs ');
     positiveFixes.push(
-      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face or hair color`
+      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face, hair color, or clothing`
     );
-    // Increase reference guidance slightly to lock distinct identities
+    // Increase Anima reference guidance to lock distinct stitched slots
     if (typeof next.refGuidance === 'number') {
-      next.refGuidance = Math.min(4.0, Number((next.refGuidance + 0.35).toFixed(2)));
+      next.refGuidance = Math.min(4.2, Number((next.refGuidance + 0.45).toFixed(2)));
     }
   }
 
   if (defects.has('wrong_hair_color')) {
     const hairLocks = activeNames
-      .map((name, idx) => {
+      .map((name) => {
         const c = reg?.characters?.[name];
+        const refIdx = next.characterRefEntries.findIndex((e) => e.name === name);
+        const tag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
         const hp = extractHairPhrase(c?.base_tags || '');
         if (!hp) return '';
         const fam = getHairColorFamily(hp);
         if (fam && fam !== 'black') {
           negativeFixes.push('(black hair:1.35)', '(dark brown hair:1.25)');
         }
-        return hp ? `${name.replace(/_/g, ' ')} (<image${idx + 1}>) MUST have ${hp}` : '';
+        return hp ? `${name.replace(/_/g, ' ')}${tag ? ` (${tag})` : ''} MUST have ${hp}` : '';
       })
       .filter(Boolean);
     if (hairLocks.length) {
@@ -4361,10 +4488,8 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
     next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
   }
 
-  // Slightly nudge steps on retry for cleaner convergence without slowing down significantly
-  if (attemptIndex >= 1 && typeof next.steps === 'number' && next.steps >= 20 && next.steps < 42) {
-    next.steps = Math.min(42, next.steps + 3);
-  }
+  // Ensure retry runs 32 steps for clean multi-character separation
+  next.steps = Math.min(36, Math.max(32, (Number(next.steps) || 30) + 2));
 
   return next;
 }

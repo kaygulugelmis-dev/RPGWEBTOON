@@ -235,18 +235,18 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 28,
+  steps: 30,
   refSheetSteps: 24,
-  cfg: 4.5,
+  cfg: 3.6,
   samplerName: 'euler',
   scheduler: 'simple',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
-  refGuidanceIntact: 2.6,
-  refGuidanceModified: 2.0,
-  refStrengthIntact: 0.68,
-  refStrengthModified: 0.58,
-  refEnd: 0.50,
+  refGuidanceIntact: 3.5,
+  refGuidanceModified: 2.4,
+  refStrengthIntact: 0.72,
+  refStrengthModified: 0.60,
+  refEnd: 0.60,
   safetyMode: 'auto',
   aspectMode: 'vertical_webtoon',
   stylePrefix: DEFAULT_STYLE_PREFIX,
@@ -1791,7 +1791,52 @@ function describeCharacterTraitsOnly(charObj: CharacterRecord, shot: ShotType): 
     .join(', ');
 }
 
-function describeCompactCharacterAnchor(charObj: CharacterRecord, shot: ShotType, hasRefImage = false): string {
+function getSharedSpeciesTokens(activeNames: string[] = [], characters: Record<string, CharacterRecord> = {}): Set<string> {
+  const shared = new Set<string>();
+  if (activeNames.length < 2) return shared;
+  const counts: Record<string, number> = {};
+  for (const name of activeNames) {
+    const c = characters[name];
+    if (!c) continue;
+    const baseAndBody = `${c.base_tags || ''}, ${c.body_sheet?.body_tags || ''}`.toLowerCase();
+    for (const token of ['cat ears', 'fox ears', 'wolf ears', 'dog ears', 'animal ears', 'elf ears', 'pointed ears', 'horns', 'wings', 'tail', 'cat tail', 'fox tail']) {
+      if (baseAndBody.includes(token)) {
+        counts[token] = (counts[token] || 0) + 1;
+      }
+    }
+  }
+  for (const [token, cnt] of Object.entries(counts)) {
+    if (cnt >= 2) shared.add(token);
+  }
+  return shared;
+}
+
+function extractCompactOutfitLock(charObj: CharacterRecord): { outfitLock: string; stateOverride: string } {
+  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe[charObj.active_outfit_id] : null;
+  const activePieces = activeOutfit ? activeOutfit.pieces : (charObj.wear || []);
+  if (charObj.species === 'other') return { outfitLock: '', stateOverride: '' };
+  if (charObj.is_nude || (activePieces.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
+    return { outfitLock: 'completely nude', stateOverride: '' };
+  }
+  const cleanPieces = (activePieces || [])
+    .slice(0, 2)
+    .map((p) => {
+      const norm = normalizeAnimaFragment(p || '');
+      return norm.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+|\s+decorated\s+/i)[0].trim();
+    })
+    .filter(Boolean);
+  const outfitLock = cleanPieces.length ? `wearing ${cleanPieces.join(' and ')}` : '';
+  const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
+  const stateOverride = validConds.length ? validConds.join(', ') : '';
+  return { outfitLock, stateOverride };
+}
+
+function describeCompactCharacterAnchor(
+  charObj: CharacterRecord,
+  shot: ShotType,
+  hasRefImage = false,
+  sharedSpeciesTokens: Set<string> = new Set()
+): string {
   if (!hasRefImage) {
     return describeCharacterTraitsOnly(charObj, shot);
   }
@@ -1804,35 +1849,26 @@ function describeCompactCharacterAnchor(charObj: CharacterRecord, shot: ShotType
   const speciesMatch = baseAndBody.match(
     /\b((?:cat|fox|wolf|dog|animal|elf|demon|dragon|fluffy|pointed)\s+(?:ears|tail|horns|wings)(?:\s+and\s+[a-z\s]+(?:tail|ears|horns|wings))?|\btail\b)/i
   );
-  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
-
-  const activeOutfit = !charObj.is_nude && charObj.active_outfit_id ? charObj.wardrobe[charObj.active_outfit_id] : null;
-  const activePieces = activeOutfit ? activeOutfit.pieces : (charObj.wear || []);
-  let primaryOutfitAnchor = '';
-  let stateOverride = '';
-  if (charObj.species !== 'other') {
-    if (charObj.is_nude || (activePieces.length === 1 && /^(nude|none|bare)$/i.test(activePieces[0]))) {
-      stateOverride = 'completely nude';
-    } else {
-      const topPiece = normalizeAnimaFragment((activePieces || [])[0] || '');
-      if (topPiece) {
-        const shortPiece = topPiece.split(/\s+with\s+|\s+featuring\s+|\s+adorned\s+/i)[0].trim();
-        if (shortPiece) primaryOutfitAnchor = `wearing ${shortPiece}`;
-      }
-      const validConds = (activeOutfit?.condition_tags || []).filter((c) => isValidStructuralGarmentCondition(c));
-      if (validConds.length) {
-        stateOverride = validConds.join(', ');
+  let speciesText = speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '';
+  if (speciesText && sharedSpeciesTokens.size > 0) {
+    const lowerSp = speciesText.toLowerCase();
+    for (const sharedTok of sharedSpeciesTokens) {
+      if (lowerSp.includes(sharedTok)) {
+        speciesText = '';
+        break;
       }
     }
   }
+  const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
+  const { outfitLock, stateOverride } = extractCompactOutfitLock(charObj);
 
   return [
     heightProfile.shortLabel,
-    hairPhrase,
+    hairPhrase ? `strictly ${hairPhrase}` : '',
     eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '',
-    speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '',
+    speciesText,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
-    primaryOutfitAnchor,
+    outfitLock,
     stateOverride,
   ]
     .filter(Boolean)
@@ -1859,43 +1895,59 @@ export function buildRelativeHeightClause(activeNames: string[] = [], characters
 
   if (sorted.length === 2) {
     const landmark = diff >= 24
-      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level when standing)`
+      ? ` (${shortest.name} reaches only ${tallest.name}'s chest/shoulder level)`
       : diff >= 12
-        ? ` (${shortest.name} is about a head shorter than ${tallest.name})`
+        ? ` (${shortest.name} is a full head shorter than ${tallest.name})`
         : '';
-    return `Height Scale: ${tallest.name} (${tallest.cm}cm ${tallest.tier}) is visibly taller and larger than ${shortest.name} (${shortest.cm}cm ${shortest.tier})${landmark}.`;
+    return `Height Scale: ${tallest.name} (${tallest.cm}cm) is visibly taller than ${shortest.name} (${shortest.cm}cm)${landmark}.`;
   }
 
-  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm ${p.tier})`).join(' > ');
-  return `Height Scale: ${hierarchy} in body size.`;
+  const hierarchy = sorted.map((p) => `${p.name} (${p.cm}cm)`).join(' > ');
+  return `Height Scale: ${hierarchy}.`;
 }
 
-export function buildDistinctIdentityClause(activeNames: string[] = [], characters: Record<string, CharacterRecord> = {}): string {
+export function buildDistinctIdentityClause(
+  activeNames: string[] = [],
+  characters: Record<string, CharacterRecord> = {},
+  characterRefEntries: CharacterRefEntry[] = []
+): string {
   if (activeNames.length < 2) return '';
   const summaries = activeNames
     .map((name) => {
       const c = characters[name];
       if (!c) return '';
+      const refIdx = characterRefEntries.findIndex((e) => e.name === name);
+      const tag = refIdx >= 0 ? ` (<image${refIdx + 1}>)` : '';
       const hp = extractHairPhrase(c.base_tags || '') || extractHairPhrase(c.body_sheet?.body_tags || '') || 'distinct hair';
-      const heightP = getCharacterHeightProfile(c);
-      return `${name} (${hp}, ${heightP.cm}cm)`;
+      const { outfitLock } = extractCompactOutfitLock(c);
+      return `${name}${tag} ONLY has ${hp}${outfitLock ? ` and ${outfitLock}` : ''}`;
     })
     .filter(Boolean);
-  return `Anti-Clone Identity Lock: ${summaries.join(' vs. ')} — never copy one character's hair color, face, or outfit onto another.`;
+  return `Identity & Outfit Separation Lock: ${summaries.join(' | ')} — NEVER copy one character's hair color, face, or clothing onto another character.`;
 }
 
 export function injectImageTokensIntoSceneText(
   text: string,
   activeNames: string[] = [],
-  characterRefEntries: CharacterRefEntry[] = []
+  characterRefEntries: CharacterRefEntry[] = [],
+  characters: Record<string, CharacterRecord> = {}
 ): string {
   let out = String(text || '').trim();
-  if (!out || !activeNames.length || !characterRefEntries.length) return out;
+  if (!out || !activeNames.length) return out;
+  out = out
+    .replace(/\b([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+and\s+([A-ZÇĞİÖŞÜa-zçğıöşü]+)\s+are\s+both\s+/g, '$1 and $2 are each ')
+    .replace(/\bboth\s+looking\b/gi, 'each looking');
 
   for (const name of activeNames) {
     const refIdx = characterRefEntries.findIndex((e) => e.name === name);
-    if (refIdx < 0) continue;
-    const tag = `<image${refIdx + 1}>`;
+    const c = characters?.[name];
+    const hp = c ? extractHairPhrase(c.base_tags || '') : '';
+    const shortHair = hp ? hp.replace(/\blong\s+|\bshort\s+|\bwavy\s+|\bstraight\s+|\bbraided\s+|\bmessy\s+/gi, '').trim() : '';
+    const tag = refIdx >= 0
+      ? (shortHair ? `<image${refIdx + 1}>, ${shortHair}` : `<image${refIdx + 1}>`)
+      : shortHair;
+    if (!tag) continue;
+
     const cleanName = String(name).replace(/_/g, ' ').trim();
     const firstWord = cleanName.split(/\s+/)[0] || cleanName;
     if (!firstWord || firstWord.length < 2) continue;
@@ -2491,6 +2543,8 @@ export function compileAnimaScenePrompt(
     activeHairPhrases.every((hp) => !DARK_OR_BLACK_HAIR_REGEX.test(hp));
 
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
+  const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
+  const identitySeparationClause = buildDistinctIdentityClause(activeNames, reg.characters, charRefEntries);
 
   let finalPrompt = '';
 
@@ -2501,12 +2555,12 @@ export function compileAnimaScenePrompt(
       const noun = inferNoun(c.gender_tag, c.base_tags);
       const refIdx = charRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
-      const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag));
+      const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
       const inPair = isContact && contactParticipants.has(name);
       const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
       if (imgTag) {
         refIntroLines.push(
-          `${idx + 1}. ${name} (${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
+          `${idx + 1}. ${name} (${zone}, single ${noun} from ${imgTag}: ${compactAnchor})`
         );
       } else {
         refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
@@ -2529,13 +2583,13 @@ export function compileAnimaScenePrompt(
       : '';
 
     const boundLayout = useRefForScene
-      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, charRefEntries)
+      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, charRefEntries, reg.characters)
       : layoutNorm;
     const boundAction = useRefForScene
-      ? injectImageTokensIntoSceneText(actionNorm, activeNames, charRefEntries)
+      ? injectImageTokensIntoSceneText(actionNorm, activeNames, charRefEntries, reg.characters)
       : actionNorm;
     const boundGaze = useRefForScene
-      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, charRefEntries)
+      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, charRefEntries, reg.characters)
       : gazeNorm;
 
     const poseClause = isContact && activeNames.length >= 2
@@ -2546,6 +2600,7 @@ export function compileAnimaScenePrompt(
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       castLockHeader,
+      identitySeparationClause,
       relativeHeightClause,
       `Camera: ${cameraAngleDesc}, ${shotTag}.`,
       poseClause,
@@ -2565,17 +2620,34 @@ export function compileAnimaScenePrompt(
           ? 'matching exact character face, hair, eyes and outfit from reference image, completely new dynamic pose and camera angle, strictly one single body and one head'
           : 'matching exact character anatomy, face, hair and eyes from reference image, completely new dynamic pose and camera angle, strictly one single body and one head';
       } else if (charRefEntries.length >= 2) {
+        const slotLabels = charRefEntries.map((entry, idx) => {
+          const totalRefs = Math.min(4, charRefEntries.length);
+          const posLabel =
+            totalRefs === 2
+              ? (idx === 0 ? 'left reference panel' : 'right reference panel')
+              : totalRefs === 3
+                ? (idx === 0 ? 'left reference panel' : idx === 1 ? 'middle reference panel' : 'right reference panel')
+                : `reference panel ${idx + 1}`;
+          const cObj = reg.characters[entry.name];
+          const compactDesc = describeCompactCharacterAnchor(cObj, shot, true, sharedSpeciesTokens);
+          return `${entry.name} (${posLabel}: ${compactDesc})`;
+        });
         refStitchHint = isContact
-          ? `matching identities and outfits from reference images in anatomically accurate unified physical pose, strictly ${activeNames.length} people total, one head and one torso per person, distinct faces and outfits`
-          : `matching identities and outfits from reference images in dynamic asymmetrical scene pose, strictly ${activeNames.length} people total, one head and one torso per person, clear spatial separation`;
+          ? `matching distinct identities and outfits from stitched reference panels (${slotLabels.join('; ')}) in unified physical pose, strictly ${activeNames.length} distinct people total, zero clones, do not swap outfits`
+          : `matching distinct identities and outfits from stitched reference panels (${slotLabels.join('; ')}) in dynamic asymmetrical scene pose, strictly ${activeNames.length} distinct people total, zero clones, do not swap outfits`;
       }
     }
 
     const charDescriptors = activeNames.map((name, idx) => {
       const c = reg.characters[name];
-      const desc = describeCharacterForScene(c, shot);
-      if (activeNames.length >= 2 && !isContact) {
-        return `subject ${idx + 1} (${getPlacementZoneLabel(idx, activeNames.length, false, false)}): ${desc}`;
+      const hasRef = useRefForScene && charRefEntries.some((e) => e.name === name);
+      const desc = hasRef
+        ? describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens)
+        : describeCharacterForScene(c, shot);
+      const inPair = isContact && contactParticipants.has(name);
+      const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
+      if (activeNames.length >= 2) {
+        return `character ${idx + 1} ${name} (${zone}): ${desc}`;
       }
       return desc;
     });
@@ -2587,6 +2659,7 @@ export function compileAnimaScenePrompt(
       cameraAngleDesc,
       shotTag,
       refStitchHint,
+      identitySeparationClause,
       relativeHeightClause,
       layoutNorm,
       actionNorm,
@@ -2695,7 +2768,7 @@ export function buildAnimaApiWorkflow(
   compiled: Pick<
     CompiledScenePrompt,
     'prompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs'
-  > & { isDirectEdit?: boolean },
+  > & { isDirectEdit?: boolean; cfg?: number; steps?: number },
   cfg: EngineConfig,
   seed: number,
   stepsOverride?: number
@@ -2712,19 +2785,19 @@ export function buildAnimaApiWorkflow(
     const useTurbo = Boolean(cfg.useTurboLora && cfg.turboLoraName);
     const refsSlice = entries.slice(0, 4);
     const refCount = refsSlice.length;
-    const baseSteps = stepsOverride || cfg.steps || (useTurbo ? 8 : 28);
-    const multiRefStepCap = refCount >= 3 ? Math.min(baseSteps, 24) : refCount === 2 ? Math.min(baseSteps, 26) : baseSteps;
+    const baseSteps = stepsOverride || compiled.steps || cfg.steps || (useTurbo ? 8 : 30);
+    const multiRefStepCap = refCount >= 3 ? Math.max(baseSteps, 30) : refCount === 2 ? Math.max(baseSteps, 28) : baseSteps;
     const effectiveSteps = useTurbo
       ? Math.max(4, Math.min(baseSteps, 12))
-      : Math.max(18, multiRefStepCap < 16 ? 26 : multiRefStepCap);
-    const rawCfg = cfg.cfg > 1.5 ? cfg.cfg : 4.5;
+      : Math.max(20, Math.min(36, multiRefStepCap < 18 ? 28 : multiRefStepCap));
+    const userCfg = Number.isFinite(Number(compiled.cfg)) ? Number(compiled.cfg) : (cfg.cfg > 1.5 ? cfg.cfg : 3.6);
     const effectiveCfg = useTurbo
       ? 1.0
       : refCount >= 3
-        ? Math.min(rawCfg, 4.2)
+        ? Math.min(userCfg, 3.2)
         : refCount === 2
-          ? Math.min(rawCfg, 4.5)
-          : rawCfg;
+          ? Math.min(userCfg, 3.5)
+          : Math.min(userCfg, 4.0);
 
     const graph: Record<string, unknown> = {
       '1': isGguf
@@ -2759,11 +2832,18 @@ export function buildAnimaApiWorkflow(
       modelOut = ['10', 0];
     }
 
+    const baseAuraShift = Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0;
+    const effectiveAuraShift = !useTurbo && refCount >= 3
+      ? Math.max(baseAuraShift, 3.4)
+      : !useTurbo && refCount === 2
+        ? Math.max(baseAuraShift, 3.2)
+        : baseAuraShift;
+
     graph['11'] = {
       class_type: 'ModelSamplingAuraFlow',
       inputs: {
         model: modelOut,
-        shift: Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0,
+        shift: effectiveAuraShift,
       },
     };
 
@@ -2772,7 +2852,7 @@ export function buildAnimaApiWorkflow(
       prompt: compiled.prompt,
       negative_prompt: useTurbo ? ' ' : (compiled.negativePrompt || ' '),
       vae: ['3', 0],
-      resolution: compiled.isDirectEdit ? 768 : refCount <= 1 ? 640 : 512,
+      resolution: compiled.isDirectEdit ? 768 : refCount <= 2 ? 640 : 576,
     };
 
     let nextId = 20;
@@ -2835,7 +2915,7 @@ export function buildAnimaApiWorkflow(
     return graph;
   }
 
-  // Legacy Anima v1.1 + AnimaRefAdapter workflow (WITHOUT ConditioningSetAreaPercentage to prevent tuple index out of range)
+  // Legacy Anima v1.1 + AnimaRefAdapter workflow (supports up to 4 characters via chained ImageStitch)
   const hasRefs = entries.length > 0;
   const graph: Record<string, unknown> = {
     '1': {
@@ -2878,8 +2958,8 @@ export function buildAnimaApiWorkflow(
       class_type: 'KSampler',
       inputs: {
         seed,
-        steps: stepsOverride || cfg.steps,
-        cfg: cfg.cfg,
+        steps: stepsOverride || compiled.steps || cfg.steps || 28,
+        cfg: Number.isFinite(Number(compiled.cfg)) ? Number(compiled.cfg) : (cfg.cfg || 4.0),
         sampler_name: cfg.samplerName,
         scheduler: cfg.scheduler,
         denoise: 1,
@@ -2917,7 +2997,7 @@ export function buildAnimaApiWorkflow(
   let nextId = 20;
   const perCharOutputs: [string, number][] = [];
 
-  for (const entry of entries.slice(0, 2)) {
+  for (const entry of entries.slice(0, 4)) {
     const refNodeId = String(nextId++);
     graph[refNodeId] = {
       class_type: 'LoadImage',
@@ -2927,21 +3007,31 @@ export function buildAnimaApiWorkflow(
   }
 
   let finalImageRef: [string, number] = perCharOutputs[0];
-  if (perCharOutputs.length >= 2) {
-    const masterStitchId = String(nextId++);
-    graph[masterStitchId] = {
+  for (let i = 1; i < perCharOutputs.length; i++) {
+    const stitchId = String(nextId++);
+    graph[stitchId] = {
       class_type: 'ImageStitch',
       inputs: {
-        image1: perCharOutputs[0],
-        image2: perCharOutputs[1],
+        image1: finalImageRef,
+        image2: perCharOutputs[i],
         direction: 'right',
         match_image_size: true,
-        spacing_width: 12,
+        spacing_width: 24,
         spacing_color: 'white',
       },
     };
-    finalImageRef = [masterStitchId, 0];
+    finalImageRef = [stitchId, 0];
   }
+
+  const effectiveAnimaGuidance = perCharOutputs.length >= 2
+    ? Math.max(compiled.refGuidance || 3.5, 3.5)
+    : (compiled.refGuidance || 3.2);
+  const effectiveAnimaStrength = perCharOutputs.length >= 2
+    ? Math.max(compiled.refStrength || 0.72, 0.72)
+    : (compiled.refStrength || 0.70);
+  const effectiveAnimaRefEnd = perCharOutputs.length >= 2
+    ? Math.max(cfg.refEnd || 0.60, 0.60)
+    : (cfg.refEnd || 0.55);
 
   graph['12'] = {
     class_type: 'AnimaRefAdapter',
@@ -2950,10 +3040,10 @@ export function buildAnimaApiWorkflow(
       vae: ['3', 0],
       image: finalImageRef,
       lora_name: cfg.refAdapterLora,
-      ref_guidance: compiled.refGuidance,
+      ref_guidance: effectiveAnimaGuidance,
       correction: 'apg',
-      strength: compiled.refStrength,
-      ref_end: cfg.refEnd,
+      strength: effectiveAnimaStrength,
+      ref_end: effectiveAnimaRefEnd,
     },
   };
 

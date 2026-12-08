@@ -999,9 +999,9 @@ export function renderSidecarHtml() {
             form.elements.vaeName.value = 'qwen_image_2.1_vae_bf16.safetensors';
             form.elements.turboLoraName.value = 'chatrlabs-omni-turbo-8step-fp32.safetensors';
             form.elements.useTurboLora.checked = key === 'qwen_nvfp4';
-            form.elements.steps.value = key === 'qwen_nvfp4' ? 8 : 28;
-            form.elements.refSheetSteps.value = key === 'qwen_nvfp4' ? 8 : 24;
-            form.elements.cfg.value = key === 'qwen_nvfp4' ? 1.0 : 4.5;
+            form.elements.steps.value = key === 'qwen_nvfp4' ? 8 : 30;
+            form.elements.refSheetSteps.value = key === 'qwen_nvfp4' ? 8 : 26;
+            form.elements.cfg.value = key === 'qwen_nvfp4' ? 1.0 : 3.6;
             form.elements.samplerName.value = 'euler';
             form.elements.scheduler.value = 'simple';
           } else if (key === 'anima') {
@@ -1012,9 +1012,14 @@ export function renderSidecarHtml() {
             form.elements.useTurboLora.checked = false;
             form.elements.steps.value = 28;
             form.elements.refSheetSteps.value = 22;
-            form.elements.cfg.value = 4.2;
+            form.elements.cfg.value = 4.0;
             form.elements.samplerName.value = 'dpmpp_2m';
             form.elements.scheduler.value = 'beta';
+            if (form.elements.refGuidanceIntact) form.elements.refGuidanceIntact.value = 3.5;
+            if (form.elements.refGuidanceModified) form.elements.refGuidanceModified.value = 2.5;
+            if (form.elements.refStrengthIntact) form.elements.refStrengthIntact.value = 0.72;
+            if (form.elements.refStrengthModified) form.elements.refStrengthModified.value = 0.58;
+            if (form.elements.refEnd) form.elements.refEnd.value = 0.60;
           }
           showToast('Motor şablonu dolduruldu — "Ayarları Kaydet" butonuna basın');
         });
@@ -1026,10 +1031,10 @@ export function renderSidecarHtml() {
           const form = document.getElementById('settings-form');
           if (!form || form.elements.engineMode.value === 'anima') return;
           const on = Boolean(turboCheckbox.checked);
-          form.elements.steps.value = on ? 8 : 28;
-          form.elements.refSheetSteps.value = on ? 8 : 24;
-          form.elements.cfg.value = on ? 1.0 : 4.5;
-          showToast(on ? 'Turbo 8 adım / CFG 1.0 seçildi — Kaydetmeyi unutmayın' : 'Standart 28 adım / CFG 4.5 (negatif prompt aktif) seçildi — Kaydetmeyi unutmayın');
+          form.elements.steps.value = on ? 8 : 30;
+          form.elements.refSheetSteps.value = on ? 8 : 26;
+          form.elements.cfg.value = on ? 1.0 : 3.6;
+          showToast(on ? 'Turbo 8 adım / CFG 1.0 seçildi — Kaydetmeyi unutmayın' : 'Standart 30 adım / CFG 3.6 (anti-klon dengeli) seçildi — Kaydetmeyi unutmayın');
         });
       }
 
