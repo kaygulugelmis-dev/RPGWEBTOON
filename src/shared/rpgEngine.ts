@@ -72,6 +72,12 @@ export type CameraAngle =
   | 'top-down'
   | 'from-behind';
 
+export interface SceneCharacterPlacement {
+  name: string;
+  position_and_posture: string;
+  expression_and_gaze: string;
+}
+
 export interface SceneBeat {
   shot_type: ShotType;
   camera_angle?: CameraAngle;
@@ -79,6 +85,7 @@ export interface SceneBeat {
   gaze_direction?: string;
   safety: SafetyTag;
   characters: string[];
+  character_placements?: SceneCharacterPlacement[];
   spatial_layout: string;
   action_expression: string;
   background_details?: string;
@@ -179,6 +186,8 @@ export interface QcEvaluationResult {
   defects: QcDefectType[];
   blockingDefects: QcDefectType[];
   summaryTr: string;
+  promptIssueEn?: string;
+  correctedSceneLayoutEn?: string;
 }
 
 export interface EngineConfig {
@@ -1713,7 +1722,18 @@ export function resolveSceneActiveCharacters(scene: SceneBeat, reg: RpRegistry, 
     }
   }
 
-  const sceneProse = `${scene?.spatial_layout || ''} ${scene?.action_expression || ''} ${scene?.gaze_direction || ''}`;
+  for (const p of Array.isArray(scene?.character_placements) ? scene.character_placements : []) {
+    const key = findCanonicalCharacterKey(characters, p?.name || '') || p?.name;
+    if (key && characters[key] && !seen.has(key)) {
+      seen.add(key);
+      result.push(key);
+    }
+  }
+
+  const placementsProse = (Array.isArray(scene?.character_placements) ? scene.character_placements : [])
+    .map((p) => `${p?.name || ''} ${p?.position_and_posture || ''} ${p?.expression_and_gaze || ''}`)
+    .join(' ');
+  const sceneProse = `${placementsProse} ${scene?.spatial_layout || ''} ${scene?.action_expression || ''} ${scene?.gaze_direction || ''}`;
   if (sceneProse.trim()) {
     const mentionedWithPos: Array<{ key: string; idx: number }> = [];
     for (const key of Object.keys(characters)) {
@@ -2009,127 +2029,98 @@ function healCorruptedCharacterHair(reg: RpRegistry): void {
   }
 }
 
-interface CarryDetectionInfo {
-  carriedSet: Set<string>;
-  carrierSet: Set<string>;
-  carrySideByChar: Record<string, string>;
-}
-
-function detectCarriedCharactersInScene(scene: SceneBeat, activeNames: string[] = []): CarryDetectionInfo {
-  const combined = `${scene?.spatial_layout || ''}. ${scene?.action_expression || ''}`;
-  const carriedSet = new Set<string>();
-  const carrierSet = new Set<string>();
-  const carrySideByChar: Record<string, string> = {};
-  if (activeNames.length < 2) return { carriedSet, carrierSet, carrySideByChar };
-
-  const carrySceneRe =
-    /\b(carry|carrying|carried|carries|hold(?:s|ing)?\b[^.!;]{0,65}\bin\s+(?:his|her|their)\s+(?:left\s+|right\s+|both\s+|other\s+|strong\s+|muscular\s+)?arms?|held\s+(?:high\s+|up\s+|tightly\s+|gently\s+|securely\s+)?(?:in\s+(?:his|her|their)\s+(?:left\s+|right\s+)?arms?|against\s+(?:his|her|their)\s+(?:chest|torso|shoulder))|lifted\s+(?:into|in|up|off)|lifting\b|bridal\s+carry|princess\s+carry|over\s+(?:his|her|their)\s+shoulder|on\s+(?:his|her|their)\s+shoulders|under\s+(?:his|her|their)\s+(?:left\s+|right\s+)?arm|legs\s+dangle|dangling\s+from)\b/i;
-
-  if (!carrySceneRe.test(combined)) {
-    return { carriedSet, carrierSet, carrySideByChar };
-  }
-
-  for (const name of activeNames) {
-    const first = String(name).replace(/_/g, ' ').trim().split(/\s+/)[0];
-    if (!first) continue;
-    const esc = first.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-
-    const activeCarrierRe = new RegExp(
-      `\\b${esc}\\b[^.!;]{0,55}\\b(?:carries|carrying|carried|holds|holding|lifted|lifting)\\b|\\b${esc}['’]?s\\s+(?:left\\s+|right\\s+|strong\\s+|muscular\\s+|massive\\s+)?(?:arms?|chest|shoulders?)`,
-      'i'
-    );
-    const passiveCarriedRe = new RegExp(
-      `(?:\\b(?:holding|carrying|carries|lifting|lifted|cradling|cradles)\\b[^.!;,]{0,45}\\b${esc}\\b)|(?:\\b${esc}\\b[^.!;,]{0,45}\\b(?:is\\s+held|is\\s+carried|is\\s+lifted|in\\s+(?:his|her|their)\\s+(?:left\\s+|right\\s+)?arms?|against\\s+(?:his|her|their)\\s+(?:chest|torso|shoulder)|under\\s+(?:his|her|their)\\s+(?:left\\s+|right\\s+)?arm|on\\s+(?:his|her|their)\\s+shoulders?))|(?:\\b${esc}['’]?s\\s+(?:long\\s+|small\\s+|slender\\s+)?legs\\s+dangle)`,
-      'i'
-    );
-
-    if (passiveCarriedRe.test(combined)) {
-      carriedSet.add(name);
-      const leftRe = new RegExp(`\\b${esc}\\b[^.!;,]{0,45}\\bleft\\s+arm|\\bleft\\s+arm[^.!;,]{0,45}\\b${esc}\\b`, 'i');
-      const rightRe = new RegExp(`\\b${esc}\\b[^.!;,]{0,45}\\bright\\s+arm|\\bright\\s+arm[^.!;,]{0,45}\\b${esc}\\b`, 'i');
-      if (leftRe.test(combined)) carrySideByChar[name] = 'left arm';
-      else if (rightRe.test(combined)) carrySideByChar[name] = 'right arm';
-    } else if (activeCarrierRe.test(combined)) {
-      carrierSet.add(name);
-    }
-  }
-
-  if (carriedSet.size > 0 && carrierSet.size === 0) {
-    for (const name of activeNames) {
-      if (!carriedSet.has(name)) carrierSet.add(name);
-    }
-  } else if (carrierSet.size === 1 && carriedSet.size > 0 && activeNames.length === 3) {
-    const mentionsBothArms = /\bleft\s+arm\b/i.test(combined) && /\bright\s+arm\b/i.test(combined);
-    if (mentionsBothArms) {
-      for (const name of activeNames) {
-        if (!carrierSet.has(name)) carriedSet.add(name);
-      }
-    }
-  }
-
-  for (const name of carrierSet) {
-    carriedSet.delete(name);
-  }
-
-  return { carriedSet, carrierSet, carrySideByChar };
-}
-
-function detectContactParticipantSet(scene: SceneBeat, activeNames: string[] = []): Set<string> {
-  if (activeNames.length <= 2) return new Set(activeNames);
-  const carryInfo = detectCarriedCharactersInScene(scene, activeNames);
-  const participants = new Set<string>([...carryInfo.carriedSet, ...carryInfo.carrierSet]);
-
-  const combined = `${scene?.spatial_layout || ''}. ${scene?.action_expression || ''}`;
-  const clauses = combined.split(/(?<=[.!;,])\s+|\s+\b(?:while|as|whereas|meanwhile|in the background|in the corner|nearby)\b\s+/i);
-  const contactVerbRe =
-    /\b(carry|carrying|carried|carries|bridal|princess carry|in (?:his|her|their) (?:left |right |both |other |strong |muscular )?arms?|on (?:his|her|their) shoulders?|against (?:his|her|their) (?:chest|torso|shoulder)|astride|piggyback|straddl\w*|hug|hugging|embrac\w*|pinned|pinning|kiss|kissing|lap|riding|hold(?:s|ing)?|held|lifted|lifting|legs dangle|sex|missionary|cowgirl|doggy|oral|penetration|thrust\w*|interlocked|pressed against)\b/i;
-
-  for (const s of clauses) {
-    if (!contactVerbRe.test(s)) continue;
-    for (const name of activeNames) {
-      const first = String(name).replace(/_/g, ' ').trim().split(/\s+/)[0];
-      if (!first) continue;
-      const re = new RegExp(`\\b${first.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'i');
-      if (re.test(s)) participants.add(name);
-    }
-  }
-  return participants.size >= 2 ? participants : new Set(activeNames);
-}
-
-function getPlacementZoneLabel(idx: number, total: number, isContact: boolean, isParticipantInContact = true): string {
-  if (total <= 1) return 'solo subject';
-  if (isContact && isParticipantInContact) {
-    return total <= 2 ? `interacting pair #${idx + 1}` : `central interacting group #${idx + 1}`;
-  }
-  if (total === 2) {
-    return idx === 0 ? 'on the left' : 'on the right';
-  }
-  if (total === 3) {
-    return idx === 0 ? 'on the left' : idx === 1 ? 'in the center' : 'on the right';
-  }
-  const zones = ['far left', 'center-left', 'center-right', 'far right'];
-  return zones[idx] || `Character ${idx + 1}`;
-}
-
-function describeCharacterScenePlacement(
-  name: string,
-  idx: number,
-  total: number,
+function buildUnifiedScenePlacementBlock(
+  scene: SceneBeat,
+  activeNames: string[],
+  charRefEntries: CharacterRefEntry[],
+  characters: Record<string, CharacterRecord>,
+  useRefForScene: boolean,
+  layoutNorm: string,
+  actionNorm: string,
+  gazeNorm: string,
+  cameraAngleKey: CameraAngle,
   isContact: boolean,
-  contactParticipants: Set<string>,
-  carryInfo: CarryDetectionInfo
+  isExplicitIntimate: boolean
 ): string {
-  if (carryInfo.carriedSet.has(name)) {
-    const armSide = carryInfo.carrySideByChar[name];
-    return armSide
-      ? `carried in ${armSide} off the floor — ONLY 1 body in the entire image, NOT standing on the floor`
-      : 'carried in arms off the floor — ONLY 1 body in the entire image, NOT standing on the floor';
+  const rawPlacements = Array.isArray(scene?.character_placements) ? scene.character_placements : [];
+  const placementByCanonical = new Map<string, { posClean: string; exprClean: string }>();
+  for (const entry of rawPlacements) {
+    if (!entry || !entry.name) continue;
+    const canon = findCanonicalCharacterKey(characters, entry.name) || entry.name;
+    if (!activeNames.includes(canon) || placementByCanonical.has(canon)) continue;
+    const posClean = sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(entry.position_and_posture || ''));
+    const exprClean = sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(entry.expression_and_gaze || ''));
+    if (posClean || exprClean) {
+      placementByCanonical.set(canon, { posClean, exprClean });
+    }
   }
-  if (carryInfo.carrierSet.has(name) && carryInfo.carriedSet.size > 0) {
-    return 'central carrier standing on the floor';
+
+  const boundLayout = useRefForScene
+    ? injectImageTokensIntoSceneText(layoutNorm, activeNames, charRefEntries, characters)
+    : layoutNorm;
+  const boundAction = useRefForScene
+    ? injectImageTokensIntoSceneText(actionNorm, activeNames, charRefEntries, characters)
+    : actionNorm;
+  const boundGaze = useRefForScene
+    ? injectImageTokensIntoSceneText(gazeNorm, activeNames, charRefEntries, characters)
+    : gazeNorm;
+
+  const sectionLabel = isExplicitIntimate
+    ? 'Intimate Scene Placement & Pose'
+    : isContact && activeNames.length >= 2
+      ? 'Scene Interaction & Placement'
+      : 'Scene Placement & Pose';
+
+  if (placementByCanonical.size > 0) {
+    const perCharLines: string[] = [];
+    for (const name of activeNames) {
+      const p = placementByCanonical.get(name);
+      if (!p) continue;
+      const c = characters[name];
+      const refIdx = charRefEntries.findIndex((e) => e.name === name);
+      const imgTag = useRefForScene && refIdx >= 0 ? `<image${refIdx + 1}>` : '';
+      const hp = extractHairPhrase(c?.base_tags || '');
+      const tagMeta = [imgTag, hp].filter(Boolean).join(', ');
+      const header = `${name.replace(/_/g, ' ')}${tagMeta ? ` (${tagMeta})` : ''}`;
+      const posBound = useRefForScene
+        ? injectImageTokensIntoSceneText(p.posClean, activeNames, charRefEntries, characters)
+        : p.posClean;
+      const exprBound = useRefForScene
+        ? injectImageTokensIntoSceneText(p.exprClean, activeNames, charRefEntries, characters)
+        : p.exprClean;
+      const body = [posBound, exprBound].filter(Boolean).join('; ');
+      perCharLines.push(`${header}: ${body}`);
+    }
+
+    const allCovered = placementByCanonical.size >= activeNames.length;
+    const pieces: string[] = [];
+    if (boundLayout && !allCovered) {
+      pieces.push(boundLayout);
+    } else if (boundLayout && perCharLines.length >= 2) {
+      pieces.push(`Overall staging: ${boundLayout}`);
+    }
+    if (perCharLines.length > 0) {
+      pieces.push(perCharLines.join(' | '));
+    }
+    if (!allCovered && boundAction) {
+      pieces.push(boundAction);
+    }
+    if (cameraAngleKey === 'from-behind') {
+      pieces.push('backs naturally facing camera looking forward into the scene');
+    } else if (!allCovered && boundGaze) {
+      pieces.push(`Gaze: ${boundGaze}`);
+    }
+    return `${sectionLabel} (single frozen instant — each character appears ONCE ONLY at their exact dynamic position below): ${pieces.filter(Boolean).join('. ')}.`;
   }
-  const inPair = isContact && contactParticipants.has(name);
-  return getPlacementZoneLabel(idx, total, isContact, inPair);
+
+  const fallbackParts = [
+    boundLayout,
+    boundAction,
+    cameraAngleKey === 'from-behind'
+      ? 'backs naturally facing camera looking forward into the scene'
+      : (boundGaze ? `Gaze: ${boundGaze}` : ''),
+  ].filter(Boolean);
+  return `${sectionLabel} (single frozen instant — each character appears ONCE ONLY as staged below): ${fallbackParts.join('. ')}.`;
 }
 
 function describeCharacterForScene(charObj: CharacterRecord, shot: ShotType): string {
@@ -2589,8 +2580,7 @@ export function compileAnimaScenePrompt(
   healCorruptedCharacterHair(reg);
   const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
   const isExplicitIntimate = isExplicitIntimateScene(scene, reg, activeNames);
-  const carryInfo = detectCarriedCharactersInScene(scene, activeNames);
-  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene) || carryInfo.carriedSet.size > 0;
+  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene);
   const rawShot: ShotType = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
   const shot: ShotType = activeNames.length >= 3
     ? 'wide'
@@ -2644,7 +2634,6 @@ export function compileAnimaScenePrompt(
 
   const useRefForScene = (hasRefAdapter || isQwenOmni) && charRefEntries.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
-  const contactParticipants = isContact ? detectContactParticipantSet(scene, activeNames) : new Set<string>();
 
   const rawBg = normalizeAnimaFragment(scene.background_details || '');
   const cleanLoc = cleanLocationTitle(reg.loc || '');
@@ -2681,14 +2670,11 @@ export function compileAnimaScenePrompt(
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
   const identitySeparationClause = buildDistinctIdentityClause(activeNames, reg.characters, charRefEntries);
-  const carriedNamesList = [...carryInfo.carriedSet].map((n) => n.replace(/_/g, ' '));
-  const carryAntiDuplicateClause = carriedNamesList.length > 0
-    ? `Carry Pose & Anti-Duplicate Lock: ${carriedNamesList.join(' and ')} ${carriedNamesList.length > 1 ? 'are' : 'is'} lifted off the ground in arms — render ONLY the carried body in arms and NEVER draw a second standing copy of ${carriedNamesList.join(' or ')} on the floor or in the foreground.`
-    : '';
 
   let finalPrompt = '';
 
   if (isQwenOmni) {
+    // Cast Lock defines PURE IDENTITY & REFERENCE BINDING ONLY — ZERO hardcoded spatial zones!
     const refIntroLines: string[] = [];
     activeNames.forEach((name, idx) => {
       const c = reg.characters[name];
@@ -2696,13 +2682,10 @@ export function compileAnimaScenePrompt(
       const refIdx = charRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
       const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
-      const zone = describeCharacterScenePlacement(name, idx, activeNames.length, isContact, contactParticipants, carryInfo);
       if (imgTag) {
-        refIntroLines.push(
-          `${idx + 1}. ${name} (${zone}, single ${noun} from ${imgTag}: ${compactAnchor})`
-        );
+        refIntroLines.push(`${idx + 1}. ${name} (character in ${imgTag}, single ${noun}: ${compactAnchor})`);
       } else {
-        refIntroLines.push(`${idx + 1}. ${name} (${zone}, single ${noun}: ${compactAnchor})`);
+        refIntroLines.push(`${idx + 1}. ${name} (single ${noun}: ${compactAnchor})`);
       }
     });
 
@@ -2716,31 +2699,28 @@ export function compileAnimaScenePrompt(
     const highestImgTag = charRefEntries.length > 0 ? `<image${Math.min(4, charRefEntries.length)}>` : '<image1>';
     const refRangeLabel = charRefEntries.length > 1 ? `<image1>..${highestImgTag}` : '<image1>';
     const criticalOverrideTail = useRefForScene
-      ? isExplicitIntimate
-        ? `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render anatomically accurate human bodies with clear pelvis/hip alignment and natural limb separation.`
-        : `Override studio backgrounds and standing poses of ${refRangeLabel} with the single frozen scene posture above; render natural human anatomy with forward-aligned heads and limbs.`
+      ? `Keep each person's exact face, hair color, and clothing strictly matched to their assigned reference image (${refRangeLabel}) without mixing outfits or cloning faces; discard studio backgrounds and neutral standing poses of ${refRangeLabel} and render each character ONCE ONLY in the exact dynamic scene posture described above.`
       : '';
 
-    const boundLayout = useRefForScene
-      ? injectImageTokensIntoSceneText(layoutNorm, activeNames, charRefEntries, reg.characters)
-      : layoutNorm;
-    const boundAction = useRefForScene
-      ? injectImageTokensIntoSceneText(actionNorm, activeNames, charRefEntries, reg.characters)
-      : actionNorm;
-    const boundGaze = useRefForScene
-      ? injectImageTokensIntoSceneText(gazeNorm, activeNames, charRefEntries, reg.characters)
-      : gazeNorm;
-
-    const poseClause = isContact && activeNames.length >= 2
-      ? `${isExplicitIntimate ? 'Intimate Pose' : 'Interaction & Pose'}: ${[boundLayout, boundAction, boundGaze ? `Gaze: ${boundGaze}` : ''].filter(Boolean).join('. ')}.`
-      : `Pose & Expression: ${[boundLayout, boundAction, cameraAngleKey === 'from-behind' ? 'backs naturally facing camera looking forward into the scene' : (boundGaze ? `Gaze: ${boundGaze}` : '')].filter(Boolean).join('. ')}.`;
+    const poseClause = buildUnifiedScenePlacementBlock(
+      scene,
+      activeNames,
+      charRefEntries,
+      reg.characters,
+      useRefForScene,
+      layoutNorm,
+      actionNorm,
+      gazeNorm,
+      cameraAngleKey,
+      isContact,
+      isExplicitIntimate
+    );
 
     const mainBody = [
       styleNorm,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       castLockHeader,
       identitySeparationClause,
-      carryAntiDuplicateClause,
       relativeHeightClause,
       `Camera: ${cameraAngleDesc}, ${shotTag}.`,
       poseClause,
@@ -2781,15 +2761,27 @@ export function compileAnimaScenePrompt(
     const charDescriptors = activeNames.map((name, idx) => {
       const c = reg.characters[name];
       const hasRef = useRefForScene && charRefEntries.some((e) => e.name === name);
-      const desc = hasRef
-        ? describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens)
-        : describeCharacterForScene(c, shot);
-      const zone = describeCharacterScenePlacement(name, idx, activeNames.length, isContact, contactParticipants, carryInfo);
-      if (activeNames.length >= 2) {
-        return `character ${idx + 1} ${name} (${zone}): ${desc}`;
+      if (hasRef) {
+        const noun = inferNoun(c.gender_tag, c.base_tags);
+        const compact = describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens);
+        return `character ${idx + 1} (${name}, single ${noun}: ${compact})`;
       }
-      return desc;
+      return describeCharacterForScene(c, shot);
     });
+
+    const animaPlacementBlock = buildUnifiedScenePlacementBlock(
+      scene,
+      activeNames,
+      [],
+      reg.characters,
+      false,
+      layoutNorm,
+      actionNorm,
+      gazeNorm,
+      cameraAngleKey,
+      isContact,
+      isExplicitIntimate
+    );
 
     const foregroundBlock = [
       styleNorm,
@@ -2800,9 +2792,7 @@ export function compileAnimaScenePrompt(
       refStitchHint,
       identitySeparationClause,
       relativeHeightClause,
-      layoutNorm,
-      actionNorm,
-      gazeNorm || 'not looking at viewer',
+      animaPlacementBlock,
       ...charDescriptors,
     ]
       .filter(Boolean)
@@ -2830,15 +2820,12 @@ export function compileAnimaScenePrompt(
   let height = isQwenOmni ? 1152 : 1344;
 
   if (aspectMode === 'portrait_3_4') {
-    // 3:4 vertical portrait ratio (height > width)
     width = 896;
     height = 1152;
   } else if (aspectMode === 'portrait_2_3') {
-    // 2:3 vertical portrait ratio (height > width)
     width = 832;
     height = 1216;
   } else if (aspectMode === 'landscape_16_9') {
-    // Explicit horizontal / cinematic landscape ratio
     if (activeNames.length >= 4) {
       width = 1344;
       height = 768;
@@ -2850,7 +2837,6 @@ export function compileAnimaScenePrompt(
       height = 832;
     }
   } else {
-    // Default: 'vertical_webtoon' (STRICTLY VERTICAL MANHWA/WEBTOON RATIO: height > width in ALL scenes)
     if (activeNames.length >= 4) {
       width = 896;
       height = 1280;
@@ -2878,12 +2864,9 @@ export function compileAnimaScenePrompt(
   const baseNeg = cfg.negativePrompt || reg.negative_prompt;
   const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
   const sceneHairNeg = allNonBlackHair ? ', black hair, jet black hair' : '';
-  const carryDuplicateNeg = carryInfo.carriedSet.size > 0
-    ? ', standing duplicate on floor, second copy of carried character standing on ground, extra child standing in foreground, clone standing beside carrier'
-    : '';
   const negativePrompt = useRefForScene
-    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneHairNeg}${carryDuplicateNeg}`
-    : `${baseNeg}${countAndAnatomyNeg}${sceneHairNeg}${carryDuplicateNeg}`;
+    ? `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneHairNeg}`
+    : `${baseNeg}${countAndAnatomyNeg}${sceneHairNeg}`;
 
   return {
     shotType: shot,
@@ -3263,11 +3246,26 @@ export const PASS2_EXTRACTION_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['shot_type', 'safety', 'characters', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
+        required: ['shot_type', 'safety', 'characters', 'character_placements', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
         properties: {
           shot_type: { type: 'string', enum: ['wide', 'medium', 'close-up'] },
           safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
           characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 4 },
+          character_placements: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 4,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name', 'position_and_posture', 'expression_and_gaze'],
+              properties: {
+                name: { type: 'string' },
+                position_and_posture: { type: 'string' },
+                expression_and_gaze: { type: 'string' },
+              },
+            },
+          },
           spatial_layout: { type: 'string' },
           action_expression: { type: 'string' },
           background_details: { type: 'string' },
@@ -3297,6 +3295,8 @@ export function evaluateQcPass(
     has_hand_or_finger_flaw?: boolean;
     defects?: QcDefectType[];
     summary_tr?: string;
+    prompt_issue_en?: string;
+    corrected_scene_layout_en?: string;
   },
   expectedPersonCount: number,
   strictness: QcStrictness = 'medium'
@@ -3393,6 +3393,8 @@ export function evaluateQcPass(
     defects: [...defectsSet],
     blockingDefects,
     summaryTr: String(rawResult?.summary_tr || (passed ? 'Anatomi ve karakterler uygun' : `Kusur tespit edildi: ${[...defectsSet].join(', ')}`)).trim(),
+    promptIssueEn: String(rawResult?.prompt_issue_en || '').trim(),
+    correctedSceneLayoutEn: String(rawResult?.corrected_scene_layout_en || '').trim(),
   };
 }
 
@@ -3401,96 +3403,66 @@ export function applyQcRemediationToCompiledScene(
   qcEval: QcEvaluationResult,
   reg: RpRegistry,
   activeNames: string[] = [],
-  attemptIndex = 1
+  attemptIndex = 1,
+  workingScene?: SceneBeat,
+  cfg: EngineConfig = DEFAULT_ENGINE_CONFIG
 ): CompiledScenePrompt {
-  const next: CompiledScenePrompt = {
-    ...compiled,
-  };
-
   const defects = new Set<QcDefectType>(qcEval?.defects || []);
-  const positiveFixes: string[] = [];
   const negativeFixes: string[] = [];
 
-  if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
-    negativeFixes.push(
-      '(extra arms:1.45)',
-      '(extra legs:1.45)',
-      '(three arms:1.5)',
-      '(three legs:1.5)',
-      '(double torso:1.55)',
-      '(two torsos:1.55)',
-      '(conjoined twins:1.55)',
-      '(fused limbs:1.45)',
-      '(twisted neck:1.45)',
-      '(backwards head:1.5)',
-      '(dislocated shoulder:1.4)'
-    );
-    positiveFixes.push(
-      'STRICT ANATOMY CORRECTION: each character has strictly ONE head, ONE torso, TWO natural arms, and TWO natural legs with anatomically grounded joints and clear limb separation'
-    );
-    if (next.cameraAngle === 'low-angle' || next.cameraAngle === 'dutch-tilt' || next.cameraAngle === 'from-behind' || next.cameraAngle === 'top-down') {
-      next.cameraAngle = 'three-quarter-side';
-      next.prompt = next.prompt.replace(
-        /Camera & Framing:[^.]+/i,
-        `Camera & Framing: ${CAMERA_ANGLE_DESCRIPTORS['three-quarter-side']}`
-      );
+  if (workingScene) {
+    const vlmRewrite = normalizeAnimaFragment(qcEval?.correctedSceneLayoutEn || '');
+    if (vlmRewrite.length >= 24) {
+      workingScene.spatial_layout = vlmRewrite;
+      workingScene.character_placements = [];
+      workingScene.action_expression = '';
+      workingScene.gaze_direction = '';
     }
+    if (
+      (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) &&
+      (workingScene.camera_angle === 'eye-level-profile' ||
+        workingScene.camera_angle === 'low-angle' ||
+        workingScene.camera_angle === 'dutch-tilt' ||
+        workingScene.camera_angle === 'from-behind' ||
+        workingScene.camera_angle === 'top-down')
+    ) {
+      workingScene.camera_angle = 'three-quarter-side';
+    }
+    const recompiled = compileAnimaScenePrompt(workingScene, reg, cfg, compiled.characterRefEntries.length > 0);
+    const next: CompiledScenePrompt = { ...recompiled };
+    if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+      const count = activeNames.length || 1;
+      negativeFixes.push('(cloned character:1.45)', '(duplicate person:1.45)', count === 1 ? '(2people:1.45)' : `(${count + 1}people:1.45)`);
+      next.refGuidance = Math.min(4.2, Number((compiled.refGuidance + 0.4).toFixed(2)));
+    }
+    if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
+      negativeFixes.push('(extra arms:1.4)', '(extra legs:1.4)', '(double torso:1.5)', '(fused limbs:1.4)');
+    }
+    if (defects.has('minor_hand_flaw')) {
+      negativeFixes.push('(bad hands:1.35)', '(extra fingers:1.35)', '(fused fingers:1.35)');
+    }
+    if (negativeFixes.length > 0) {
+      next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
+    }
+    void attemptIndex;
+    return next;
   }
 
+  const next: CompiledScenePrompt = { ...compiled };
+  if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
+    negativeFixes.push('(extra arms:1.4)', '(extra legs:1.4)', '(double torso:1.5)', '(fused limbs:1.4)');
+  }
   if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
     const count = activeNames.length || 1;
-    negativeFixes.push(
-      '(cloned character:1.5)',
-      '(duplicate person:1.5)',
-      '(twins:1.45)',
-      '(identical faces:1.45)',
-      '(identical hair:1.45)',
-      count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.5)`
-    );
-    const distinctDesc = activeNames
-      .map((name, idx) => {
-        const c = reg?.characters?.[name];
-        const hp = extractHairPhrase(c?.base_tags || '') || 'distinct hair';
-        const g = (c?.gender_tag || '1person').includes('girl') ? 'woman' : 'man';
-        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>: ${g} with ${hp})`;
-      })
-      .join(' vs ');
-    positiveFixes.push(
-      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face or hair color`
-    );
-    next.refGuidance = Math.min(4.0, Number((next.refGuidance + 0.35).toFixed(2)));
+    negativeFixes.push('(cloned character:1.45)', '(duplicate person:1.45)', count === 1 ? '(2people:1.45)' : `(${count + 1}people:1.45)`);
+    next.refGuidance = Math.min(4.2, Number((next.refGuidance + 0.4).toFixed(2)));
   }
-
-  if (defects.has('wrong_hair_color')) {
-    const hairLocks = activeNames
-      .map((name, idx) => {
-        const c = reg?.characters?.[name];
-        const hp = extractHairPhrase(c?.base_tags || '');
-        if (!hp) return '';
-        const fam = getHairColorFamily(hp);
-        if (fam && fam !== 'black') {
-          negativeFixes.push('(black hair:1.35)', '(dark brown hair:1.25)');
-        }
-        return `${name.replace(/_/g, ' ')} (<image${idx + 1}>) MUST have ${hp}`;
-      })
-      .filter(Boolean);
-    if (hairLocks.length) {
-      positiveFixes.push(`HAIR COLOR CORRECTION: ${hairLocks.join('; ')}`);
-    }
-  }
-
   if (defects.has('minor_hand_flaw')) {
-    negativeFixes.push('(bad hands:1.4)', '(mutated hands:1.4)', '(extra fingers:1.4)', '(fused fingers:1.4)', '(malformed hands:1.4)');
-    positiveFixes.push('clean natural five-fingered hands with natural resting finger posture');
-  }
-
-  if (positiveFixes.length > 0) {
-    next.prompt = `${positiveFixes.join('. ')}. ${next.prompt}`;
+    negativeFixes.push('(bad hands:1.35)', '(extra fingers:1.35)', '(fused fingers:1.35)');
   }
   if (negativeFixes.length > 0) {
     next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
   }
-
   void attemptIndex;
   return next;
 }

@@ -1,8 +1,8 @@
 {
-  "version": "6.7.4",
+  "version": "6.8.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.7.4: 3+ Karakter Taşıma/Kucaklama Sahnesi Klon Engelleme & Saç Rengi Hırsızlığı Koruması — Cast Lock içinde taşınan 3. karakterlere (Mina vb.) çelişkili 'on the far right, clearly separated' etiketi verilmesi engellendi; detectCarriedCharactersInScene ve Carry Pose & Anti-Duplicate Lock eklendi; noktalı virgül (;) cümleciklerinden karakterler arası saç rengi sızması engellendi ve bozulan saç renkleri otomatik onarılır."
+  "notes": "v6.8.0: Dinamik Tek Kaynaklı Konumlandırma (SSOT) & Gerçek Prompt Onaran Kapalı Döngü QC — Senaryoya özel taşıma yama kodları ve Cast Lock içindeki sabit sol/orta/sağ zon zorlamaları tamamen kaldırıldı; Pass-2 LLM her karakter için senaryoya uygun tek ve net konum/poz (character_placements) üretir, Cast Lock yalnızca kimlik ve <imageN> eşleştirmesi yapar; QC VLM artık üretilen görselle birlikte gerçek pozitif promptu da okuyup hatalı sahne yerleşimini yeniden yazar ve düzeltilmiş promptu temiz biçimde yeniden derler."
 }
