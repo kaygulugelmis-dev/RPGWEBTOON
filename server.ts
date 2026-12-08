@@ -735,12 +735,12 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '6.7.3';
+      let pkgVersion = '6.7.4';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
       } catch {
-        // default 6.7.3
+        // default 6.7.4
       }
 
       const commitMessage = customMessage || `Release v${pkgVersion} — Anti-clone & outfit separation overhaul for Qwen-Image-2.1 and Anima`;

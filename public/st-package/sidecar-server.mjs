@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.7.3';
+  return '6.7.4';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -878,8 +878,8 @@ const LIGHT_OR_VIBRANT_HAIR_REGEX =
 
 const TURKISH_HAIR_COLOR_RULES = [
   { re: /(?:platin\s*sar[ıi]s?[ıi]?|platin\s*(?:rengi\s*)?sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*platin)/i, en: 'platinum blonde' },
-  { re: /(?:alt[ıi]n\s*sar[ıi]s[ıi]|alt[ıi]n\s*(?:rengi\s*)?sa[çc]|bal\s*sar[ıi]s[ıi]|sar[ıi][şs][ıi]n|sar[ıi]\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|[öo]rg[üu]l[üu]|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|dalgal[ıi]\s+)?(?:alt[ıi]n\s*sar[ıi]s[ıi]|bal\s*sar[ıi]s[ıi]|sar[ıi]))/i, en: 'golden blonde' },
-  { re: /(?:ate[şs]\s*k[ıi]z[ıi]l[ıi]?|k[ıi]z[ıi]l\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|\s)*sa[çc]|k[ıi]z[ıi]l\s*sa[çc]l[ıi]|k[ıi]rm[ıi]z[ıi]\s*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|dalgal[ıi]\s+)?(?:ate[şs]\s*)?(?:k[ıi]z[ıi]l|k[ıi]rm[ıi]z[ıi]))/i, en: 'vibrant crimson red' },
+  { re: /(?:alt[ıi]n\s*sar[ıi]s[ıi]|alt[ıi]n\s*(?:rengi\s*)?sa[çc]|bal\s*sar[ıi]s[ıi]|sapsar[ıi]\s*sa[çc]|sar[ıi][şs][ıi]n|sar[ıi]\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|[öo]rg[üu]l[üu]|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|dalgal[ıi]\s+)?(?:alt[ıi]n\s*sar[ıi]s[ıi]|bal\s*sar[ıi]s[ıi]|sapsar[ıi]|sar[ıi]))/i, en: 'golden blonde' },
+  { re: /(?:ate[şs]\s*k[ıi]z[ıi]l[ıi]?|k[ıi]pk[ıi]rm[ıi]z[ıi]\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|\s)*sa[çc]|k[ıi]pk[ıi]z[ıi]l\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|\s)*sa[çc]|kan\s*k[ıi]rm[ıi]z[ıi]s[ıi]?\s*sa[çc]|yakut\s*k[ıi]z[ıi]l[ıi]?\s*sa[çc]|al\s*k[ıi]z[ıi]l\s*sa[çc]|k[ıi]z[ıi]l\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|\s)*sa[çc]|k[ıi]z[ıi]l\s*sa[çc]l[ıi]|k[ıi]rm[ıi]z[ıi]\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|k[ıi]v[ıi]rc[ıi]k|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|dalgal[ıi]\s+)?(?:ate[şs]\s*)?(?:k[ıi]pk[ıi]rm[ıi]z[ıi]|k[ıi]pk[ıi]z[ıi]l|k[ıi]z[ıi]l|k[ıi]rm[ıi]z[ıi]))/i, en: 'vibrant crimson red' },
   { re: /(?:bak[ıi]r\s*(?:rengi\s*|k[ıi]z[ıi]l[ıi]?\s*)?sa[çc]|turuncu\s*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:bak[ıi]r|turuncu))/i, en: 'copper ginger' },
   { re: /(?:g[üu]m[üu][şs]\s*(?:beyaz[ıi]?\s*|rengi\s*)?sa[çc]|g[üu]m[üu][şs]i\s*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+)?g[üu]m[üu][şs])/i, en: 'silver-white' },
   { re: /(?:kar\s*beyaz[ıi]?\s*sa[çc]|bembeyaz\s*sa[çc]|beyaz\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+)?(?:kar\s*)?beyaz)/i, en: 'snow-white' },
@@ -890,7 +890,7 @@ const TURKISH_HAIR_COLOR_RULES = [
   { re: /(?:pembe\s*(?:uzun|k[ıi]sa|\s)*sa[çc]|g[üu]l\s*kurusu\s*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*pembe)/i, en: 'rose pink' },
   { re: /(?:mavi\s*(?:uzun|k[ıi]sa|\s)*sa[çc]|lacivert\s*sa[çc]|turkuaz\s*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:mavi|lacivert|turkuaz))/i, en: 'vivid blue' },
   { re: /(?:ye[şs]il\s*(?:uzun|k[ıi]sa|\s)*sa[çc]|z[üu]mr[üu]t\s*(?:ye[şs]ili\s*)?sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:ye[şs]il|z[üu]mr[üu]t))/i, en: 'emerald green' },
-  { re: /(?:kuzguni\s*siyah\s*sa[çc]|k[öo]m[üu]r\s*siyah[ıi]\s*sa[çc]|simsiyah\s*sa[çc]|siyah\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|da[ğg][ıi]n[ıi]k|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|kuzguni\s+)?siyah)/i, en: 'jet black' },
+  { re: /(?:kuzguni\s*siyah\s*sa[çc]|k[öo]m[üu]r\s*siyah[ıi]\s*sa[çc]|simsiyah\s*sa[çc]|kapkara\s*sa[çc]|siyah\s*(?:uzun|k[ıi]sa|dalgal[ıi]|d[üu]z|da[ğg][ıi]n[ıi]k|\s)*sa[çc]|sa[çc](?:lar[ıi]|\s*rengi)?\s*[:=-]?\s*(?:uzun\s+|k[ıi]sa\s+|kuzguni\s+)?siyah)/i, en: 'jet black' },
 ];
 
 const NON_CHARACTER_ATTRIBUTE_HEADERS =
@@ -991,9 +991,17 @@ function extractCharacterContextSnippets(charName, storyText) {
       if (block.trim()) snippets.push(block.trim());
     }
 
-    // Also build a sentence-scoped inline prose snippet from the first line so single-paragraph multi-character lore never bleeds across sentences
-    const sentences = firstLine.split(/(?<=[.!?])\s+/);
+    // Also build a clause-scoped inline prose snippet from the first line (splitting on . ! ? ; so semicolon clauses describing another character's hair never bleed across characters)
+    const sentences = firstLine.split(/(?<=[.!?;])\s+/);
     let charScoped = sentences[0] || firstLine;
+    // Skip non-profile matches where charName is only a genitive body-part/action reference for someone else (e.g. "Berk'in güçlü tutuşuyla havada asılı kalmıştı")
+    const actionGenitiveRe = new RegExp(
+      `^(?:${namePattern})['’][ıiuü]?n\\s+(?:g[üu][çc]l[üu]\\s+|devasa\\s+|kasl[ıi]\\s+|sa[ğg]\\s+|sol\\s+|di[ğg]er\\s+|geniş\\s+)*(?:kol|tutu[şs]|el|omuz|omz|g[öo][ğg][üu]?s|boyn|boyun|bile[ğg]|bilek|kuca[ğg]|kucak|s[ıi]rt|yan|bacak)`,
+      'i'
+    );
+    if (!isProfileHeader && actionGenitiveRe.test(charScoped.trim())) {
+      continue;
+    }
     for (let si = 1; si < sentences.length; si++) {
       const s = sentences[si].trim();
       if (
@@ -1353,15 +1361,23 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
       if (!charObj.base_tags && item.base_tags) {
         charObj.base_tags = enrichBaseTagsWithContextHair(item.base_tags, safeName, hairContext);
       } else if (charObj.base_tags) {
-        const prevHairFam = getHairColorFamily(extractHairPhrase(charObj.base_tags));
-        const enriched = enrichBaseTagsWithContextHair(charObj.base_tags, safeName, `${item.base_tags || ''}\n${hairContext}`);
-        const withDistinct = ensureDistinctHairColorForCharacter(enriched, charObj.gender_tag, reg.characters, safeName);
-        if (withDistinct !== charObj.base_tags) {
-          const nextHairFam = getHairColorFamily(extractHairPhrase(withDistinct));
-          charObj.base_tags = withDistinct;
-          if (!charObj.body_sheet.image_file || (prevHairFam !== nextHairFam && (reg.turn_count || 0) <= 2)) {
-            charObj.body_sheet.needs_regen = true;
-            charObj.body_sheet.skip_prev_ref = true;
+        const existingHair = extractHairPhrase(charObj.base_tags);
+        const allowHairUpdate = !existingHair || Boolean(delta.is_world_setup) || (reg.turn_count || 0) <= 1;
+        if (allowHairUpdate) {
+          const prevHairFam = getHairColorFamily(existingHair);
+          const enriched = enrichBaseTagsWithContextHair(
+            charObj.base_tags,
+            safeName,
+            `${item.base_tags || ''}\n${reg.world?.lore || ''}`
+          );
+          const withDistinct = ensureDistinctHairColorForCharacter(enriched, charObj.gender_tag, reg.characters, safeName);
+          if (withDistinct !== charObj.base_tags) {
+            const nextHairFam = getHairColorFamily(extractHairPhrase(withDistinct));
+            charObj.base_tags = withDistinct;
+            if (!charObj.body_sheet.image_file || (prevHairFam !== nextHairFam && (reg.turn_count || 0) <= 2)) {
+              charObj.body_sheet.needs_regen = true;
+              charObj.body_sheet.skip_prev_ref = true;
+            }
           }
         }
       }
@@ -3444,12 +3460,115 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
   return safePool[idx];
 }
 
-function detectContactParticipantSet(scene, activeNames = []) {
+function healCorruptedCharacterHair(reg) {
+  if (!reg || !reg.characters) return;
+  const charEntries = Object.entries(reg.characters);
+  if (charEntries.length < 2) return;
+  const loreText = String(reg.world?.lore || '');
+  const femaleHairFams = new Set();
+  for (const [, c] of charEntries) {
+    if ((c?.gender_tag || '').includes('girl')) {
+      const fam = getHairColorFamily(extractHairPhrase(c?.base_tags || ''));
+      if (fam) femaleHairFams.add(fam);
+    }
+  }
+  for (const [name, c] of charEntries) {
+    if (!c || !(c.gender_tag || '').includes('boy')) continue;
+    const currentHair = extractHairPhrase(c.base_tags || '');
+    const currentFam = getHairColorFamily(currentHair);
+    if (!currentFam) continue;
+    const loreHair = extractCharacterHairColorFromText(name, loreText);
+    if (loreHair) {
+      const loreFam = getHairColorFamily(loreHair);
+      if (loreFam && loreFam !== currentFam) {
+        c.base_tags = c.base_tags.replace(HAIR_COLOR_PHRASE_REGEX, loreHair);
+        if (c.body_sheet?.body_tags) {
+          c.body_sheet.body_tags = c.body_sheet.body_tags.replace(HAIR_COLOR_PHRASE_REGEX, loreHair);
+        }
+      }
+      continue;
+    }
+    // If a 1boy character's hair was overwritten by a 1girl character's hair color (e.g. Berk getting Elara's golden blonde hair from a semicolon clause) without any lore profile assigning that color to him, restore to jet black hair
+    if (currentFam === 'blonde' && femaleHairFams.has('blonde')) {
+      c.base_tags = c.base_tags.replace(HAIR_COLOR_PHRASE_REGEX, 'jet black hair');
+      if (c.body_sheet?.body_tags) {
+        c.body_sheet.body_tags = c.body_sheet.body_tags.replace(HAIR_COLOR_PHRASE_REGEX, 'jet black hair');
+      }
+    }
+  }
+}
+
+function detectCarriedCharactersInScene(scene, activeNames = [], characters = {}) {
+  const combined = `${scene?.spatial_layout || ''}. ${scene?.action_expression || ''}`;
+  const carriedSet = new Set();
+  const carrierSet = new Set();
+  const carrySideByChar = {};
+  if (activeNames.length < 2) return { carriedSet, carrierSet, carrySideByChar };
+
+  const carrySceneRe =
+    /\b(carry|carrying|carried|carries|hold(?:s|ing)?\b[^.!;]{0,65}\bin\s+(?:his|her|their)\s+(?:left\s+|right\s+|both\s+|other\s+|strong\s+|muscular\s+)?arms?|held\s+(?:high\s+|up\s+|tightly\s+|gently\s+|securely\s+)?(?:in\s+(?:his|her|their)\s+(?:left\s+|right\s+)?arms?|against\s+(?:his|her|their)\s+(?:chest|torso|shoulder))|lifted\s+(?:into|in|up|off)|lifting\b|bridal\s+carry|princess\s+carry|over\s+(?:his|her|their)\s+shoulder|on\s+(?:his|her|their)\s+shoulders|under\s+(?:his|her|their)\s+(?:left\s+|right\s+)?arm|legs\s+dangle|dangling\s+from)\b/i;
+
+  if (!carrySceneRe.test(combined)) {
+    return { carriedSet, carrierSet, carrySideByChar };
+  }
+
+  for (const name of activeNames) {
+    const first = String(name).replace(/_/g, ' ').trim().split(/\s+/)[0];
+    if (!first) continue;
+    const esc = first.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+
+    const activeCarrierRe = new RegExp(
+      `\\b${esc}\\b[^.!;]{0,55}\\b(?:carries|carrying|carried|holds|holding|lifted|lifting)\\b|\\b${esc}['’]?s\\s+(?:left\\s+|right\\s+|strong\\s+|muscular\\s+|massive\\s+)?(?:arms?|chest|shoulders?)`,
+      'i'
+    );
+    const passiveCarriedRe = new RegExp(
+      `(?:\\b(?:holding|carrying|carries|lifting|lifted|cradling|cradles)\\b[^.!;,]{0,45}\\b${esc}\\b)|(?:\\b${esc}\\b[^.!;,]{0,45}\\b(?:is\\s+held|is\\s+carried|is\\s+lifted|in\\s+(?:his|her|their)\\s+(?:left\\s+|right\\s+)?arms?|against\\s+(?:his|her|their)\\s+(?:chest|torso|shoulder)|under\\s+(?:his|her|their)\\s+(?:left\\s+|right\\s+)?arm|on\\s+(?:his|her|their)\\s+shoulders?))|(?:\\b${esc}['’]?s\\s+(?:long\\s+|small\\s+|slender\\s+)?legs\\s+dangle)`,
+      'i'
+    );
+
+    if (passiveCarriedRe.test(combined)) {
+      carriedSet.add(name);
+      const leftRe = new RegExp(`\\b${esc}\\b[^.!;,]{0,45}\\bleft\\s+arm|\\bleft\\s+arm[^.!;,]{0,45}\\b${esc}\\b`, 'i');
+      const rightRe = new RegExp(`\\b${esc}\\b[^.!;,]{0,45}\\bright\\s+arm|\\bright\\s+arm[^.!;,]{0,45}\\b${esc}\\b`, 'i');
+      if (leftRe.test(combined)) carrySideByChar[name] = 'left arm';
+      else if (rightRe.test(combined)) carrySideByChar[name] = 'right arm';
+    } else if (activeCarrierRe.test(combined)) {
+      carrierSet.add(name);
+    }
+  }
+
+  // If carry verbs matched and we have 1 male / tallest character + 1-2 female / shorter characters where all non-carriers are being carried
+  if (carriedSet.size > 0 && carrierSet.size === 0) {
+    for (const name of activeNames) {
+      if (!carriedSet.has(name)) carrierSet.add(name);
+    }
+  } else if (carrierSet.size === 1 && carriedSet.size > 0 && activeNames.length === 3) {
+    // Check if the prompt mentions both left arm and right arm carry (e.g. carrying one girl in left arm and the other in right arm)
+    const mentionsBothArms = /\bleft\s+arm\b/i.test(combined) && /\bright\s+arm\b/i.test(combined);
+    if (mentionsBothArms) {
+      for (const name of activeNames) {
+        if (!carrierSet.has(name)) carriedSet.add(name);
+      }
+    }
+  }
+
+  for (const name of carrierSet) {
+    carriedSet.delete(name);
+  }
+
+  return { carriedSet, carrierSet, carrySideByChar };
+}
+
+function detectContactParticipantSet(scene, activeNames = [], characters = {}) {
   if (activeNames.length <= 2) return new Set(activeNames);
+  const carryInfo = detectCarriedCharactersInScene(scene, activeNames, characters);
+  const participants = new Set([...carryInfo.carriedSet, ...carryInfo.carrierSet]);
+
   const combined = `${scene?.spatial_layout || ''}. ${scene?.action_expression || ''}`;
   const clauses = combined.split(/(?<=[.!;,])\s+|\s+\b(?:while|as|whereas|meanwhile|in the background|in the corner|nearby)\b\s+/i);
-  const contactVerbRe = /\b(carry|carrying|carried|bridal|princess carry|in (?:his|her|their) arms|on (?:his|her|their) shoulders|astride|piggyback|straddl\w*|hug|hugging|embrac\w*|pinned|pinning|kiss|kissing|lap|riding|holding (?:him|her|his|her waist) ?(?:up)?|lifted|lifting|sex|missionary|cowgirl|doggy|oral|penetration|thrust\w*|interlocked|pressed against)\b/i;
-  const participants = new Set();
+  const contactVerbRe =
+    /\b(carry|carrying|carried|carries|bridal|princess carry|in (?:his|her|their) (?:left |right |both |other |strong |muscular )?arms?|on (?:his|her|their) shoulders?|against (?:his|her|their) (?:chest|torso|shoulder)|astride|piggyback|straddl\w*|hug|hugging|embrac\w*|pinned|pinning|kiss|kissing|lap|riding|hold(?:s|ing)?|held|lifted|lifting|legs dangle|sex|missionary|cowgirl|doggy|oral|penetration|thrust\w*|interlocked|pressed against)\b/i;
+
   for (const s of clauses) {
     if (!contactVerbRe.test(s)) continue;
     for (const name of activeNames) {
@@ -3459,25 +3578,41 @@ function detectContactParticipantSet(scene, activeNames = []) {
       if (re.test(s)) participants.add(name);
     }
   }
-  return participants.size >= 2 ? participants : new Set(activeNames.slice(0, 2));
+  return participants.size >= 2 ? participants : new Set(activeNames);
 }
 
 function getPlacementZoneLabel(idx, total, isContact, isParticipantInContact = true) {
   if (total <= 1) return 'solo subject';
   if (isContact && isParticipantInContact) {
-    return total <= 2 ? `interacting pair #${idx + 1}` : `central interacting pair #${idx + 1}`;
+    return total <= 2 ? `interacting pair #${idx + 1}` : `central interacting group #${idx + 1}`;
   }
   if (total === 2) return idx === 0 ? 'on the left' : 'on the right';
-  if (total === 3) return idx === 0 ? 'on the left' : idx === 1 ? 'in the center' : 'on the far right, clearly separated';
-  return idx === 0 ? 'far left' : idx === 1 ? 'center-left' : idx === 2 ? 'center-right' : 'far right, clearly separated';
+  if (total === 3) return idx === 0 ? 'on the left' : idx === 1 ? 'in the center' : 'on the right';
+  return idx === 0 ? 'far left' : idx === 1 ? 'center-left' : idx === 2 ? 'center-right' : 'far right';
+}
+
+function describeCharacterScenePlacement(name, idx, total, isContact, contactParticipants, carryInfo) {
+  if (carryInfo?.carriedSet?.has(name)) {
+    const armSide = carryInfo.carrySideByChar?.[name];
+    return armSide
+      ? `carried in ${armSide} off the floor — ONLY 1 body in the entire image, NOT standing on the floor`
+      : 'carried in arms off the floor — ONLY 1 body in the entire image, NOT standing on the floor';
+  }
+  if (carryInfo?.carrierSet?.has(name) && carryInfo?.carriedSet?.size > 0) {
+    return 'central carrier standing on the floor';
+  }
+  const inPair = isContact && contactParticipants.has(name);
+  return getPlacementZoneLabel(idx, total, isContact, inPair);
 }
 
 function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
+  healCorruptedCharacterHair(reg);
   const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
 
   const isExplicitIntimate = isExplicitIntimateScene(scene, reg, activeNames);
-  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene);
-  const contactParticipants = isContact ? detectContactParticipantSet(scene, activeNames) : new Set();
+  const carryInfo = detectCarriedCharactersInScene(scene, activeNames, reg.characters);
+  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene) || carryInfo.carriedSet.size > 0;
+  const contactParticipants = isContact ? detectContactParticipantSet(scene, activeNames, reg.characters) : new Set();
   const rawShot = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
   const shot = (isExplicitIntimate || activeNames.length >= 3) && rawShot === 'close-up' ? 'medium' : rawShot;
   const cameraAngleKey = resolveSceneCameraAngle(scene, reg, activeNames, isContact, isExplicitIntimate);
@@ -3545,6 +3680,10 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
   const identitySeparationClause = buildDistinctIdentityClause(activeNames, reg.characters, characterRefEntries);
+  const carriedNamesList = [...carryInfo.carriedSet].map((n) => n.replace(/_/g, ' '));
+  const carryAntiDuplicateClause = carriedNamesList.length > 0
+    ? `Carry Pose & Anti-Duplicate Lock: ${carriedNamesList.join(' and ')} ${carriedNamesList.length > 1 ? 'are' : 'is'} lifted off the ground in arms — render ONLY the carried body in arms and NEVER draw a second standing copy of ${carriedNamesList.join(' or ')} on the floor or in the foreground.`
+    : '';
 
   let finalPrompt = '';
 
@@ -3556,8 +3695,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       const refIdx = characterRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
       const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
-      const inPair = isContact && contactParticipants.has(name);
-      const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, inPair);
+      const zone = describeCharacterScenePlacement(name, idx, activeNames.length, isContact, contactParticipants, carryInfo);
       if (imgTag) {
         refIntroLines.push(
           `${idx + 1}. ${name} (character in ${imgTag}, ${zone}, single ${noun}: ${compactAnchor})`
@@ -3601,6 +3739,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       safetyTag ? `uncensored, ${safetyTag}` : '',
       castLockHeader,
       identitySeparationClause,
+      carryAntiDuplicateClause,
       relativeHeightClause,
       `Camera: ${cameraAngleDesc}, ${shotTag}.`,
       poseClause,
@@ -3646,7 +3785,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       if (hasRef) {
         const noun = inferNoun(c.gender_tag, c.base_tags);
         const compact = describeCompactCharacterAnchor(c, shot, true, sharedSpeciesTokens);
-        const zone = getPlacementZoneLabel(idx, activeNames.length, isContact, contactParticipants.has(name));
+        const zone = describeCharacterScenePlacement(name, idx, activeNames.length, isContact, contactParticipants, carryInfo);
         return `character ${idx + 1} (${name}, ${zone}, single ${noun}: ${compact})`;
       }
       const desc = describeCharacterForScene(c, shot);
@@ -3756,7 +3895,10 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     ? ', barefoot, bare feet'
     : '';
   const sceneHairNeg = allNonBlackHair ? ', black hair, jet black hair' : '';
-  const negativePrompt = `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneBarefootNeg}${sceneHairNeg}`;
+  const carryDuplicateNeg = carryInfo.carriedSet.size > 0
+    ? ', standing duplicate on floor, second copy of carried character standing on ground, extra child standing in foreground, clone standing beside carrier'
+    : '';
+  const negativePrompt = `${baseNeg}, ${SCENE_POSE_BLEED_NEGATIVE_TAGS}${countAndAnatomyNeg}${sceneBarefootNeg}${sceneHairNeg}${carryDuplicateNeg}`;
 
   return {
     shotType: shot,
@@ -3844,7 +3986,11 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
     // Prefer ModelSamplingAuraFlow for Qwen-Image-2.1 (an AuraFlow/MMDiT architecture).
     // For 2+ character scenes, slightly higher shift (3.25-3.45) keeps the solver in the structural layout phase longer so characters occupy separate spatial slots before textures lock!
-    const baseShift = Number.isFinite(cfg.auraFlowShift) ? cfg.auraFlowShift : 3.0;
+    const baseShift = Number.isFinite(compiled.auraFlowShift)
+      ? compiled.auraFlowShift
+      : Number.isFinite(cfg.auraFlowShift)
+        ? cfg.auraFlowShift
+        : 3.0;
     const effectiveAuraShift = refCount >= 3 ? Math.max(baseShift, 3.4) : refCount === 2 ? Math.max(baseShift, 3.2) : baseShift;
     if (caps?.hasAuraFlow !== false) {
       graph['11'] = {
@@ -4472,16 +4618,19 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
   if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
     const count = activeNames.length || 1;
     negativeFixes.push(
-      '(cloned character:1.5)',
-      '(duplicate person:1.5)',
+      '(cloned character:1.55)',
+      '(duplicate person:1.55)',
+      '(standing duplicate on floor:1.55)',
+      '(second copy of character in foreground:1.55)',
       '(twins:1.45)',
       '(identical faces:1.45)',
       '(identical hair:1.45)',
       '(identical outfits:1.45)',
-      count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.5)`
+      count === 1 ? '(2people:1.5), (multiple people:1.5)' : `(${count + 1}people:1.55)`
     );
-    // Lower CFG on clone retry so the dominant reference image stops over-saturating other characters
-    next.cfg = count >= 3 ? 2.9 : 3.2;
+    // Lower CFG and increase AuraFlow shift on clone retry so the dominant reference image stops over-saturating or spawning a foreground clone
+    next.cfg = count >= 3 ? (attemptIndex >= 2 ? 2.6 : 2.85) : 3.2;
+    next.auraFlowShift = count >= 3 ? 3.8 : 3.5;
 
     // Rotate characterRefEntries by 1 slot on clone retry so a single dominant reference slot (<image1>) does not monopolize attention,
     // and re-compile the prompt with the rotated reference indices so Cast Lock and inline (<imageN>) match the rotated slots!
@@ -4493,6 +4642,19 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
         next.prompt = recompiled.prompt;
       } catch {}
     }
+
+    // Strip any residual "clearly separated" / "on the far right" tags that could encourage a duplicate standing figure
+    next.prompt = next.prompt.replace(/,\s*on the far right,\s*clearly separated/gi, ', interacting in central group');
+
+    // Check if VLM summary named a specific duplicated character (e.g. "Mina")
+    const summaryText = String(qcEval?.summaryTr || '');
+    const duplicatedCharNames = activeNames.filter((name) => {
+      const first = String(name).replace(/_/g, ' ').trim().split(/\s+/)[0];
+      return first && new RegExp(`\\b${first.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'i').test(summaryText);
+    });
+    const singleInstanceTarget = duplicatedCharNames.length > 0
+      ? `; CRITICAL: render ONLY ONE single instance of ${duplicatedCharNames.map((n) => n.replace(/_/g, ' ')).join(' and ')} in the entire frame (no extra standing copy on the floor or foreground)`
+      : '';
 
     const distinctDesc = activeNames
       .map((name) => {
@@ -4506,7 +4668,7 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, scene, reg, activeN
       })
       .join(' vs ');
     positiveFixes.push(
-      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face, hair color, or clothing`
+      `ANTI-CLONE & EXACT COUNT OVERRIDE: render strictly ${count} distinct individual(s) (${distinctDesc}); never duplicate any character face, hair color, or clothing${singleInstanceTarget}`
     );
     // Increase Anima reference guidance to lock distinct stitched slots
     if (typeof next.refGuidance === 'number') {

@@ -1,8 +1,8 @@
 {
-  "version": "6.7.3",
+  "version": "6.7.4",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.7.3: Gemma 4 26B-A4B (mmproj-f16) & Düşünme Etiketi Tam Uyumluluğu — extractBalancedJson içinde Gemma 4 <|channel>thought ve <|thought|> blokları temizlenir; QC VLM çağrısında max_tokens 1200'e ve zaman aşımı 120s'e çıkarılarak 26B + 1.3GB mmproj-f16 JIT yüklemesi tam desteklenir; LM Studio Vision (VLM) algılama durumu /v1/diagnostics ve Sistem Tanısı paneline eklendi."
+  "notes": "v6.7.4: 3+ Karakter Taşıma/Kucaklama Sahnesi Klon Engelleme & Saç Rengi Hırsızlığı Koruması — Cast Lock içinde taşınan 3. karakterlere (Mina vb.) çelişkili 'on the far right, clearly separated' etiketi verilmesi engellendi; detectCarriedCharactersInScene ve Carry Pose & Anti-Duplicate Lock eklendi; noktalı virgül (;) cümleciklerinden karakterler arası saç rengi sızması engellendi ve bozulan saç renkleri otomatik onarılır."
 }
