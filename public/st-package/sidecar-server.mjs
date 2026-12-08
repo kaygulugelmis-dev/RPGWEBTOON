@@ -44,7 +44,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.7.0';
+  return '6.7.1';
 }
 
 function trimPromptCleanly(text, maxChars) {
@@ -1257,6 +1257,14 @@ function getCharacterHeightProfile(charObj) {
     shortLabel: `${cm}cm medium-height frame`,
     refFramingHint: `balanced ${cm}cm full-body studio portrait centered head-to-toe`,
   };
+}
+
+function extractHeightAndBuildPhrase(text) {
+  const snippetFound = extractHeightFromSingleSnippet(text || '');
+  if (snippetFound) return snippetFound;
+  const norm = normalizeAnimaFragment(text || '');
+  const m = norm.match(/\b((?:very\s+tall|tall|petite|short|towering|muscular|slender|curvy|voluptuous|broad-shouldered|small-bodied|compact)[^,;.]*)/i);
+  return m ? m[1].trim() : '';
 }
 
 function cleanLocationTitle(rawLoc) {
@@ -4501,7 +4509,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     const c = reg?.characters?.[name];
     const gender = (c?.gender_tag || inferGenderTag(c?.base_tags || '')).includes('girl') ? 'Female (1girl)' : 'Male (1boy)';
     const hair = extractHairPhrase(c?.base_tags || '') || 'as described';
-    const stature = extractHeightAndBuildPhrase(c?.body_sheet?.body_tags || '') || '';
+    const stature = getCharacterHeightProfile(c)?.shortLabel || extractHeightAndBuildPhrase(`${c?.body_sheet?.body_tags || ''} ${c?.base_tags || ''}`) || '';
     return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}${stature ? `, Stature: ${stature}` : ''}`;
   });
 

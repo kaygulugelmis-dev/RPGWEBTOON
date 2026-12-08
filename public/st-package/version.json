@@ -1,8 +1,8 @@
 {
-  "version": "6.7.0",
+  "version": "6.7.1",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.7.0: Çok Karakterli Sahnelerde Klonlama ve Kıyafet Karışmasını Önleyen Derin Mimari Revizyon (Qwen-Image-2.1 & Anima) — (1) Anima modunda referans görselleri 2 karakterle sınırlayan rawEntries.slice(0, 2) hatası giderilerek 4 karaktere kadar zincirleme ImageStitch (24px beyaz ayraçlı) desteği eklendi, Anima global CLIP promptundaki tüm kıyafetlerin birbirine karışmasına yol açan uzun gardırop dökümü kaldırılıp panel konum eşlemeli kompakt çapa sistemine geçildi ve AnimaRefAdapter ağırlıkları (refGuidanceIntact: 3.5, refStrengthIntact: 0.72, refEnd: 0.60) güçlendirildi; (2) Qwen-Image-2.1 çoklu referans modunda yüksek CFG (4.2-4.5) nedeniyle baskın referansın diğer karakterlerin üzerine kopyalanmasını önlemek için çoklu referans CFG değeri 3.2-3.5 aralığına çekildi, ModelSamplingAuraFlow shift değeri 3+ karakterde 3.4'e (2 karakterde 3.2'ye) yükseltildi ve referans çözünürlüğü 512px'ten 640/576px'e çıkarıldı; (3) İki karakterde ortak olan tür etiketlerinin ('cat ears' vb.) bireysel çapalarda tekrarlanarak cross-attention birleşmesi yaratması engellendi, her karaktere özel 'Identity & Outfit Separation Lock' eklendi, poz/bakış cümlelerindeki gruplu ifadeler ('both looking' -> 'each looking') ayrıştırılıp karakter adlarına doğrudan (<imageN>, saç rengi) bağlandı ve QC tekrar denemelerinde referans sırası rotasyonu aktif edildi."
+  "notes": "v6.7.1: Kalite Kontrol (QC) Motoru Sahne Üretim Hatası Düzeltmesi — QC açıkken sahne çizimi sırasında runVisualQualityCheckVlm içinde çağrılan ancak tanımı eksik kalan extractHeightAndBuildPhrase fonksiyonu sidecar-server.mjs içine eklendi ve getCharacterHeightProfile boy/vücut profiliyle bağlandı; böylece beden/kıyafet üretiminden sonra sahne görseli üretiminin çökmesi giderildi."
 }
