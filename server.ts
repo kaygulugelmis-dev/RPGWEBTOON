@@ -112,6 +112,10 @@ function ensureDb(): OrchestratorDb {
     mergedConfig.activeLoras = normalizeActiveLoras(mergedConfig.activeLoras);
     if (!String(mergedConfig.stylePrefix || '').trim()) mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
     if (!String(mergedConfig.negativePrompt || '').trim()) mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
+    if (!mergedConfig.refLoraName || /reference_v1/i.test(mergedConfig.refLoraName)) {
+      mergedConfig.refLoraName = 'krea2_identity_edit_v2.safetensors';
+      if (mergedConfig.refLoraDitBody === 0) mergedConfig.refLoraDitBody = 1.0;
+    }
     (mergedConfig as unknown as Record<string, unknown>).migratedKrea2V700 = true;
 
     const normalizedRegs: Record<string, CharacterRegistry> = {};
@@ -805,7 +809,7 @@ async function startServer() {
       '   - ComfyUI\\models\\text_encoders\\                -> qwen3vl_4b_bf16.safetensors (CLIPLoader, type: krea2)',
       '     *** KRITIK: FP8 surumu vision tower\'i bozar, MUTLAKA BF16 surumunu kullanin! ***',
       '   - ComfyUI\\models\\vae\\                          -> qwen_image_vae.safetensors (VAELoader)',
-      '   - ComfyUI\\models\\loras\\                        -> krea2_reference_v1.safetensors',
+      '   - ComfyUI\\models\\loras\\                        -> krea2_identity_edit_v2.safetensors (LoraLoaderModelOnly, guc: 1.0)',
       '',
       '3) Zorunlu ComfyUI Ozel Dugumu (Karakter Tutarliligi):',
       '   - ComfyUI\\custom_nodes\\ icine kurun:',

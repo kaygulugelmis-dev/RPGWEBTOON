@@ -4,5 +4,5 @@
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.0.0: Saf Krea 2 Görsel Motoru & Yerel Referans Mimarisi — Sistem sıfırdan krea2_turbo_fp8_scaled (UNETLoader), qwen3vl_4b bf16 (CLIPLoader type:krea2), qwen_image_vae (VAELoader) ve krea2_reference_v1 (TextEncodeKrea2Reference + Krea2ReferenceLoraLoader) ile karakter tutarlılığı sağlayacak şekilde yeniden inşa edildi."
+  "notes": "v7.0.0: Saf Krea 2 Görsel Motoru & Yerel Referans Mimarisi — Sistem sıfırdan krea2_turbo_fp8_scaled (UNETLoader), qwen3vl_4b bf16 (CLIPLoader type:krea2), qwen_image_vae (VAELoader) ve krea2_identity_edit_v2 (LoraLoaderModelOnly + TextEncodeKrea2Reference) ile karakter tutarlılığı sağlayacak şekilde yeniden inşa edildi."
 }

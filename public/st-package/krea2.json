@@ -30,15 +30,14 @@
     }
   },
   "4": {
-    "class_type": "Krea2ReferenceLoraLoader",
+    "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": ["1", 0],
-      "lora_name": "krea2_reference_v1.safetensors",
-      "strength_text_fusion": 1.0,
-      "strength_dit_body": 0.0
+      "lora_name": "krea2_identity_edit_v2.safetensors",
+      "strength_model": 1.0
     },
     "_meta": {
-      "title": "Load Krea 2 Reference LoRA"
+      "title": "Load Krea 2 Identity Edit v2 LoRA"
     }
   },
   "5": {

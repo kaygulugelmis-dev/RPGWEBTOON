@@ -1238,7 +1238,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v7.0.0 Saf Krea 2 Görsel Motoru · Qwen3-VL 4B BF16 · krea2_reference_v1 Karakter Tutarlılığı · Unified Launcher (:3848)
+                  v7.0.0 Saf Krea 2 Görsel Motoru · Qwen3-VL 4B BF16 · krea2_identity_edit_v2 Karakter Tutarlılığı · Unified Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Krea 2 Tur Simülatörü
@@ -1617,8 +1617,8 @@ export default function App() {
                     <p className="text-sky-300 truncate">qwen_image_vae.safetensors</p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 space-y-0.5">
-                    <p className="text-slate-400">ComfyUI\models\loras\ (Krea2ReferenceLoraLoader)</p>
-                    <p className="text-emerald-300 truncate">krea2_reference_v1.safetensors</p>
+                    <p className="text-slate-400">ComfyUI\models\loras\ (LoraLoaderModelOnly)</p>
+                    <p className="text-emerald-300 truncate">krea2_identity_edit_v2.safetensors</p>
                   </div>
                 </div>
                 <p className="text-[11px] text-amber-200/90">
@@ -2157,7 +2157,7 @@ export default function App() {
               <div>
                 <h1 className="text-2xl font-semibold text-white">Krea 2 Motor ve Görsel Ayarları</h1>
                 <p className="mt-1 text-xs text-slate-400">
-                  Saf Krea 2 (<code className="text-slate-300">krea2_turbo_fp8_scaled</code> + <code className="text-slate-300">qwen3vl_4b</code> BF16 + <code className="text-slate-300">krea2_reference_v1</code>) yapılandırması.
+                  Saf Krea 2 (<code className="text-slate-300">krea2_turbo_fp8_scaled</code> + <code className="text-slate-300">qwen3vl_4b</code> BF16 + <code className="text-slate-300">krea2_identity_edit_v2</code>) yapılandırması.
                 </p>
               </div>
               <button
@@ -2598,7 +2598,7 @@ export default function App() {
                       clipName: config.clipName && !/fp8/i.test(config.clipName) ? config.clipName : 'qwen3vl_4b_bf16.safetensors',
                       vaeName: config.vaeName || 'qwen_image_vae.safetensors',
                       useRefLora: true,
-                      refLoraName: config.refLoraName || 'krea2_reference_v1.safetensors',
+                      refLoraName: config.refLoraName && !/reference_v1/i.test(config.refLoraName) ? config.refLoraName : 'krea2_identity_edit_v2.safetensors',
                       steps: 8,
                       refSheetSteps: 8,
                       cfg: 1.0,
@@ -2759,35 +2759,35 @@ export default function App() {
                     </label>
                   </div>
                   <div className="space-y-1 text-xs">
-                    <label className="text-slate-400">Reference LoRA (ComfyUI\models\loras\)</label>
+                    <label className="text-slate-400">Identity Edit LoRA (ComfyUI\models\loras\ · LoraLoaderModelOnly)</label>
                     <input
                       type="text"
-                      value={config.refLoraName || 'krea2_reference_v1.safetensors'}
+                      value={config.refLoraName || 'krea2_identity_edit_v2.safetensors'}
                       onChange={(e) => setConfig({ ...config, refLoraName: e.target.value })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     <div className="space-y-1">
-                      <label className="text-slate-400">Text Fusion Gücü (Önerilen: 1.0)</label>
+                      <label className="text-slate-400">Identity LoRA Gücü (Önerilen: 1.0)</label>
                       <input
                         type="number"
                         step="0.05"
                         min={0}
-                        max={1.5}
+                        max={2}
                         value={config.refLoraTextFusion ?? 1.0}
                         onChange={(e) => setConfig({ ...config, refLoraTextFusion: Number(e.target.value) })}
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-slate-400">DiT Body Gücü (Önerilen: 0.0)</label>
+                      <label className="text-slate-400">Yedek DiT Gücü (Önerilen: 1.0)</label>
                       <input
                         type="number"
                         step="0.05"
                         min={0}
-                        max={1.5}
-                        value={config.refLoraDitBody ?? 0.0}
+                        max={2}
+                        value={config.refLoraDitBody ?? 1.0}
                         onChange={(e) => setConfig({ ...config, refLoraDitBody: Number(e.target.value) })}
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                       />

@@ -287,9 +287,9 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   clipName: 'qwen3vl_4b_bf16.safetensors',
   vaeName: 'qwen_image_vae.safetensors',
   useRefLora: true,
-  refLoraName: 'krea2_reference_v1.safetensors',
+  refLoraName: 'krea2_identity_edit_v2.safetensors',
   refLoraTextFusion: 1.0,
-  refLoraDitBody: 0.0,
+  refLoraDitBody: 1.0,
   refImageDetail: 'high',
   refLayoutSplit: 0.0,
   samplingShift: 0.0,
@@ -1074,18 +1074,28 @@ export function buildKrea2ApiWorkflow(
   let currentModelLink: [string, number] = ['1', 0];
   let currentClipLink: [string, number] = ['2', 0];
 
-  // 4. Krea 2 Reference LoRA (loaded when enabled and references exist or ref LoRA is active)
+  // 4. Krea 2 Identity Edit v2 LoRA (loaded via LoraLoaderModelOnly at full model strength when character references exist)
   const useRefLora = Boolean(cfg.useRefLora !== false && cfg.refLoraName && (refs.length > 0 || caps.refLoraAvailable !== false));
   if (useRefLora && refs.length > 0) {
-    const resolvedRefLora = caps.resolvedRefLoraName || cfg.refLoraName || 'krea2_reference_v1.safetensors';
-    const strengthTextFusion = clampNumber(cfg.refLoraTextFusion, 0.0, 2.0, 1.0);
-    const strengthDitBody = clampNumber(cfg.refLoraDitBody, 0.0, 1.0, 0.0);
+    const resolvedRefLora = caps.resolvedRefLoraName || cfg.refLoraName || 'krea2_identity_edit_v2.safetensors';
+    const strengthModel = clampNumber(cfg.refLoraTextFusion, 0.0, 2.0, 1.0);
+    const strengthDitBody = clampNumber(cfg.refLoraDitBody, 0.0, 2.0, strengthModel);
 
-    if (caps.hasKrea2RefLoraLoader !== false) {
+    if (caps.hasLoraLoaderModelOnly !== false) {
+      workflow['4'] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: currentModelLink,
+          lora_name: resolvedRefLora,
+          strength_model: strengthModel,
+        },
+      };
+      currentModelLink = ['4', 0];
+    } else if (caps.hasKrea2RefLoraLoader) {
       const inputs: Record<string, any> = {
         model: currentModelLink,
         lora_name: resolvedRefLora,
-        strength_text_fusion: strengthTextFusion,
+        strength_text_fusion: strengthModel,
         strength_dit_body: strengthDitBody,
       };
       if (caps.krea2RefLoraHasClip) {
@@ -1097,16 +1107,6 @@ export function buildKrea2ApiWorkflow(
       };
       currentModelLink = ['4', 0];
       if (caps.krea2RefLoraHasClip) currentClipLink = ['4', 1];
-    } else if (caps.hasLoraLoaderModelOnly !== false) {
-      workflow['4'] = {
-        class_type: 'LoraLoaderModelOnly',
-        inputs: {
-          model: currentModelLink,
-          lora_name: resolvedRefLora,
-          strength_model: strengthTextFusion,
-        },
-      };
-      currentModelLink = ['4', 0];
     }
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.0.0)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
-//        + VAELoader (qwen_image_vae) + Krea2ReferenceLoraLoader (krea2_reference_v1)
+//        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
 
 import http from 'node:http';
@@ -42,9 +42,9 @@ const DEFAULT_CONFIG = {
   clipName: 'qwen3vl_4b_bf16.safetensors',
   vaeName: 'qwen_image_vae.safetensors',
   useRefLora: true,
-  refLoraName: 'krea2_reference_v1.safetensors',
+  refLoraName: 'krea2_identity_edit_v2.safetensors',
   refLoraTextFusion: 1.0,
-  refLoraDitBody: 0.0,
+  refLoraDitBody: 1.0,
   refImageDetail: 'high',
   refLayoutSplit: 0.0,
   samplingShift: 0.0,
@@ -139,9 +139,12 @@ function sanitizeConfigObject(raw) {
     clipName: String(s.clipName || DEFAULT_CONFIG.clipName).trim(),
     vaeName: String(s.vaeName || DEFAULT_CONFIG.vaeName).trim(),
     useRefLora: s.useRefLora !== false,
-    refLoraName: String(s.refLoraName || DEFAULT_CONFIG.refLoraName).trim(),
+    refLoraName: (() => {
+      const rawName = String(s.refLoraName || DEFAULT_CONFIG.refLoraName).trim();
+      return /reference_v1/i.test(rawName) ? DEFAULT_CONFIG.refLoraName : rawName;
+    })(),
     refLoraTextFusion: Math.round(clampNum(s.refLoraTextFusion, 0, 2, 1.0) * 100) / 100,
-    refLoraDitBody: Math.round(clampNum(s.refLoraDitBody, 0, 1, 0.0) * 100) / 100,
+    refLoraDitBody: Math.round(clampNum(s.refLoraDitBody, 0, 2, 1.0) * 100) / 100,
     refImageDetail: ['low', 'normal', 'high', 'max'].includes(s.refImageDetail) ? s.refImageDetail : 'high',
     refLayoutSplit: Math.round(clampNum(s.refLayoutSplit, 0, 1, 0.0) * 100) / 100,
     samplingShift: Math.round(clampNum(s.samplingShift, 0, 8, 0.0) * 100) / 100,
@@ -981,17 +984,17 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   const useRefLora = Boolean(cfg.useRefLora !== false && refs.length > 0 && (caps.resolvedRefLoraName || cfg.refLoraName));
   if (useRefLora) {
     const refLora = caps.resolvedRefLoraName || cfg.refLoraName;
-    const tf = clampNum(cfg.refLoraTextFusion, 0, 2, 1.0);
-    const db = clampNum(cfg.refLoraDitBody, 0, 1, 0.0);
-    if (caps.hasKrea2RefLoraLoader) {
-      const inputs = { model: mLink, lora_name: refLora, strength_text_fusion: tf, strength_dit_body: db };
+    const strength = clampNum(cfg.refLoraTextFusion, 0, 2, 1.0);
+    const ditStrength = clampNum(cfg.refLoraDitBody, 0, 2, strength);
+    if (caps.hasLoraLoaderModelOnly !== false) {
+      wf['4'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: refLora, strength_model: strength } };
+      mLink = ['4', 0];
+    } else if (caps.hasKrea2RefLoraLoader) {
+      const inputs = { model: mLink, lora_name: refLora, strength_text_fusion: strength, strength_dit_body: ditStrength };
       if (caps.krea2RefLoraHasClip) inputs.clip = cLink;
       wf['4'] = { class_type: 'Krea2ReferenceLoraLoader', inputs };
       mLink = ['4', 0];
       if (caps.krea2RefLoraHasClip) cLink = ['4', 1];
-    } else if (caps.hasLoraLoaderModelOnly !== false) {
-      wf['4'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: refLora, strength_model: tf } };
-      mLink = ['4', 0];
     }
   }
 
@@ -1270,7 +1273,7 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     const loraSrc = info.LoraLoader?.input?.required?.lora_name || info.LoraLoaderModelOnly?.input?.required?.lora_name || info.Krea2ReferenceLoraLoader?.input?.required?.lora_name;
     if (loraSrc) {
       base.availableLoras = extractCombo(loraSrc);
-      const m = fuzzyMatch(base.availableLoras, cfg.refLoraName, (x) => /krea2.*ref/i.test(x));
+      const m = fuzzyMatch(base.availableLoras, cfg.refLoraName, (x) => /krea2.*(identity|edit|ref)/i.test(x));
       base.refLoraMatched = m.matched; if (m.resolved) base.resolvedRefLoraName = m.resolved;
     }
     comfyCapsCache = { key, expiresAt: Date.now() + 60_000, value: base };

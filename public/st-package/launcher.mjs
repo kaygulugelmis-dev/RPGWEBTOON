@@ -1038,7 +1038,9 @@ async function runFullDiagnostics() {
     const expectedUnet = localSidecarCfg.unetName || 'krea2_turbo_fp8_scaled.safetensors';
     const expectedClip = localSidecarCfg.clipName || 'qwen3vl_4b_bf16.safetensors';
     const expectedVae = localSidecarCfg.vaeName || 'qwen_image_vae.safetensors';
-    const expectedRefLora = localSidecarCfg.refLoraName || 'krea2_reference_v1.safetensors';
+    const expectedRefLora = (localSidecarCfg.refLoraName && !/reference_v1/i.test(localSidecarCfg.refLoraName))
+      ? localSidecarCfg.refLoraName
+      : 'krea2_identity_edit_v2.safetensors';
 
     const clipList = d.availableClips || [];
     const bf16ClipList = clipList.filter((c) => !/fp8/i.test(c));
@@ -1046,7 +1048,7 @@ async function runFullDiagnostics() {
       { key: 'unetName', label: 'Krea 2 UNet', expected: expectedUnet, matched: d.unetMatched, resolved: d.resolvedUnetName, list: d.availableUnets || [], pattern: /krea2/i, required: true },
       { key: 'clipName', label: 'Qwen3-VL 4B (BF16)', expected: expectedClip, matched: d.clipMatched, resolved: d.resolvedClipName, list: bf16ClipList.length ? bf16ClipList : clipList, pattern: /qwen3.*vl.*4b/i, required: true },
       { key: 'vaeName', label: 'Qwen Image VAE', expected: expectedVae, matched: d.vaeMatched, resolved: d.resolvedVaeName, list: d.availableVaes || [], pattern: /qwen.*image.*vae|qwen.*vae/i, required: true },
-      { key: 'refLoraName', label: 'Krea 2 Reference LoRA', expected: expectedRefLora, matched: d.refLoraMatched, resolved: d.resolvedRefLoraName, list: d.availableLoras || [], pattern: /krea2.*ref/i, required: localSidecarCfg.useRefLora !== false },
+      { key: 'refLoraName', label: 'Krea 2 Identity Edit v2 LoRA', expected: expectedRefLora, matched: d.refLoraMatched, resolved: d.resolvedRefLoraName, list: d.availableLoras || [], pattern: /krea2.*(identity|edit|ref)/i, required: localSidecarCfg.useRefLora !== false },
     ];
 
     const missingRequired = modelChecks.filter((m) => m.required && !m.matched);
@@ -1087,7 +1089,7 @@ async function runFullDiagnostics() {
     const hasClipBf16 = disk.clips.some((c) => /qwen3.*vl.*4b/i.test(c) && !/fp8/i.test(c));
     const hasClipFp8Only = !hasClipBf16 && disk.clips.some((c) => /qwen3.*vl.*4b/i.test(c) && /fp8/i.test(c));
     const hasVae = disk.vaes.some((v) => /qwen.*image.*vae|qwen.*vae/i.test(v));
-    const hasRefLora = disk.loras.some((l) => /krea2.*ref/i.test(l));
+    const hasRefLora = disk.loras.some((l) => /krea2.*(identity|edit|ref)/i.test(l));
     const hasKrea2Node = disk.customNodes.some((n) => /krea2/i.test(n));
 
     checks.push({
@@ -1095,7 +1097,7 @@ async function runFullDiagnostics() {
       title: 'ComfyUI Klasörü & Krea 2 Disk Tarama (Port 8188 Kapalı)',
       status: hasCustomDir && hasKrea2Unet && hasClipBf16 && hasVae && hasRefLora && hasKrea2Node ? 'ok' : 'warn',
       detail: hasCustomDir
-        ? `Klasör bulundu · Krea 2 UNet: ${hasKrea2Unet ? 'Var' : 'Yok (models/diffusion_models)'} · Qwen3-VL 4B BF16: ${hasClipBf16 ? 'Var' : hasClipFp8Only ? 'YALNIZCA FP8 VAR (BF16 Gerekli!)' : 'Yok (models/text_encoders)'} · VAE: ${hasVae ? 'Var' : 'Yok'} · Ref LoRA: ${hasRefLora ? 'Var' : 'Yok'} · Krea2-Reference Node: ${hasKrea2Node ? 'Var' : 'Yok'}`
+        ? `Klasör bulundu · Krea 2 UNet: ${hasKrea2Unet ? 'Var' : 'Yok (models/diffusion_models)'} · Qwen3-VL 4B BF16: ${hasClipBf16 ? 'Var' : hasClipFp8Only ? 'YALNIZCA FP8 VAR (BF16 Gerekli!)' : 'Yok (models/text_encoders)'} · VAE: ${hasVae ? 'Var' : 'Yok'} · Identity LoRA (v2): ${hasRefLora ? 'Var' : 'Yok'} · Krea2-Reference Node: ${hasKrea2Node ? 'Var' : 'Yok'}`
         : 'ComfyUI klasörü tanımlanmamış veya port 8188 kapalı',
       extraCommand: hasCustomDir && !hasKrea2Node ? 'git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git' : null,
       fixAction: hasCustomDir ? 'start_comfyui' : null,

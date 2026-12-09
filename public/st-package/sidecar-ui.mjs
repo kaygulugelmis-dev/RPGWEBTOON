@@ -375,7 +375,7 @@ function renderSettings() {
       badge(d.unetMatched, 'UNet (krea2)') +
       badge(d.clipMatched && !fp8Risk, 'Text Encoder (bf16)') +
       badge(d.vaeMatched, 'VAE (qwen_image_vae)') +
-      badge(d.refLoraMatched, 'Ref LoRA (krea2_reference_v1)') +
+      badge(d.refLoraMatched, 'Identity LoRA (krea2_identity_edit_v2)') +
       badge(d.lmStudioReachable, 'LM Studio :1234') +
     '</div>' +
     (!d.hasKrea2RefEncoder && d.comfyReachable ? '<div class="alert" style="margin-top:10px;margin-bottom:0;"><strong>ComfyUI-Krea2-Reference eksik:</strong> Karakter referansları için <span class="mono">ComfyUI&#92;custom_nodes</span> içine kurun: <span class="mono">git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git</span></div>' : '') +
@@ -405,14 +405,14 @@ function renderSettings() {
         '<div><label>Diffusion Model (UNETLoader · diffusion_models/)</label><input id="cfgUnet" type="text" list="dlUnets" value="' + esc(cfg.unetName || 'krea2_turbo_fp8_scaled.safetensors') + '" /></div>' +
         '<div><label>Text Encoder (CLIPLoader type:krea2 · ZORUNLU BF16)</label><input id="cfgClip" type="text" list="dlClips" value="' + esc(clipVal) + '" /></div>' +
         '<div><label>VAE (VAELoader · vae/)</label><input id="cfgVae" type="text" list="dlVaes" value="' + esc(cfg.vaeName || 'qwen_image_vae.safetensors') + '" /></div>' +
-        '<div><label>Reference LoRA (loras/)</label><input id="cfgRefLora" type="text" list="dlLoras" value="' + esc(cfg.refLoraName || 'krea2_reference_v1.safetensors') + '" /></div>' +
+        '<div><label>Identity Edit LoRA (loras/ · LoraLoaderModelOnly)</label><input id="cfgRefLora" type="text" list="dlLoras" value="' + esc(cfg.refLoraName || 'krea2_identity_edit_v2.safetensors') + '" /></div>' +
       '</div>' +
       '<div class="row" style="margin-top:10px;">' +
-        '<label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);"><input id="cfgUseRefLora" type="checkbox" ' + (cfg.useRefLora !== false ? 'checked' : '') + ' /> Krea 2 Reference LoRA Aktif (<span class="mono">krea2_reference_v1</span>)</label>' +
+        '<label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);"><input id="cfgUseRefLora" type="checkbox" ' + (cfg.useRefLora !== false ? 'checked' : '') + ' /> Krea 2 Identity Edit LoRA Aktif (<span class="mono">krea2_identity_edit_v2</span>)</label>' +
       '</div>' +
       '<div class="grid2" style="margin-top:10px;">' +
-        '<div><label>Ref LoRA Text Fusion Gücü</label><input id="cfgRefText" type="number" step="0.05" min="0" max="1.5" value="' + esc(cfg.refLoraTextFusion ?? 1.0) + '" /></div>' +
-        '<div><label>Ref LoRA DiT Body Gücü (0.0 önerilir)</label><input id="cfgRefDit" type="number" step="0.05" min="0" max="1.5" value="' + esc(cfg.refLoraDitBody ?? 0.0) + '" /></div>' +
+        '<div><label>Identity LoRA Gücü (Önerilen: 1.0)</label><input id="cfgRefText" type="number" step="0.05" min="0" max="2" value="' + esc(cfg.refLoraTextFusion ?? 1.0) + '" /></div>' +
+        '<div><label>Yedek DiT Gücü (Önerilen: 1.0)</label><input id="cfgRefDit" type="number" step="0.05" min="0" max="2" value="' + esc(cfg.refLoraDitBody ?? 1.0) + '" /></div>' +
         '<div><label>Referans Görsel Detayı</label><select id="cfgRefDetail">' +
           ['low','normal','high','max'].map((v) => '<option value="' + v + '"' + ((cfg.refImageDetail || 'high') === v ? ' selected' : '') + '>' + v + '</option>').join('') +
         '</select></div>' +

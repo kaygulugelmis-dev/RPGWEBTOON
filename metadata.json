@@ -1,6 +1,6 @@
 {
   "name": "Remix SillyTavern RP \u0026 Anima Kurulum Paketi",
-  "description": "SillyTavern, LM Studio ve ComfyUI Krea 2 (krea2_turbo_fp8_scaled, qwen3vl_4b bf16, qwen_image_vae, krea2_reference_v1) için Webtoon RPG orkestratör ve kurulum paketi.",
+  "description": "SillyTavern, LM Studio ve ComfyUI Krea 2 (krea2_turbo_fp8_scaled, qwen3vl_4b bf16, qwen_image_vae, krea2_identity_edit_v2) için Webtoon RPG orkestratör ve kurulum paketi.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -9,7 +9,7 @@ Bu proje, **SillyTavern**, **LM Studio** ve **ComfyUI Krea 2** arasında çalı�
 | **Diffusion Model** | `ComfyUI\models\diffusion_models\` (veya `unet\`) | `krea2_turbo_fp8_scaled.safetensors` | `UNETLoader` |
 | **Text Encoder (Zorunlu BF16)** | `ComfyUI\models\text_encoders\` | `qwen3vl_4b_bf16.safetensors` | `CLIPLoader` (`type: "krea2"`) |
 | **VAE** | `ComfyUI\models\vae\` | `qwen_image_vae.safetensors` | `VAELoader` |
-| **Reference LoRA** | `ComfyUI\models\loras\` | `krea2_reference_v1.safetensors` | `Krea2ReferenceLoraLoader` |
+| **Identity Edit LoRA** | `ComfyUI\models\loras\` | `krea2_identity_edit_v2.safetensors` | `LoraLoaderModelOnly` (`strength: 1.0`) |
 
 > **KRİTİK UYARI (BF16):** Text Encoder olarak `qwen3vl_4b` modelinin mutlaka **BF16** sürümü kullanılmalıdır. FP8 sürümü vision tower'ı bozduğu için referans görsellerde kimlik kaybına ve bozuk çıktılara yol açar.
 
