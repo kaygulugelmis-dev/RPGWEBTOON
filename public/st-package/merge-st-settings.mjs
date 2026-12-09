@@ -134,7 +134,12 @@ export function mergeSillyTavernSettings({ stRoot, srcDir = __dirname, backupDir
       : {};
   if (!current.extension_settings.sd.source) current.extension_settings.sd.source = 'comfy';
   if (!current.extension_settings.sd.comfy_url) current.extension_settings.sd.comfy_url = 'http://127.0.0.1:8188';
-  if (!current.extension_settings.sd.comfy_workflow) current.extension_settings.sd.comfy_workflow = 'anima.json';
+  if (String(current.extension_settings.sd.comfy_workflow || '') !== 'krea2.json') {
+    current.extension_settings.sd.comfy_workflow = 'krea2.json';
+  }
+  if (!String(current.extension_settings.sd.model || '').toLowerCase().includes('krea2')) {
+    current.extension_settings.sd.model = 'krea2_turbo_fp8_scaled.safetensors';
+  }
 
   // Ensure QuickReply v2 Default set is visible without overwriting custom sets
   current.extension_settings.quickReplyV2 =
@@ -207,13 +212,13 @@ export function mergeSillyTavernSettings({ stRoot, srcDir = __dirname, backupDir
     }
   }
 
-  // 4. Copy anima.json workflow to user/workflows/anima.json if present
-  const srcAnima = path.join(srcDir, 'anima.json');
-  if (fs.existsSync(srcAnima)) {
+  // 4. Copy krea2.json workflow to user/workflows/krea2.json if present
+  const srcKrea2 = path.join(srcDir, 'krea2.json');
+  if (fs.existsSync(srcKrea2)) {
     const wfDir = path.join(dataUserDir, 'user', 'workflows');
     ensureDir(wfDir);
-    fs.copyFileSync(srcAnima, path.join(wfDir, 'anima.json'));
-    actions.push('anima.json ComfyUI iş akışı kopyalandı.');
+    fs.copyFileSync(srcKrea2, path.join(wfDir, 'krea2.json'));
+    actions.push('krea2.json ComfyUI iş akışı kopyalandı.');
   }
 
   return { ok: true, mode, settingsPath, actions };

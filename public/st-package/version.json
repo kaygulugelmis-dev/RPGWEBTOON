@@ -1,8 +1,8 @@
 {
-  "version": "6.18.0",
+  "version": "7.0.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.18.0: WAI-Illustrious Çoklu Karakter Kompozisyonu, Sanal Giydirme & Ekstra Varlık Onarımı — Ekran-uzayı normalize bbox/derinlik şeması, ön-arka MaskComposite (subtract) çakışma giderici, iyelik ('on his left') yön çakışması ve kıyafet çatışması temizleyici, takipçi/ekstra karakter bölgesel conditioning, genişletilmiş baş+saç+omuz sanal giydirme kırpımı (352x420) ve isteğe bağlı Hibrit Qwen 2.1 otomatik yönlendirme eklendi."
+  "notes": "v7.0.0: Saf Krea 2 Görsel Motoru & Yerel Referans Mimarisi — Sistem sıfırdan krea2_turbo_fp8_scaled (UNETLoader), qwen3vl_4b bf16 (CLIPLoader type:krea2), qwen_image_vae (VAELoader) ve krea2_reference_v1 (TextEncodeKrea2Reference + Krea2ReferenceLoraLoader) ile karakter tutarlılığı sağlayacak şekilde yeniden inşa edildi."
 }
