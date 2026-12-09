@@ -523,9 +523,9 @@ const GARMENT_FAMILIES = [
   { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
 ];
 
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
 const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b/i;
-const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|chaps|loincloth)\b/i;
+const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|robe|tunic|toga|kaftan|sarong|wraps?|drapes?|bodysuit|leotard|catsuit|tabard|tights|hose|chaps|loincloth)\b/i;
 const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
 const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?)\b/i;
 
@@ -572,7 +572,7 @@ function inferRemovedGarmentsFromText(text) {
   return found;
 }
 
-function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = '') {
+function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = '', isPartiallyUndressed = false) {
   const clean = (pieces || []).map(normTxt).filter(Boolean);
   const joined = clean.join(', ');
   const condJoined = (conditionTags || []).map(normTxt).join(', ');
@@ -585,10 +585,10 @@ function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = ''
   const isFemale = String(genderTag || '').includes('girl');
   const explicitTopless = /\b(?:topless|shirtless|bare\s+chest|bare\s+breasts|no\s+shirt|no\s+top|without\s+(?:a\s+)?shirt)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(condJoined);
   const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
-  const isTopless = clean.length > 0 && (!hasUpper || (!hasUpperFull && !hasBra && explicitTopless));
-  const isBottomless = clean.length > 0 && (!hasLower || (!hasLowerFull && !hasPanties && explicitBottomless));
-  const isAccessoriesOnly = clean.length > 0 && !hasUpper && !hasLower;
-  const isSensitiveOnly = clean.length > 0 && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
+  const isTopless = clean.length > 0 && (explicitTopless || (Boolean(isPartiallyUndressed) && !hasUpper));
+  const isBottomless = clean.length > 0 && (explicitBottomless || (Boolean(isPartiallyUndressed) && !hasLower));
+  const isAccessoriesOnly = clean.length > 0 && Boolean(isPartiallyUndressed) && !hasUpper && !hasLower;
+  const isSensitiveOnly = clean.length > 0 && Boolean(isPartiallyUndressed) && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
   const isExplicitPartial = isTopless || isBottomless || isAccessoriesOnly;
   const isPartial = isExplicitPartial || isSensitiveOnly;
   return { hasUpperFull, hasBra, hasLowerFull, hasPanties, hasUpper, hasLower, isFemale, isTopless, isBottomless, isAccessoriesOnly, isSensitiveOnly, isExplicitPartial, isPartial };
@@ -878,11 +878,12 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
           const slug = slugifyId(label, `outfit_${n}`);
           const id = ch.wardrobe[slug] ? `${slug}_${n}` : slug;
           const now = new Date().toISOString();
+          const putOnCov = analyzeClothingCoverage(putOnPieces, item.outfit_condition_add || [], ch.gender_tag, true);
           ch.wardrobe[id] = {
             id, label, pieces: putOnPieces, accessories: [...ch.accessories],
             condition_tags: (item.outfit_condition_add || []).map(normTxt).filter(Boolean),
             base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0,
-            needs_regen: true, skip_prev_ref: true, created_at: now, updated_at: now,
+            needs_regen: true, skip_prev_ref: true, partial_undressed: putOnCov.isPartial, created_at: now, updated_at: now,
           };
           ch.active_outfit_id = id; ch.is_nude = false; ch.wear = [...putOnPieces];
         }
@@ -909,7 +910,16 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
           ch.wear = [];
         } else {
           act.pieces = nextPieces;
-          if (removedAny) act.skip_prev_ref = true;
+          if (removedAny) {
+            act.skip_prev_ref = true;
+            act.partial_undressed = true;
+          } else if (effectiveWearAdd.length) {
+            const covNow = analyzeClothingCoverage(nextPieces, [], ch.gender_tag, true);
+            if (covNow.hasUpperFull && covNow.hasLowerFull) {
+              act.partial_undressed = false;
+              act.condition_tags = (act.condition_tags || []).filter((t) => !/\b(?:topless|shirtless|bottomless|pantless|bare\s+chest|bare\s+breasts)\b/i.test(t));
+            }
+          }
           if (item.outfit_condition_remove?.length) act.condition_tags = mergeRem(act.condition_tags, item.outfit_condition_remove);
           if (item.outfit_condition_add?.length) act.condition_tags = mergeAdd(act.condition_tags, item.outfit_condition_add);
           act.updated_at = new Date().toISOString();
@@ -1064,7 +1074,7 @@ function buildOutfitSheetPrompt(ch, outfit, cfg, anchorRef = null, sourceType = 
   const triggers = collectLoraTriggers(cfg, 'card');
   const face = normTxt(ch.base_tags || `adult ${fantasy.demiNoun}`);
   const pieces = outfit.pieces?.length ? outfit.pieces.map(normTxt).join(', ') : 'casual outfit';
-  const cov = analyzeClothingCoverage(outfit.pieces || [], outfit.condition_tags || [], ch.gender_tag);
+  const cov = analyzeClothingCoverage(outfit.pieces || [], outfit.condition_tags || [], ch.gender_tag, Boolean(outfit.partial_undressed));
   const acc = outfit.accessories?.length ? ` Accessories: ${outfit.accessories.map(normTxt).join(', ')}.` : '';
   const cond = outfit.condition_tags?.length ? ` Garment condition: ${outfit.condition_tags.map(normTxt).join(', ')}.` : '';
   const tailPose = fantasy.hasTail
@@ -1190,7 +1200,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     if (c.is_nude) {
       outfit = `completely naked and unclothed, bare skin, wearing zero clothes${accOnly.length ? `, with only ${accOnly.join(', ')}` : ''}`;
     } else if (activePieces.length) {
-      const cov = analyzeClothingCoverage(activePieces, ao?.condition_tags || [], c.gender_tag);
+      const cov = analyzeClothingCoverage(activePieces, ao?.condition_tags || [], c.gender_tag, Boolean(ao?.partial_undressed));
       const pList = activePieces.join(', ');
       if (cov.isTopless && cov.hasLower) {
         if (cov.isFemale) anyExplicitPartial = true;
