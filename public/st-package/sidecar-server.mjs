@@ -62,7 +62,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.15.0';
+  return '6.16.0';
 }
 
 function dedupeNegativeTags(...chunks) {
