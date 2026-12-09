@@ -557,8 +557,8 @@ function mergeRemoveList(existing: string[], removals: string[] = []): string[] 
 
 const GARMENT_FAMILIES: Array<{ key: string; re: RegExp }> = [
   { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
-  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
-  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|bandeau)\b|s[üu]tyen|korse/i },
+  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
+  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|bandeau)\b|s[üu]tyen/i },
   { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono)\b|elbise|entari/i },
   { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?/i },
   { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|underpants)\b|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r/i },
@@ -566,8 +566,8 @@ const GARMENT_FAMILIES: Array<{ key: string; re: RegExp }> = [
   { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
 ];
 
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
-const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|lingerie\s*top|bandeau)\b/i;
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
+const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b/i;
 const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|chaps|loincloth)\b/i;
 const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
 
@@ -1151,8 +1151,6 @@ export function compileKrea2ScenePrompt(
       } else if (cov.isAccessoriesOnly) {
         anyExplicit = true;
         outfitText = `completely naked bare body wearing only ${pList}${condSuffix}`;
-      } else if (cov.isSensitiveOnly) {
-        outfitText = `wearing only ${pList} with bare skin visible where uncovered${condSuffix}`;
       } else {
         outfitText = `wearing ${pList}${condSuffix}`;
       }
@@ -1176,12 +1174,6 @@ export function compileKrea2ScenePrompt(
 
   const rawSafety = anyExplicit && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
-  const safetyNote =
-    safetyTag === 'explicit'
-      ? 'Uncensored explicit adult scene with natural anatomical clarity.'
-      : safetyTag === 'nsfw'
-        ? 'Uncensored mature adult scene.'
-        : '';
 
   const spatial = stripTrailingPunct(scene.spatial_layout || '');
   const action = stripTrailingPunct(scene.action_expression || '');
@@ -1197,7 +1189,6 @@ export function compileKrea2ScenePrompt(
     extrasClause,
     `Setting and environment: ${bg}, illuminated by ${lighting}.`,
     orderedRefs.length > 0 ? 'Characters are fully integrated into the story environment with matching scene lighting and shadows, never on a studio backdrop.' : '',
-    safetyNote,
     loraTriggers ? `${loraTriggers}.` : '',
   ]
     .filter(Boolean)

@@ -514,8 +514,8 @@ const mergeRem = (ex, rems = []) => {
 
 const GARMENT_FAMILIES = [
   { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
-  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
-  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|bandeau)\b|s[üu]tyen|korse/i },
+  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
+  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|bandeau)\b|s[üu]tyen/i },
   { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono)\b|elbise|entari/i },
   { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?/i },
   { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|underpants)\b|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r/i },
@@ -523,10 +523,11 @@ const GARMENT_FAMILIES = [
   { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
 ];
 
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
-const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|lingerie\s*top|bandeau)\b/i;
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
+const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b/i;
 const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|chaps|loincloth)\b/i;
 const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
+const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?)\b/i;
 
 function mergeRemGarments(ex, rems) {
   if (!rems?.length) return [...(ex || [])];
@@ -602,6 +603,7 @@ const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt|par[çc]ala|d[üu]ğme|fermuar|s[ıi]y[ıi
 const SCENE_ALL_NUDE_RE = /(?:\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude)|sudden\s+disappearance\s+of\s+clothes|clothes\s+(?:suddenly\s+)?(?:vanished|disappeared|are\s+gone|dissolved)|all\s+clothes\s+(?:gone|vanished|disappeared)|stripped\s+completely\s+(?:naked|bare)|without\s+any\s+clothes|empty\s+space\s+where\s+(?:their\s+)?clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|b[üu]t[üu]n\s+k[ıi]yafetler(?:i|ini)?\s+(?:[çc][ıi]kar|yok\s+oldu|kayboldu)|k[ıi]yafetleri(?:nin)?\s+(?:aniden\s+)?(?:yok\s+oldu|kayboldu|eridi|buharla[şs]t[ıi])|hepsi\s+(?:tamamen\s+)?(?:[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
 const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+[çc][ıi]plak|hi[çc]bir\s+[şs]ey\s+giym)/i;
 const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
+const isStandaloneAccessory = (w) => RESTRAINT_ACC_RE.test(w) && !ANY_GARMENT_RE.test(w);
 
 function ensureFootwear(pieces, charObj, ctx = '') {
   const clean = (pieces || []).map(normTxt).filter(Boolean);
@@ -777,9 +779,10 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
     const storyHasPartialUndress = PARTIAL_UNDRESS_RE.test(storyContext);
 
     let action = item.outfit_action || (isNew && rawWear.length ? 'new_outfit' : 'keep');
-    const wearNonAcc = rawWear.filter((w) => !RESTRAINT_ACC_RE.test(w));
-    const wearAccOnly = rawWear.filter((w) => RESTRAINT_ACC_RE.test(w));
+    const wearNonAcc = rawWear.filter((w) => !isStandaloneAccessory(w));
+    const wearAccOnly = rawWear.filter((w) => isStandaloneAccessory(w));
     if (wearAccOnly.length) ch.accessories = mergeAdd(ch.accessories, wearAccOnly);
+    if (isNew && action === 'keep' && !sceneForcesAllNude && !charForcedNude) action = 'new_outfit';
 
     let effectiveWearRemove = Array.isArray(item.wear_remove) ? item.wear_remove.map(normTxt).filter(Boolean) : [];
     const effectiveWearAdd = Array.isArray(item.wear_add) ? item.wear_add.map(normTxt).filter(Boolean) : [];
@@ -1200,8 +1203,6 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
       } else if (cov.isAccessoriesOnly) {
         anyExplicitPartial = true;
         outfit = `completely naked bare body wearing only ${pList}${condSuffix}`;
-      } else if (cov.isSensitiveOnly) {
-        outfit = `wearing only ${pList} with bare skin visible where uncovered${condSuffix}`;
       } else {
         outfit = `wearing ${pList}${condSuffix}`;
       }
@@ -1226,12 +1227,6 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     : style;
   const rawSafety = (anyNude || anyExplicitPartial) && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
-  const safetyNote =
-    safetyTag === 'explicit'
-      ? 'Uncensored explicit adult scene with natural anatomical clarity and bare skin.'
-      : safetyTag === 'nsfw'
-        ? 'Uncensored mature adult scene.'
-        : '';
   const extras = (scene.extras || []).filter((e) => e?.prompt).map((e) => `Also visible: ${stripPunct(e.prompt)}.`).join(' ');
 
   const uniqueLock =
@@ -1256,7 +1251,6 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     extras,
     `Setting and environment: ${stripPunct(scene.background_details || reg.loc || 'detailed story environment')}, illuminated by ${stripPunct(scene.lighting_env || 'natural cinematic lighting')}.`,
     orderedRefs.length ? 'Integrate all referenced characters seamlessly into the real story environment with matching lighting and shadows, never on a studio backdrop.' : '',
-    safetyNote,
     triggers ? `${triggers}.` : '',
   ].filter(Boolean).join(' ');
 
