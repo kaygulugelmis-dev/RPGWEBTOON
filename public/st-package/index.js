@@ -29,7 +29,7 @@ function resolveSidecarUrl() {
 const SIDECAR_URL = resolveSidecarUrl();
 
 const inFlightMessages = new Set();
-let sidecarVersion = '6.16.0';
+let sidecarVersion = '6.17.0';
 let contextSyncSeq = 0;
 let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;

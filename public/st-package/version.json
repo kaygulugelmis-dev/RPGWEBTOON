@@ -1,8 +1,8 @@
 {
-  "version": "6.16.0",
+  "version": "6.17.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.16.0: WAI-Illustrious-SDXL v17 IP-Adapter Plus & Çoklu Karakter Tutarlılık Onarımı — ComfyUI V3 COMBO şema ve CLIP Vision eşleşme onarımı, sanal giydirmede yüksek çözünürlüklü yüz/saç kırpımı + weak input + K+V w/ C penalty, sahnelerde çift görünümlü (yüz kırpımı + tam kıyafet) ImageBatch norm average, 2–4 karakter için genişletilmiş SDXL tuvalleri (1024x1024 / 1216x832 / 1344x768), karakter adına kilitli çakışmasız bölgesel maskeler ve beden/kıyafet yeniden üretim senkronizasyonu."
+  "notes": "v6.17.0: WAI-Illustrious-SDXL v17 Sahne & Çoklu Karakter Odak Onarımı — Sabit 192cm/kaslı boy şablonları ve kedi-kulak/elf-kulak çakışması temizlendi, sahne aksiyonu ve ortamı SDXL 75-token ilk pencereye (Window 1) taşındı, 1-e-1 çakışmasız bölgesel maske sütun ataması (col 0..N-1) eklendi, sahne IP-Adapter için stüdyo duvarı/padding sızdırmayan baş+üst-gövde kimlik kırpımı ve karakter sayısına göre dengeli ağırlık ölçeklemesi uygulandı."
 }

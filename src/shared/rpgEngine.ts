@@ -1182,14 +1182,14 @@ export function extractHeightDescriptorFromContext(charName: string, storyText: 
   const snippets = extractCharacterContextSnippets(charName, storyText);
   for (const snippet of snippets) {
     const cm = parseExplicitHeightCmFromSnippet(snippet);
-    const isVeryTall = /\b(devasa|çok uzun boylu|towering|giant|very tall|extremely tall|6'[3-9]|19\d\s*cm|2\d\d\s*cm)\b/i.test(snippet) || Boolean(cm && cm >= 188);
-    const isTall = isVeryTall || /\b(uzun boylu|tall stature|tall build|tall man|tall woman|tall figure|18\d\s*cm)\b/i.test(snippet) || Boolean(cm && cm >= 178);
-    const isVeryPetite = /\b(küçük bedenli|çok kısa boylu|küçücük|minik|tiny stature|very petite|child-sized|small stature|1[34]\d\s*cm|15[0-2]\s*cm)\b/i.test(snippet) || Boolean(cm && cm <= 153);
-    const isPetite = isVeryPetite || /\b(minyon|ufak tefek|kısa boylu|petite|short stature|small frame|compact build|15[3-9]\s*cm)\b/i.test(snippet) || Boolean(cm && cm <= 159);
+    const isVeryTall = /\b(çok uzun boylu|very tall stature|extremely tall stature|6'[3-9]|19\d\s*cm|2\d\d\s*cm)\b/i.test(snippet) || Boolean(cm && cm >= 188);
+    const isTall = isVeryTall || /\b(uzun boylu|tall stature|tall build|18\d\s*cm)\b/i.test(snippet) || Boolean(cm && cm >= 178);
+    const isVeryPetite = /\b(küçük bedenli|çok kısa boylu|tiny stature|very petite|1[34]\d\s*cm|15[0-2]\s*cm)\b/i.test(snippet) || Boolean(cm && cm <= 153);
+    const isPetite = isVeryPetite || /\b(minyon\s*yapılı|ufak\s*tefek\s*beden|kısa boylu|petite stature|short stature|15[3-9]\s*cm)\b/i.test(snippet) || Boolean(cm && cm <= 159);
 
-    if (isVeryTall) return cm ? `towering tall stature (${cm}cm)` : 'towering tall stature';
+    if (isVeryTall) return cm ? `tall stature (${cm}cm)` : 'tall stature';
     if (isTall) return cm ? `tall stature (${cm}cm)` : 'tall stature';
-    if (isVeryPetite) return cm ? `very small petite stature (${cm}cm)` : 'very small petite stature';
+    if (isVeryPetite) return cm ? `petite stature (${cm}cm)` : 'petite stature';
     if (isPetite) return cm ? `petite short stature (${cm}cm)` : 'petite short stature';
     if (cm) return `${cm}cm stature`;
   }
@@ -3071,12 +3071,32 @@ export function compileAnimaScenePrompt(
       return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
     };
 
+    const slotOrder = activeNames
+      .map((name, idx) => {
+        const rawSlot = inferSlot(name, idx, activeNames.length);
+        const rank = rawSlot === 'left' ? 0 : rawSlot === 'right' ? 2 : 1;
+        return { name, idx, rawSlot, rank };
+      })
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+    const nonCollidingSlotByChar = new Map<string, 'left' | 'center' | 'right' | 'top' | 'bottom'>();
+    slotOrder.forEach((item, colIdx) => {
+      if (activeNames.length === 2 && isContact && (item.rawSlot === 'top' || item.rawSlot === 'bottom')) {
+        nonCollidingSlotByChar.set(item.name, item.rawSlot);
+      } else {
+        const effSlot: 'left' | 'center' | 'right' =
+          colIdx === 0 ? 'left' : colIdx === activeNames.length - 1 ? 'right' : 'center';
+        nonCollidingSlotByChar.set(item.name, effSlot);
+      }
+    });
+
     if (useRefForScene) {
       compiledEntries = charRefEntries.map((entry, idx) => {
         const canonIdx = activeNames.indexOf(entry.name);
         return {
           ...entry,
-          spatialSlot: inferSlot(entry.name, canonIdx >= 0 ? canonIdx : idx, activeNames.length || charRefEntries.length),
+          spatialSlot:
+            nonCollidingSlotByChar.get(entry.name) ||
+            inferSlot(entry.name, canonIdx >= 0 ? canonIdx : idx, activeNames.length || charRefEntries.length),
         };
       });
     }
@@ -3084,52 +3104,65 @@ export function compileAnimaScenePrompt(
     const waiShotShort = shot === 'wide'
       ? 'wide shot, full body'
       : activeNames.length >= 3
-        ? 'full body, wide shot'
+        ? 'full body, wide group shot'
         : shot === 'close-up'
           ? 'upper body, close-up'
           : 'medium shot, cowboy shot';
-    const charTagClauses = activeNames.map((name, idx) => {
+    const charTagClauses = activeNames.map((name) => {
       const c = reg.characters[name];
       const pl = placementByCanon.get(name);
-      const slot = inferSlot(name, idx, activeNames.length);
-      const slotTag = activeNames.length >= 2 && slot !== 'center' ? `on ${slot}` : '';
       const genderNoun = inferNoun(c.gender_tag, c.base_tags);
-      const lowCombined = `${c.base_tags || ''} ${c.body_sheet?.body_tags || ''}`.toLowerCase();
+      const gTag = c.gender_tag || (genderNoun === 'man' ? '1boy' : '1girl');
+      const combinedText = `${c.base_tags || ''}, ${c.body_sheet?.body_tags || ''}`;
+      const lowCombined = combinedText.toLowerCase();
       const hasAnimalEars = /\b(cat|fox|wolf|dog|rabbit|animal)\s+ears\b/.test(lowCombined);
-      return [
-        c.gender_tag || (genderNoun === 'man' ? '1boy' : '1girl'),
-        genderNoun,
-        hasAnimalEars ? '(kemonomimi mode:1.12), human face, human skin' : '',
-        describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens),
-        slotTag,
+      const hp = extractHairPhrase(combinedText);
+      const rawPieces = [
+        gTag,
+        hasAnimalEars ? '(kemonomimi mode:1.12), human face' : '',
         pl?.pos || '',
         pl?.expr || '',
-      ]
-        .filter(Boolean)
-        .join(', ');
+        hp ? `(${hp}:1.15)` : '',
+        describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens),
+      ].filter(Boolean);
+      const seenTok = new Set<string>();
+      const deduped: string[] = [];
+      for (const piece of rawPieces) {
+        for (const sub of String(piece).split(',')) {
+          const trimmed = sub.trim();
+          if (!trimmed) continue;
+          const bareKey = trimmed.replace(/^\(|\):[0-9.]+$/g, '').trim().toLowerCase();
+          if (seenTok.has(bareKey)) continue;
+          seenTok.add(bareKey);
+          deduped.push(trimmed);
+        }
+      }
+      return deduped.join(', ');
     });
     if (activeNames.length >= 2) {
-      const regStylePrefix = [styleNorm || DEFAULT_WAI_STYLE_PREFIX, loraTriggers].filter(Boolean).join(', ');
       regionalCharacterPrompts = activeNames.map((name, idx) => ({
         name,
-        spatialSlot: inferSlot(name, idx, activeNames.length),
-        prompt: [regStylePrefix, charTagClauses[idx]].filter(Boolean).join(', '),
+        spatialSlot: nonCollidingSlotByChar.get(name) || inferSlot(name, idx, activeNames.length),
+        prompt: [loraTriggers, charTagClauses[idx]].filter(Boolean).join(', '),
       }));
     }
+    const globalAction = [actionNorm, layoutNorm, gazeNorm].filter(Boolean).join(', ');
+    const shortActionHook = (actionNorm || layoutNorm || '').slice(0, 140);
+    const shortEnvHook = (cleanLoc ? `${cleanLoc}, ${bgText}` : bgText).slice(0, 140);
     const chunk1Header = [
       styleNorm || DEFAULT_WAI_STYLE_PREFIX,
       loraTriggers,
       safetyTag ? `${safetyTag}, uncensored` : '',
       genderCount,
       waiShotShort,
-      activeNames.length >= 2 ? 'distinct faces, distinct hair colors, separate character identities' : '',
+      shortActionHook,
+      shortEnvHook,
     ]
       .filter(Boolean)
       .join(', ');
-    const globalAction = [layoutNorm, actionNorm, gazeNorm].filter(Boolean).join(', ');
     const rawWaiPrompt = activeNames.length >= 2
-      ? [chunk1Header, globalAction, envBlock].filter(Boolean).join(' BREAK ')
-      : [chunk1Header, ...charTagClauses, globalAction, envBlock].filter(Boolean).join(' BREAK ');
+      ? [chunk1Header, envBlock, globalAction].filter(Boolean).join(' BREAK ')
+      : [chunk1Header, ...charTagClauses, envBlock, globalAction].filter(Boolean).join(' BREAK ');
     finalPrompt = trimPromptCleanly(rawWaiPrompt, 1500);
   } else if (isQwenOmni) {
     const refIntroLines: string[] = [];
@@ -3475,7 +3508,7 @@ export function buildAnimaApiWorkflow(
       ? compiled.regionalCharacterPrompts.filter((r) => r && r.prompt)
       : [];
 
-    const slotRoster: Array<{ name: string; spatialSlot: string }> = [];
+    const slotRoster: Array<{ name: string; spatialSlot: string; assignedCol?: number }> = [];
     const seenRosterNames = new Set<string>();
     for (const r of regionalPrompts) {
       const key = String(r.name || '').trim() || `slot_${slotRoster.length}`;
@@ -3496,6 +3529,16 @@ export function buildAnimaApiWorkflow(
     }
 
     const totalSpatialSlots = slotRoster.length;
+    if (totalSpatialSlots >= 2) {
+      const rankOf = (slot: string) => (slot === 'left' ? 0 : slot === 'right' ? 2 : 1);
+      const order = slotRoster
+        .map((s, idx) => ({ s, idx, rank: rankOf(String(s.spatialSlot || '').toLowerCase()) }))
+        .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+      order.forEach((item, colIdx) => {
+        item.s.assignedCol = colIdx;
+      });
+    }
+
     const spatialMaskSockets: Array<[string, number]> = [];
     const maskByCharName = new Map<string, [string, number]>();
     let nextMaskId = 300;
@@ -3503,7 +3546,7 @@ export function buildAnimaApiWorkflow(
 
     if (totalSpatialSlots >= 2) {
       for (let idx = 0; idx < totalSpatialSlots; idx++) {
-        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right' };
+        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
         const safeTotal = totalSpatialSlots;
         const slotHint = String(slotEntry.spatialSlot || '').toLowerCase();
         let boxX = 0;
@@ -3512,7 +3555,7 @@ export function buildAnimaApiWorkflow(
         let boxH = compiled.height;
 
         if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
-          const overlapY = Math.round(compiled.height * 0.10);
+          const overlapY = Math.round(compiled.height * 0.12);
           if (slotHint === 'top') {
             boxH = Math.min(compiled.height, Math.round(compiled.height * 0.54) + overlapY);
           } else {
@@ -3520,13 +3563,9 @@ export function buildAnimaApiWorkflow(
             boxH = compiled.height - boxY;
           }
         } else {
-          let col = idx;
-          if (slotHint === 'left') col = 0;
-          else if (slotHint === 'right') col = safeTotal - 1;
-          else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
-
+          const col = typeof slotEntry.assignedCol === 'number' ? slotEntry.assignedCol : idx;
           const sliceW = Math.floor(compiled.width / safeTotal);
-          const padX = Math.round(sliceW * (isContact ? 0.10 : 0.0));
+          const padX = Math.round(sliceW * (isContact ? 0.16 : 0.08));
           boxX = Math.max(0, col * sliceW - padX);
           const x1 = col === safeTotal - 1 ? compiled.width : Math.min(compiled.width, (col + 1) * sliceW + padX);
           boxW = Math.max(64, x1 - boxX);
@@ -3536,8 +3575,8 @@ export function buildAnimaApiWorkflow(
         const regId = String(nextMaskId++);
         const fthId = String(nextMaskId++);
         const compId = String(nextMaskId++);
-        const horizFeather = isContact ? 32 : 24;
-        const maxHorizFeather = Math.max(0, Math.floor(boxW / 6));
+        const horizFeather = isContact ? 40 : 32;
+        const maxHorizFeather = Math.max(0, Math.floor(boxW / 5));
         const maxVertFeather = Math.max(0, Math.floor(boxH / 6));
         graph[bgId] = { class_type: 'SolidMask', inputs: { value: 0.0, width: compiled.width, height: compiled.height } };
         graph[regId] = { class_type: 'SolidMask', inputs: { value: 1.0, width: boxW, height: boxH } };
@@ -3575,7 +3614,7 @@ export function buildAnimaApiWorkflow(
             inputs: {
               conditioning: regCondOut,
               mask: maskSock,
-              strength: 1.3,
+              strength: 1.0,
               set_cond_area: 'default',
             },
           };
@@ -3596,11 +3635,27 @@ export function buildAnimaApiWorkflow(
     if (cfg.useIpAdapter !== false && refsSlice.length > 0) {
       graph['13'] = { class_type: 'IPAdapterModelLoader', inputs: { ipadapter_file: cfg.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors' } };
       graph['14'] = { class_type: 'CLIPVisionLoader', inputs: { clip_name: cfg.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors' } };
+      const isCardGen = Boolean(compiled.isBodySheet || compiled.isOutfitTryOn);
       const weightType = cfg.ipAdapterWeightType || 'weak input';
-      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
+      const defaultEndAt = Math.max(0.50, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
       const baseSoloWeight = Math.max(0.35, Math.min(0.95, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.78) || 0.78));
-      const baseSceneWeight = Math.max(0.35, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.68) || 0.68));
-      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.66) : Math.min(baseSceneWeight, 0.58);
+      const baseSceneWeight = Math.max(0.30, Math.min(0.85, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.56) || 0.56));
+      const sceneWeightByCount =
+        refsSlice.length === 1
+          ? Math.min(baseSceneWeight, 0.56)
+          : refsSlice.length === 2
+            ? Math.min(baseSceneWeight, 0.48)
+            : refsSlice.length === 3
+              ? Math.min(baseSceneWeight, 0.42)
+              : Math.min(baseSceneWeight, 0.38);
+      const sceneEndAtByCount =
+        refsSlice.length === 1
+          ? Math.min(defaultEndAt, 0.76)
+          : refsSlice.length === 2
+            ? Math.min(defaultEndAt, 0.70)
+            : refsSlice.length === 3
+              ? Math.min(defaultEndAt, 0.66)
+              : Math.min(defaultEndAt, 0.62);
       let nextIpId = 400;
 
       refsSlice.forEach((entry, idx) => {
@@ -3608,7 +3663,7 @@ export function buildAnimaApiWorkflow(
         graph[loadId] = { class_type: 'LoadImage', inputs: { image: entry.bodyRef } };
         const isTryOnFromBody = Boolean(compiled.isOutfitTryOn && entry.sourceType === 'body_ref');
 
-        const buildHeadCrop512 = (): [string, number] => {
+        const buildUpperIdentityCrop512 = (cropW = 304, cropH = 304, cropX = 104): [string, number] => {
           const scalePortraitId = String(nextIpId++);
           const cropHeadId = String(nextIpId++);
           const scaleHeadSqId = String(nextIpId++);
@@ -3618,7 +3673,7 @@ export function buildAnimaApiWorkflow(
           };
           graph[cropHeadId] = {
             class_type: 'ImageCrop',
-            inputs: { image: [scalePortraitId, 0], width: 304, height: 304, x: 104, y: 0 },
+            inputs: { image: [scalePortraitId, 0], width: cropW, height: cropH, x: cropX, y: 0 },
           };
           graph[scaleHeadSqId] = {
             class_type: 'ImageScale',
@@ -3627,30 +3682,9 @@ export function buildAnimaApiWorkflow(
           return [scaleHeadSqId, 0];
         };
 
-        let imageSocket: [string, number];
-        let combineEmbedsMode = 'concat';
-        if (isTryOnFromBody) {
-          imageSocket = buildHeadCrop512();
-        } else {
-          const headSock = buildHeadCrop512();
-          const prepFullId = String(nextIpId++);
-          graph[prepFullId] = {
-            class_type: 'PrepImageForCLIPVision',
-            inputs: { image: [loadId, 0], interpolation: 'LANCZOS', crop_position: 'pad', sharpening: 0.0 },
-          };
-          const scaleFullSqId = String(nextIpId++);
-          graph[scaleFullSqId] = {
-            class_type: 'ImageScale',
-            inputs: { image: [prepFullId, 0], upscale_method: 'lanczos', width: 512, height: 512, crop: 'disabled' },
-          };
-          const batchId = String(nextIpId++);
-          graph[batchId] = {
-            class_type: 'ImageBatch',
-            inputs: { image1: headSock, image2: [scaleFullSqId, 0] },
-          };
-          imageSocket = [batchId, 0];
-          combineEmbedsMode = 'norm average';
-        }
+        const imageSocket: [string, number] = isTryOnFromBody
+          ? buildUpperIdentityCrop512(304, 304, 104)
+          : buildUpperIdentityCrop512(352, 384, 80);
 
         const ipaId = String(nextIpId++);
         const attnMaskSocket = totalSpatialSlots >= 2
@@ -3663,13 +3697,13 @@ export function buildAnimaApiWorkflow(
           image: imageSocket,
           weight: isTryOnFromBody
             ? Math.max(0.76, baseSoloWeight)
-            : (compiled.isOutfitTryOn || compiled.isBodySheet)
+            : isCardGen
               ? baseSoloWeight
-              : (refsSlice.length === 1 ? baseSceneWeight : multiScale),
+              : sceneWeightByCount,
           weight_type: isTryOnFromBody ? 'weak input' : weightType,
-          combine_embeds: combineEmbedsMode,
+          combine_embeds: 'concat',
           start_at: 0.0,
-          end_at: isTryOnFromBody ? Math.max(defaultEndAt, 0.88) : defaultEndAt,
+          end_at: isTryOnFromBody ? Math.max(defaultEndAt, 0.88) : isCardGen ? defaultEndAt : sceneEndAtByCount,
           embeds_scaling: 'K+V w/ C penalty',
         };
         if (attnMaskSocket) {

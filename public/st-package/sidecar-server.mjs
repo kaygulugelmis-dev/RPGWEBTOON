@@ -62,7 +62,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.16.0';
+  return '6.17.0';
 }
 
 function dedupeNegativeTags(...chunks) {
@@ -1642,24 +1642,19 @@ function extractHeightFromSingleSnippet(snippet) {
   if (!snippet) return '';
   const cm = parseExplicitHeightCmFromSnippet(snippet);
   if (cm) {
-    if (cm >= 188) return `very tall ${cm}cm towering stature, large imposing frame`;
-    if (cm >= 180) return `tall ${cm}cm stature, long-legged proportions`;
-    if (cm <= 154) return `petite ${cm}cm short stature, small compact delicate frame`;
+    if (cm >= 188) return `very tall ${cm}cm stature`;
+    if (cm >= 178) return `tall ${cm}cm stature`;
+    if (cm <= 154) return `petite ${cm}cm short stature`;
     if (cm <= 161) return `short ${cm}cm compact stature`;
     return `${cm}cm medium stature`;
   }
 
-  if (/(?:devasa|dev\s*gibi|[çc]ok\s*uzun\s*boylu|heybetli|iri\s*yar[ıi]|towering|hulking|giant\s*stature|massive\s*frame)(?![a-zçğıöşü])/i.test(snippet)) {
-    return 'very tall 192cm towering stature, large imposing frame';
+  // Only match explicit human height phrases — NEVER generic adjectives like "devasa" or "heybetli" that often describe dungeons, doors, or monsters!
+  if (/(?:[çc]ok\s*uzun\s*boylu|tall\s*stature|very\s*tall\s*stature|uzun\s*boylu)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'tall stature';
   }
-  if (/(?:uzun\s*boylu|uzun\s*ve\s*yap[ıi]l[ıi]|tall\s*stature|very\s*tall|statuesque|long-legged)(?![a-zçğıöşü])/i.test(snippet)) {
-    return 'tall 186cm stature, long-legged proportions';
-  }
-  if (/(?:minyon|ufak\s*tefek|k[üu][çc][üu]k\s*yap[ıi]l[ıi]|[çc]ok\s*k[ıi]sa|k[ıi]sa\s*boylu|minik\s*beden|k[üu][çc][üu]k\s*beden|petite|tiny\s*stature|very\s*short|short\s*stature|small\s*childlike|compact\s*small\s*frame)(?![a-zçğıöşü])/i.test(snippet)) {
-    return 'petite 148cm short stature, small compact delicate frame';
-  }
-  if (/(?:k[ıi]sa\s*boy|short\s*build|short\s*girl|short\s*woman|short\s*man)(?![a-zçğıöşü])/i.test(snippet)) {
-    return 'short 156cm compact stature';
+  if (/(?:minyon\s*yap[ıi]l[ıi]|ufak\s*tefek\s*beden|[çc]ok\s*k[ıi]sa\s*boylu|k[ıi]sa\s*boylu|petite\s*stature|short\s*stature)(?![a-zçğıöşü])/i.test(snippet)) {
+    return 'petite short stature';
   }
   return '';
 }
@@ -1673,9 +1668,24 @@ function extractHeightDescriptorFromContext(charName, storyText) {
   return '';
 }
 
+function stripCorruptedHeightBoilerplate(text, genderTag = '') {
+  let out = String(text || '');
+  if (!out) return '';
+  const isFemale = String(genderTag || '').toLowerCase().includes('girl');
+  // Strip the false-positive "very tall 192cm towering stature, large imposing frame" boilerplate injected by dungeon adjectives
+  out = out.replace(/\bvery\s+tall\s+192cm\s+towering\s+stature,?\s*(?:large\s+imposing\s+frame)?\s*,?\s*/gi, '');
+  if (isFemale) {
+    out = out
+      .replace(/\b(?:very\s+tall\s+\d+cm\s+)?towering\s+muscular\s+frame\s*,?\s*/gi, '')
+      .replace(/\b(?:tall\s+\d+cm\s+)?broad-shouldered\s+frame\s*,?\s*/gi, '')
+      .replace(/\blarge\s+imposing\s+frame\s*,?\s*/gi, '');
+  }
+  return normalizeAnimaFragment(out);
+}
+
 function enrichBodyTagsWithContextHeight(bodyTags, baseTags, charName, storyContextText) {
-  const cleanBody = normalizeAnimaFragment(bodyTags || '');
-  const cleanBase = normalizeAnimaFragment(baseTags || '');
+  const cleanBody = stripCorruptedHeightBoilerplate(bodyTags || '');
+  const cleanBase = stripCorruptedHeightBoilerplate(baseTags || '');
   const combined = `${cleanBody} ${cleanBase}`;
   if (/\b(1[2-9]\d|2[0-3]\d)\s*cm\b/i.test(combined)) {
     return cleanBody || cleanBase;
@@ -1697,21 +1707,22 @@ function enrichBodyTagsWithContextHeight(bodyTags, baseTags, charName, storyCont
 }
 
 function getCharacterHeightProfile(charObj) {
-  const combined = `${charObj?.body_sheet?.body_tags || ''} ${charObj?.base_tags || ''}`;
-  const explicitCm = parseExplicitHeightCmFromSnippet(combined);
   const gTag = (charObj?.gender_tag || inferGenderTag(charObj?.base_tags || '')).toLowerCase();
   const isMale = gTag.includes('boy') || gTag.includes('man') || gTag.includes('male');
+  const rawCombined = `${charObj?.body_sheet?.body_tags || ''} ${charObj?.base_tags || ''}`;
+  const cleanedCombined = stripCorruptedHeightBoilerplate(rawCombined, gTag);
+  const explicitCm = parseExplicitHeightCmFromSnippet(cleanedCombined);
 
   let cm = explicitCm;
   if (!cm) {
-    if (/\b(towering|hulking|giant|massive frame|very tall|heybetli|devasa)\b/i.test(combined)) {
-      cm = 192;
-    } else if (/\b(tall|long-legged|statuesque|broad shoulders|muscular build|uzun boylu)\b/i.test(combined)) {
-      cm = isMale ? 186 : 176;
-    } else if (/\b(petite|tiny|short stature|very short|small compact|small frame|delicate small|childlike|minyon|ufak tefek|young girl|little girl|tail tucked|white socks)\b/i.test(combined)) {
-      cm = 148;
-    } else if (/\b(short|compact build|kısa boylu)\b/i.test(combined)) {
-      cm = 156;
+    if (isMale && /\b(towering|hulking|giant|massive frame|very tall)\b/i.test(cleanedCombined)) {
+      cm = 190;
+    } else if (/\b(tall|long-legged|statuesque|broad shoulders|muscular build|uzun boylu)\b/i.test(cleanedCombined)) {
+      cm = isMale ? 185 : 174;
+    } else if (/\b(petite|tiny|short stature|very short|small compact|small frame|delicate small|minyon|ufak tefek)\b/i.test(cleanedCombined)) {
+      cm = 152;
+    } else if (/\b(short|compact build|kısa boylu)\b/i.test(cleanedCombined)) {
+      cm = 158;
     } else {
       cm = isMale ? 182 : 165;
     }
@@ -1721,38 +1732,38 @@ function getCharacterHeightProfile(charObj) {
     return {
       cm,
       tier: 'towering',
-      shortLabel: `very tall ${cm}cm towering muscular frame`,
-      refFramingHint: `tall imposing ${cm}cm full-body studio portrait nearly filling the vertical frame with long 8-head heroic proportions`,
+      shortLabel: isMale ? `tall ${cm}cm muscular build` : `tall ${cm}cm long-legged figure`,
+      refFramingHint: `tall ${cm}cm full-body studio portrait with long 8-head proportions`,
     };
   }
   if (cm >= 178) {
     return {
       cm,
       tier: 'tall',
-      shortLabel: `tall ${cm}cm broad-shouldered frame`,
-      refFramingHint: `tall ${cm}cm full-body studio portrait with long-limbed 8-head proportions`,
+      shortLabel: isMale ? `tall ${cm}cm athletic build` : `tall ${cm}cm slender figure`,
+      refFramingHint: `tall ${cm}cm full-body studio portrait with long-limbed proportions`,
     };
   }
   if (cm <= 154) {
     return {
       cm,
       tier: 'petite',
-      shortLabel: `petite ${cm}cm short small-bodied frame`,
-      refFramingHint: `petite short-stature ${cm}cm full-body studio portrait with smaller compact 6-head proportions and generous empty studio headroom above the head to reflect short height`,
+      shortLabel: isMale ? `short ${cm}cm compact build` : `petite ${cm}cm slender figure`,
+      refFramingHint: `petite short-stature ${cm}cm full-body studio portrait with compact proportions and generous empty studio headroom above the head`,
     };
   }
   if (cm <= 161) {
     return {
       cm,
       tier: 'short',
-      shortLabel: `short ${cm}cm compact frame`,
+      shortLabel: `short ${cm}cm compact figure`,
       refFramingHint: `short-stature ${cm}cm full-body studio portrait with compact proportions and visible empty studio headroom above the head`,
     };
   }
   return {
     cm,
     tier: 'average',
-    shortLabel: `${cm}cm medium-height frame`,
+    shortLabel: `${cm}cm balanced build`,
     refFramingHint: `balanced ${cm}cm full-body studio portrait centered head-to-toe`,
   };
 }
@@ -1795,7 +1806,20 @@ function extractFantasyCategoryFlags(text) {
   const hasDogTailExplicit = /(?:dog|puppy|canine)\s*tail|k[öo]pek\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
   const hasBunnyEarsExplicit = /(?:bunny|rabbit|hare)\s*ears?|tav[şs]an\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
   const hasBunnyTailExplicit = /(?:bunny|rabbit|cotton)\s*tail|tav[şs]an\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
-  const hasElfEarsExplicit = /(?:elf|elven|pointed)\s*ears?|sivri\s*kulak(?:l[ıi]|lar[ıi])?|elf\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const anyKemonomimiEarCue =
+    hasCatNoun ||
+    hasCatEarsExplicit ||
+    hasFoxNoun ||
+    hasFoxEarsExplicit ||
+    hasWolfNoun ||
+    hasWolfEarsExplicit ||
+    hasDogNoun ||
+    hasDogEarsExplicit ||
+    hasBunnyNoun ||
+    hasBunnyEarsExplicit;
+  const hasElfEarsExplicit =
+    /(?:elf|elven)\s*ears?|elf\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s) ||
+    (!anyKemonomimiEarCue && /(?:pointed\s*ears?|sivri\s*kulak(?:l[ıi]|lar[ıi])?)/i.test(s));
   const hasHornsExplicit = /\b(?:curved|small|large|demon|devil|dragon|ram|goat|oni)?\s*horns?\b|boynuz(?:lu|lar[ıi]|u)?(?![a-zçğıöşü])/i.test(s);
   const hasBatWingsExplicit = /(?:bat|demon|devil|dragon|leathery)\s*wings?|yarasa\s*kanat|[şs]eytan\s*kanad[ıi]/i.test(s);
   const hasFeatherWingsExplicit = /(?:feathered|angel|white)\s*wings?|melek\s*kanad[ıi]|beyaz\s*kanat/i.test(s);
@@ -1856,10 +1880,24 @@ function extractCanonicalFantasyTraitsFromText(text) {
   const existingMatches = raw.match(SPECIFIC_FANTASY_TRAIT_EXACT_RE) || [];
   const existingClean = existingMatches.map((m) => normalizeAnimaFragment(m)).filter(Boolean);
   const existingLow = existingClean.join(' | ').toLowerCase();
+  const hasAnimalEarsInText =
+    f.hasCatEarsExplicit ||
+    f.hasCatNoun ||
+    f.hasFoxEarsExplicit ||
+    f.hasFoxNoun ||
+    f.hasWolfEarsExplicit ||
+    f.hasWolfNoun ||
+    f.hasDogEarsExplicit ||
+    f.hasDogNoun ||
+    f.hasBunnyEarsExplicit ||
+    f.hasBunnyNoun ||
+    /\b(?:cat|feline|fox|wolf|dog|puppy|canine|bunny|rabbit)\s+ears?\b/i.test(existingLow);
 
   const pushUnique = (t) => {
     const clean = normalizeAnimaFragment(t);
     if (!clean) return;
+    // Never combine pointed elf ears with animal/kemonomimi ears on the same character
+    if (hasAnimalEarsInText && /\b(?:elf|elven|pointed)\s+ears?\b/i.test(clean)) return;
     if (!traits.some((x) => x.toLowerCase() === clean.toLowerCase())) {
       traits.push(clean);
     }
@@ -1908,8 +1946,8 @@ function extractCanonicalFantasyTraitsFromText(text) {
     pushUnique('fluffy rabbit tail');
   }
 
-  // Elf
-  if ((f.hasElfEarsExplicit || f.hasElfNoun) && !/\b(?:elf|elven|pointed)\s+ears?\b/.test(existingLow)) {
+  // Elf (only when character does NOT have animal ears)
+  if (!hasAnimalEarsInText && (f.hasElfEarsExplicit || f.hasElfNoun) && !/\b(?:elf|elven|pointed)\s+ears?\b/.test(existingLow)) {
     pushUnique('long pointed elf ears');
   }
 
@@ -2321,7 +2359,7 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
       if (!charObj.body_sheet.body_tags && (item.body_details || item.base_tags)) {
         charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(item.body_details || '', charObj.base_tags || item.base_tags || '', safeName, hairContext);
       } else {
-        charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(charObj.body_sheet.body_tags, charObj.base_tags, safeName, hairContext);
+        charObj.body_sheet.body_tags = stripCorruptedHeightBoilerplate(charObj.body_sheet.body_tags, charObj.gender_tag);
       }
       const existingFantasyMissing = !extractFantasyAnatomyProfile(charObj).hasDemiHumanTraits;
       if (delta.is_world_setup || (reg.turn_count || 0) <= 2 || item.form_revealed || existingFantasyMissing) {
@@ -3382,16 +3420,16 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           'Read the previous state, optional SillyTavern Character Card / User Persona, user action, and latest story reply. Output ONLY valid JSON matching the schema.',
           'All visual text fields inside JSON MUST be in rich, vivid, concrete, literal English (world_lore_summary, outfit_label, and episode_fact may be in Turkish or English).',
           'Strict Stability Rules (CRITICAL — DO NOT BREAK):',
-          '1. EXACT CHARACTER NAMES: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename e.g. Selin_Yilmaz -> Selin).',
-          '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (e.g. "Berk\'s Private Room" — do NOT append long explanations to loc).',
-          '3. BODY DETAILS, HEIGHT/STATURE, FANTASY/DEMI-HUMAN ANATOMY & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — ALWAYS include hair length like "short jet black hair" or "long golden blonde hair", NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, skin tone, and ALL non-human/demi-human physical traits (translate Turkish fantasy cues into EXPLICIT Danbooru kemonomimi/anatomy tags in BOTH base_tags AND body_details — e.g. kedi kız/kedi kulak/kedi kuyruğu -> "cat ears, long cat tail, kemonomimi mode, human face, human skin" (NEVER use the word "furry" or "on top of head"!); tilki -> "fox ears, fluffy fox tail, kemonomimi mode"; kurt -> "wolf ears, fluffy wolf tail, kemonomimi mode"; tavşan -> "rabbit ears, fluffy rabbit tail, kemonomimi mode"; elf/sivri kulak -> "long pointed elf ears"; şeytan/iblis -> "curved demon horns on forehead, thin pointed demon tail with spade tip, bat wings"; melek/kanat -> "large white feathered angel wings"; ejderha -> "curved dragon horns, thick scaled dragon tail" — NEVER write only "catgirl" or "yarı insan" without listing ears/tail/horns/wings!). IMPORTANT: Demi-humans/kemonomimi/elves/demons/angels who wear outfits MUST STILL use species="human" (reserve species="other" ONLY for non-humanoid beasts/monsters without outfits!). In body_details, ALWAYS include explicit height/stature (e.g. "tall 190cm towering muscular build" or "average 165cm slim curvy adult woman build" or "short 154cm slender curvy adult woman build"), physical proportions, AND demi-human rear/head traits like tails/wings/ears/horns (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
+          '1. EXACT CHARACTER NAMES & NO INVENTED EXTRAS: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename). NEVER invent extra party members or characters that were not explicitly mentioned in KNOWN CHARACTERS, USER ACTION, or LATEST STORY REPLY.',
+          '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (do NOT append long explanations to loc).',
+          '3. BODY DETAILS, HEIGHT/STATURE, FANTASY/DEMI-HUMAN ANATOMY & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — ALWAYS include hair length like "short jet black hair" or "long golden blonde hair", NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, skin tone, and ALL non-human/demi-human physical traits (translate Turkish fantasy cues into EXPLICIT Danbooru kemonomimi/anatomy tags in BOTH base_tags AND body_details — e.g. kedi kız/kedi kulak/kedi kuyruğu -> "cat ears, long cat tail, kemonomimi mode, human face, human skin" (NEVER use the word "furry" or "on top of head"!); tilki -> "fox ears, fluffy fox tail, kemonomimi mode"; kurt -> "wolf ears, fluffy wolf tail, kemonomimi mode"; tavşan -> "rabbit ears, fluffy rabbit tail, kemonomimi mode"; elf -> "long pointed elf ears"; şeytan/iblis -> "curved demon horns on forehead, thin pointed demon tail with spade tip, bat wings"; melek/kanat -> "large white feathered angel wings"; ejderha -> "curved dragon horns, thick scaled dragon tail" — NEVER write only "catgirl" or "yarı insan" without listing ears/tail/horns/wings!). IMPORTANT: Demi-humans/kemonomimi/elves/demons/angels who wear outfits MUST STILL use species="human" (reserve species="other" ONLY for non-humanoid beasts/monsters without outfits!). In body_details, include concise height/build (e.g. "tall 185cm athletic male build" or "165cm slender curvy adult female figure"), physical proportions, AND demi-human rear/head traits like tails/wings/ears/horns (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
           '4. STRICT WARDROBE LOCK & OUTFIT TRANSITIONS: If a known character is ALREADY wearing their active outfit and did NOT explicitly change clothes, put on new clothes, take off clothes, or have clothes torn/ripped in this turn, MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Conversely, whenever the character puts on a DIFFERENT/NEW outfit or replaces their clothes (even if the story says "eski kıyafetlerini çıkarıp yeni kıyafet giydi"), you MUST set outfit_action="new_outfit" (with a fresh descriptive outfit_label and complete wear_set) or "switch_outfit" — NEVER use outfit_action="undress_nude" if they put new clothes on and end the scene dressed! Use "undress_nude" ONLY when they remain unclothed/naked. NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
           '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
           '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), DYNAMIC PER-CHARACTER CHOREOGRAPHY & ZERO CONTRADICTION:',
-          '   - EXACT SCENE CHARACTER SYNC: List EVERY character visible in the scene inside scene.characters (1 to 4 characters) AND include EXACTLY ONE matching entry per character inside scene.character_placements — neither more nor fewer!',
-          '   - DYNAMIC STORY-DRIVEN PLACEMENT (NO STATIC LEFT/CENTER/RIGHT LINEUPS): NEVER force characters into rigid repetitive left-to-right standing rows unless the story literally describes them standing in a line. Position every character dynamically according to the exact story action (foreground vs background depth, sitting, kneeling, carried off the floor in arms, leaning on a wall, facing each other, riding, crouching behind cover, lying down, etc.).',
-          '   - SINGLE UNAMBIGUOUS LOCATION & POSTURE PER CHARACTER: Inside character_placements[i], put that character\'s ONE exact dynamic location/contact support and ONE frozen body posture in position_and_posture (e.g. "lifted off the floor and held securely in Berk\'s right arm against his chest with legs dangling" or "crouching behind a mossy stone pillar in the foreground left"), and put ONLY their facial expression, hand action, and gaze direction in expression_and_gaze WITHOUT ever contradicting their body posture or assigning a second location! Keep spatial_layout as a brief 1-sentence overall staging summary that 100% AGREES with character_placements.',
+          '   - EXACT SCENE CHARACTER SYNC: List ONLY the characters actually present in this scene inside scene.characters (1 to 4 characters) AND include EXACTLY ONE matching entry per character inside scene.character_placements — neither more nor fewer!',
+          '   - DYNAMIC STORY-DRIVEN PLACEMENT (NO STATIC LEFT/CENTER/RIGHT LINEUPS): NEVER force characters into rigid repetitive left-to-right standing rows unless the story literally describes them standing in a line. Position every character dynamically according to the exact story action (foreground vs background depth, running, sitting, kneeling, carried off the floor in arms, leaning on a wall, facing each other, riding, crouching behind cover, lying down, etc.).',
+          '   - SINGLE UNAMBIGUOUS LOCATION & POSTURE PER CHARACTER: Inside character_placements[i], put that character\'s ONE exact dynamic location/contact support and ONE frozen body posture in position_and_posture (e.g. "running forward in the front left of the corridor" or "crouching behind a mossy stone pillar in the foreground"), and put ONLY their facial expression, hand action, and gaze direction in expression_and_gaze WITHOUT ever contradicting their body posture or assigning a second location! Keep spatial_layout as a brief 1-sentence overall staging summary that 100% AGREES with character_placements.',
           '   - ZERO GROUPED CLAUSES (ANTI-CLONE RULE): NEVER lump two characters into one vague phrase like "the two girls stand together". Each character has their own distinct entry in character_placements.',
           '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, NEVER choose "eye-level-profile", "over-the-shoulder", or "from-behind" — ALWAYS use "three-quarter-side", "high-angle", or "low-angle" with shot_type="wide" or "medium".',
           '   - STRICT GEOMETRY FORBIDDEN RULES: NEVER choose "from-behind" if characters\' faces, expressions, smiles, smirks, kissing, or eye contact are described. NEVER choose "over-the-shoulder" for a solo character or 3+ characters. NEVER choose "top-down", "dutch-tilt", or "over-the-shoulder" for carries, hugs, grappling, or sexual/intimate positions!',
@@ -4934,8 +4972,30 @@ function resolveSceneCameraAngle(scene, reg, activeNames = [], isContact = false
 function healCorruptedCharacterHair(reg) {
   if (!reg || !reg.characters) return;
   const charEntries = Object.entries(reg.characters);
-  if (charEntries.length < 2) return;
+  if (!charEntries.length) return;
   const loreText = String(reg.world?.lore || '');
+
+  // 1. Clean any legacy false-positive height boilerplate ("very tall 192cm towering stature...") or contradictory elf ears on kemonomimi characters
+  for (const [, c] of charEntries) {
+    if (!c) continue;
+    if (c.base_tags) {
+      c.base_tags = stripCorruptedHeightBoilerplate(c.base_tags, c.gender_tag);
+    }
+    if (c.body_sheet?.body_tags) {
+      c.body_sheet.body_tags = stripCorruptedHeightBoilerplate(c.body_sheet.body_tags, c.gender_tag);
+    }
+    const combined = `${c.base_tags || ''}, ${c.body_sheet?.body_tags || ''}`;
+    if (/\b(?:cat|feline|fox|wolf|dog|puppy|canine|bunny|rabbit)\s+ears?\b/i.test(combined)) {
+      if (c.base_tags) {
+        c.base_tags = normalizeAnimaFragment(c.base_tags.replace(/\b(?:long\s+)?pointed\s+elf\s+ears\b\s*,?\s*/gi, ''));
+      }
+      if (c.body_sheet?.body_tags) {
+        c.body_sheet.body_tags = normalizeAnimaFragment(c.body_sheet.body_tags.replace(/\b(?:long\s+)?pointed\s+elf\s+ears\b\s*,?\s*/gi, ''));
+      }
+    }
+  }
+
+  if (charEntries.length < 2) return;
   const femaleHairFams = new Set();
   for (const [, c] of charEntries) {
     if ((c?.gender_tag || '').includes('girl')) {
@@ -4959,7 +5019,6 @@ function healCorruptedCharacterHair(reg) {
       }
       continue;
     }
-    // If a 1boy character's hair was overwritten by a 1girl character's hair color (e.g. Berk getting Elara's golden blonde hair from a semicolon clause) without any lore profile assigning that color to him, restore to jet black hair
     if (currentFam === 'blonde' && femaleHairFams.has('blonde')) {
       c.base_tags = c.base_tags.replace(HAIR_COLOR_PHRASE_REGEX, 'jet black hair');
       if (c.body_sheet?.body_tags) {
@@ -5011,8 +5070,6 @@ function buildUnifiedScenePlacementBlock(
       ? 'Scene Interaction & Pose'
       : 'Scene Pose';
 
-  // Strict Single Source of Truth: When LLM provided structured per-character placements for ALL active characters,
-  // emit ONLY those clean entries (ZERO duplicate "Overall staging" repetition!).
   if (placementByCanonical.size > 0) {
     const perCharLines = [];
     for (const name of activeNames) {
@@ -5024,8 +5081,6 @@ function buildUnifiedScenePlacementBlock(
       const hp = extractHairPhrase(c?.base_tags || '');
       const tagMeta = [imgTag, hp].filter(Boolean).join(', ');
       const header = `${name.replace(/_/g, ' ')}${tagMeta ? ` (${tagMeta})` : ''}`;
-      // CRITICAL ANTI-BLEED GUARD: Never inject OTHER characters' <imageN> or hair tokens inside THIS character's posture/expression clause
-      // (e.g. injecting "<image3>, vibrant crimson red hair" inside Alara's "carrying Mina on her back" clause bleeds Mina's red hair onto Alara!).
       const posBound = stripTrailingPunct(p.posClean);
       const exprBound = stripTrailingPunct(p.exprClean);
       const body = [posBound, exprBound].filter(Boolean).join('; ');
@@ -5089,6 +5144,104 @@ function inferCharacterSpatialSlot(name, idx, total, placements = [], layoutText
   if (total === 2) return idx === 0 ? 'left' : 'right';
   if (total === 3) return idx === 0 ? 'left' : idx === 1 ? 'center' : 'right';
   return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
+}
+
+function assignNonCollidingSpatialSlots(names = [], placements = [], layoutText = '', isContact = false) {
+  const total = names.length;
+  const result = new Map();
+  if (total === 0) return result;
+  if (total === 1) {
+    result.set(names[0], { spatialSlot: 'center', assignedCol: 0 });
+    return result;
+  }
+
+  const rawItems = names.map((name, idx) => ({
+    name,
+    idx,
+    rawSlot: inferCharacterSpatialSlot(name, idx, total, placements, layoutText, isContact),
+  }));
+
+  if (total === 2 && isContact && rawItems.some((it) => it.rawSlot === 'top' || it.rawSlot === 'bottom')) {
+    const firstIsTop = rawItems[0].rawSlot === 'top' || rawItems[1].rawSlot === 'bottom';
+    result.set(rawItems[0].name, { spatialSlot: firstIsTop ? 'top' : 'bottom', assignedCol: 0 });
+    result.set(rawItems[1].name, { spatialSlot: firstIsTop ? 'bottom' : 'top', assignedCol: 1 });
+    return result;
+  }
+
+  const slotRank = (slot) => (slot === 'left' ? 0 : slot === 'right' ? 2 : 1);
+  const sorted = [...rawItems].sort((a, b) => {
+    const rDiff = slotRank(a.rawSlot) - slotRank(b.rawSlot);
+    return rDiff !== 0 ? rDiff : a.idx - b.idx;
+  });
+
+  sorted.forEach((item, colIdx) => {
+    const effectiveSlot = colIdx === 0 ? 'left' : colIdx === total - 1 ? 'right' : 'center';
+    result.set(item.name, { spatialSlot: effectiveSlot, assignedCol: colIdx });
+  });
+  return result;
+}
+
+function sanitizeRegionalPoseForSingleChar(poseText, selfName, allNames = []) {
+  let out = String(poseText || '').trim();
+  if (!out) return '';
+  for (const otherName of allNames) {
+    if (!otherName || otherName === selfName) continue;
+    const cleanOther = String(otherName).replace(/_/g, ' ').trim();
+    const firstWord = cleanOther.split(/\s+/)[0] || cleanOther;
+    if (!firstWord || firstWord.length < 2) continue;
+    const esc = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    out = out
+      .replace(new RegExp(`\\b(?:between|behind|beside|next to|near|by|with|following|after|toward|at)\\s+${esc}(?:\\s+and\\s+[A-Za-zÇĞİÖŞÜçğıöşü_]+)?\\b`, 'gi'), '')
+      .replace(new RegExp(`\\b${esc}'s\\b`, 'gi'), 'the')
+      .replace(new RegExp(`\\b${esc}\\b`, 'gi'), '');
+  }
+  out = out
+    .replace(/\bon\s+(?:his|her|their)\s+(?:left|right)\s+side\b/gi, '')
+    .replace(/\b(?:in the (?:front|rear|center|middle|left|right|foreground|background)|on the (?:left|right)(?:\s+side)?)\b/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^[\s,;]+|[\s,;]+$/g, '')
+    .replace(/\s+/g, ' ');
+  return out.trim();
+}
+
+function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames) {
+  const idProfile = buildCanonicalCharacterIdentityProfile(charObj);
+  const fantasy = extractFantasyAnatomyProfile(charObj);
+  const genderNoun = inferNoun(charObj.gender_tag, charObj.base_tags);
+  const gTag = charObj.gender_tag || (genderNoun === 'man' ? '1boy' : '1girl');
+  const baseAndBody = `${charObj.base_tags || ''}, ${charObj.body_sheet?.body_tags || ''}`;
+  const eyeMatch = baseAndBody.match(/\b((?:amber|golden|emerald\s+green|green|sapphire\s+blue|blue|crimson\s+red|crimson|red|violet|purple|hazel|dark\s+brown|brown|dark|grey|silver|heterochromia)\s+eyes)\b/i);
+  const eyeTag = eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '';
+  const { outfitLock, stateOverride } = extractCompactOutfitLock(charObj, shot);
+  const cleanPos = sanitizeRegionalPoseForSingleChar(pl?.pos || '', selfName, activeNames);
+  const cleanExpr = sanitizeRegionalPoseForSingleChar(pl?.expr || '', selfName, activeNames);
+
+  const rawPieces = [
+    gTag,
+    ...fantasy.shortTags.map((t) => `(${t}:1.12)`),
+    fantasy.hasAnimalEars ? 'human face' : '',
+    cleanPos,
+    cleanExpr,
+    idProfile.hairPhrase ? `(${idProfile.hairPhrase}:1.15)` : '',
+    eyeTag,
+    idProfile.waiSafeHeightTag,
+    outfitLock,
+    stateOverride,
+  ].filter(Boolean);
+
+  const seen = new Set();
+  const deduped = [];
+  for (const piece of rawPieces) {
+    for (const sub of String(piece).split(',')) {
+      const trimmed = sub.trim();
+      if (!trimmed) continue;
+      const bareKey = trimmed.replace(/^\(|\):[0-9.]+$/g, '').trim().toLowerCase();
+      if (seen.has(bareKey)) continue;
+      seen.add(bareKey);
+      deduped.push(trimmed);
+    }
+  }
+  return deduped.join(', ');
 }
 
 function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
@@ -5190,25 +5343,31 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       });
     }
 
+    const slotAssignments = assignNonCollidingSpatialSlots(activeNames, rawPlacements, layoutNorm, isContact);
+
     if (useRefForScene) {
       compiledCharacterRefEntries = characterRefEntries.map((entry, idx) => {
-        const canonIdx = activeNames.indexOf(entry.name);
-        const slot = inferCharacterSpatialSlot(
+        const assigned = slotAssignments.get(entry.name);
+        const fallbackSlot = inferCharacterSpatialSlot(
           entry.name,
-          canonIdx >= 0 ? canonIdx : idx,
+          idx,
           activeNames.length || characterRefEntries.length,
           rawPlacements,
           layoutNorm,
           isContact
         );
-        return { ...entry, spatialSlot: slot };
+        return {
+          ...entry,
+          spatialSlot: assigned ? assigned.spatialSlot : fallbackSlot,
+          assignedCol: assigned ? assigned.assignedCol : idx,
+        };
       });
     }
 
     const waiShotShort = shot === 'wide'
       ? 'wide shot, full body'
       : activeNames.length >= 3
-        ? 'full body, wide shot'
+        ? 'full body, wide group shot'
         : shot === 'close-up'
           ? 'upper body, close-up'
           : 'medium shot, cowboy shot';
@@ -5224,44 +5383,36 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     };
     const waiCameraTag = waiCameraMap[cameraAngleKey] || 'three-quarter view';
 
-    const charTagClauses = activeNames.map((name, idx) => {
+    const charTagClauses = activeNames.map((name) => {
       const c = reg.characters[name];
-      const fantasy = extractFantasyAnatomyProfile(c);
-      const compact = describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens);
       const pl = placementByCanon.get(name);
-      const slot = inferCharacterSpatialSlot(name, idx, activeNames.length, rawPlacements, layoutNorm, isContact);
-      const slotTag = activeNames.length >= 2 && slot && slot !== 'center' ? `on ${slot}` : '';
-      const genderNoun = inferNoun(c.gender_tag, c.base_tags);
-      const charPieces = [
-        c.gender_tag || (genderNoun === 'man' ? '1boy' : '1girl'),
-        fantasy.demiNoun || genderNoun,
-        ...fantasy.shortTags.map((t) => `(${t}:1.12)`),
-        fantasy.hasAnimalEars ? 'human face, human skin' : '',
-        compact,
-        slotTag,
-        pl?.pos || '',
-        pl?.expr || '',
-      ].filter(Boolean);
-      return charPieces.join(', ');
+      return buildWaiCompactCharacterClause(c, shot, pl, name, activeNames);
     });
 
     if (activeNames.length >= 2) {
-      const regStylePrefix = [styleNorm || DEFAULT_WAI_STYLE_PREFIX, loraTriggers].filter(Boolean).join(', ');
-      regionalCharacterPrompts = activeNames.map((name, idx) => ({
-        name,
-        spatialSlot: inferCharacterSpatialSlot(name, idx, activeNames.length, rawPlacements, layoutNorm, isContact),
-        prompt: [regStylePrefix, charTagClauses[idx]].filter(Boolean).join(', '),
-      }));
+      regionalCharacterPrompts = activeNames.map((name, idx) => {
+        const assigned = slotAssignments.get(name) || { spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
+        return {
+          name,
+          spatialSlot: assigned.spatialSlot,
+          assignedCol: assigned.assignedCol,
+          // Keep regional prompt ultra-focused (no 23-word style prefix duplication) so character identity + action + outfit fit 100% inside SDXL's 75-token Window 1!
+          prompt: [loraTriggers, charTagClauses[idx]].filter(Boolean).join(', '),
+        };
+      });
     }
 
-    const needGlobalAction = placementByCanon.size < activeNames.length || isContact;
-    const globalSceneAction = needGlobalAction
-      ? [
-          layoutNorm ? stripTrailingPunct(layoutNorm) : '',
-          actionNorm ? stripTrailingPunct(actionNorm) : '',
-          gazeNorm ? stripTrailingPunct(gazeNorm) : '',
-        ].filter(Boolean).join(', ')
-      : '';
+    // Always include the shared scene action + environment summary in Global Chunk 1 so SDXL's primary 75-token window renders the actual story action & setting!
+    const globalSceneAction = [
+      actionNorm ? stripTrailingPunct(actionNorm) : '',
+      layoutNorm ? stripTrailingPunct(layoutNorm) : '',
+      gazeNorm ? stripTrailingPunct(gazeNorm) : '',
+    ].filter(Boolean).join(', ');
+
+    const shortActionHook = stripTrailingPunct(
+      (actionNorm || layoutNorm || Array.from(placementByCanon.values()).map((p) => p.pos).filter(Boolean).join(', ')).slice(0, 140)
+    );
+    const shortEnvHook = stripTrailingPunct((cleanLoc ? `${cleanLoc}, ${bgMain}` : bgMain).slice(0, 140));
 
     const chunk1Header = [
       styleNorm || DEFAULT_WAI_STYLE_PREFIX,
@@ -5270,18 +5421,16 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       genderCount,
       waiCameraTag,
       waiShotShort,
-      activeNames.length >= 2 ? 'distinct faces, distinct hair colors, separate character identities' : '',
-      relativeHeightClause ? stripTrailingPunct(relativeHeightClause.replace(/^Height Scale:\s*/i, '')) : '',
+      shortActionHook,
+      shortEnvHook,
     ].filter(Boolean).join(', ');
 
     debugCastHeader = charTagClauses.join(' | ');
     debugPlacementClause = globalSceneAction || charTagClauses.join(' | ');
 
-    // When 2+ characters are present in WAI-SDXL, keep the global prompt strictly to scene header + global action + environment!
-    // Each character's species/hair/outfit prompt is bound to their spatial region via ConditioningSetMask + ConditioningCombine so cat ears/female traits never bleed onto male characters.
     const rawWaiPrompt = activeNames.length >= 2
-      ? [chunk1Header, globalSceneAction, envBlock].filter(Boolean).join(' BREAK ')
-      : [chunk1Header, ...charTagClauses, globalSceneAction, envBlock].filter(Boolean).join(' BREAK ');
+      ? [chunk1Header, envBlock, globalSceneAction].filter(Boolean).join(' BREAK ')
+      : [chunk1Header, ...charTagClauses, envBlock, globalSceneAction].filter(Boolean).join(' BREAK ');
     finalPrompt = trimPromptCleanly(rawWaiPrompt, 1500);
   } else if (isQwenOmni) {
     // Single clean Cast Lock: PURE identity + <imageN> binding ONCE (no duplicated Identity Separation Lock, no static left/right zones).
@@ -5610,7 +5759,7 @@ function computeIpAdapterRegionBox(entry, idx, total, width, height, interaction
   const isContact = interactionMode === 'unified_contact';
 
   if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
-    const overlapY = Math.round(height * 0.10);
+    const overlapY = Math.round(height * 0.12);
     if (slotHint === 'top') {
       return { x: 0, y: 0, w: width, h: Math.min(height, Math.round(height * 0.54) + overlapY) };
     }
@@ -5619,12 +5768,18 @@ function computeIpAdapterRegionBox(entry, idx, total, width, height, interaction
   }
 
   let col = idx;
-  if (slotHint === 'left') col = 0;
-  else if (slotHint === 'right') col = safeTotal - 1;
-  else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
+  if (Number.isInteger(entry?.assignedCol) && entry.assignedCol >= 0 && entry.assignedCol < safeTotal) {
+    col = entry.assignedCol;
+  } else if (slotHint === 'left') {
+    col = 0;
+  } else if (slotHint === 'right') {
+    col = safeTotal - 1;
+  } else if (slotHint === 'center' && safeTotal >= 3) {
+    col = Math.floor(safeTotal / 2);
+  }
 
   const sliceW = Math.floor(width / safeTotal);
-  const overlapRatio = isContact ? 0.10 : 0.0;
+  const overlapRatio = isContact ? 0.16 : 0.08;
   const padX = Math.round(sliceW * overlapRatio);
   const x0 = Math.max(0, col * sliceW - padX);
   const x1 = col === safeTotal - 1 ? width : Math.min(width, (col + 1) * sliceW + padX);
@@ -5787,28 +5942,63 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       : [];
 
     // Build a unified ordered roster keyed by character name so ConditioningSetMask and IPAdapterAdvanced.attn_mask
-    // ALWAYS share the exact same spatial mask even if refsSlice is a subset or in a different order.
+    // ALWAYS share the exact same non-colliding spatial column (0 .. totalSpatialSlots - 1).
     const slotRoster = [];
     const seenRosterNames = new Set();
     for (const r of regionalPrompts) {
       const key = String(r.name || '').trim() || `slot_${slotRoster.length}`;
       if (!seenRosterNames.has(key)) {
         seenRosterNames.add(key);
-        slotRoster.push({ name: key, spatialSlot: r.spatialSlot || '' });
+        slotRoster.push({
+          name: key,
+          spatialSlot: r.spatialSlot || '',
+          assignedCol: Number.isInteger(r.assignedCol) ? r.assignedCol : undefined,
+        });
       }
     }
     for (const ref of refsSlice) {
       const key = String(ref.name || '').trim() || `slot_${slotRoster.length}`;
       if (!seenRosterNames.has(key)) {
         seenRosterNames.add(key);
-        slotRoster.push({ name: key, spatialSlot: ref.spatialSlot || '' });
-      } else if (ref.spatialSlot) {
+        slotRoster.push({
+          name: key,
+          spatialSlot: ref.spatialSlot || '',
+          assignedCol: Number.isInteger(ref.assignedCol) ? ref.assignedCol : undefined,
+        });
+      } else {
         const existing = slotRoster.find((s) => s.name === key);
-        if (existing && !existing.spatialSlot) existing.spatialSlot = ref.spatialSlot;
+        if (existing) {
+          if (!existing.spatialSlot && ref.spatialSlot) existing.spatialSlot = ref.spatialSlot;
+          if (!Number.isInteger(existing.assignedCol) && Number.isInteger(ref.assignedCol)) {
+            existing.assignedCol = ref.assignedCol;
+          }
+        }
       }
     }
 
     const totalSpatialSlots = slotRoster.length;
+    if (totalSpatialSlots >= 2) {
+      // Guarantee a strict 1-to-1 permutation of columns 0 .. totalSpatialSlots - 1 so two characters NEVER collide on col 0
+      const usedCols = new Set();
+      let needsReassign = false;
+      for (const s of slotRoster) {
+        if (!Number.isInteger(s.assignedCol) || s.assignedCol < 0 || s.assignedCol >= totalSpatialSlots || usedCols.has(s.assignedCol)) {
+          needsReassign = true;
+          break;
+        }
+        usedCols.add(s.assignedCol);
+      }
+      if (needsReassign) {
+        const rankOf = (slot) => (slot === 'left' ? 0 : slot === 'right' ? 2 : 1);
+        const order = slotRoster
+          .map((s, idx) => ({ s, idx, rank: rankOf(String(s.spatialSlot || '').toLowerCase()) }))
+          .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+        order.forEach((item, colIdx) => {
+          item.s.assignedCol = colIdx;
+        });
+      }
+    }
+
     const canSpatialMask = totalSpatialSlots >= 2 && caps?.hasMaskNodes !== false;
     const spatialMaskSockets = [];
     const maskByCharName = new Map();
@@ -5817,7 +6007,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
     if (canSpatialMask) {
       for (let idx = 0; idx < totalSpatialSlots; idx++) {
-        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right' };
+        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
         const box = computeIpAdapterRegionBox(
           slotEntry,
           idx,
@@ -5840,8 +6030,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         let sourceRegionSocket = [regionMaskId, 0];
         if (caps?.hasFeatherMask !== false) {
           const featherId = String(nextMaskId++);
-          const horizFeather = isContactMode ? 32 : 24;
-          const maxHorizFeather = Math.max(0, Math.floor(box.w / 6));
+          const horizFeather = isContactMode ? 40 : 32;
+          const maxHorizFeather = Math.max(0, Math.floor(box.w / 5));
           const maxVertFeather = Math.max(0, Math.floor(box.h / 6));
           graph[featherId] = {
             class_type: 'FeatherMask',
@@ -5891,7 +6081,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             inputs: {
               conditioning: regCondOut,
               mask: maskSock,
-              strength: 1.3,
+              strength: 1.0,
               set_cond_area: 'default',
             },
           };
@@ -5919,13 +6109,29 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         inputs: { clip_name: resolvedClipVision },
       };
 
+      const isCardGen = Boolean(compiled.isBodySheet || compiled.isOutfitTryOn);
       const weightType = cfg.ipAdapterWeightType || 'weak input';
-      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
+      const defaultEndAt = Math.max(0.50, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
       const baseSoloWeight = Math.max(0.35, Math.min(0.95, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.78) || 0.78));
-      const baseSceneWeight = Math.max(0.35, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.68) || 0.68));
-      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.66) : Math.min(baseSceneWeight, 0.58);
+      const baseSceneWeight = Math.max(0.30, Math.min(0.85, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.56) || 0.56));
+      // Scale multi-character scene IP-Adapter weight & end_at so chaining 2-4 IPAdapterAdvanced nodes never overrides the dungeon background or dynamic poses
+      const sceneWeightByCount =
+        refsSlice.length === 1
+          ? Math.min(baseSceneWeight, 0.56)
+          : refsSlice.length === 2
+            ? Math.min(baseSceneWeight, 0.48)
+            : refsSlice.length === 3
+              ? Math.min(baseSceneWeight, 0.42)
+              : Math.min(baseSceneWeight, 0.38);
+      const sceneEndAtByCount =
+        refsSlice.length === 1
+          ? Math.min(defaultEndAt, 0.76)
+          : refsSlice.length === 2
+            ? Math.min(defaultEndAt, 0.70)
+            : refsSlice.length === 3
+              ? Math.min(defaultEndAt, 0.66)
+              : Math.min(defaultEndAt, 0.62);
       const canHeadCrop = caps?.hasImageCrop !== false && caps?.hasImageScale !== false;
-      const canDualBatch = canHeadCrop && caps?.hasImageBatch !== false;
       let nextIpId = 400;
 
       refsSlice.forEach((entry, idx) => {
@@ -5937,10 +6143,10 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
         const isTryOnFromBody = Boolean(compiled.isOutfitTryOn && entry.sourceType === 'body_ref');
         let imageSocket = [loadId, 0];
-        let combineEmbedsMode = 'concat';
+        const combineEmbedsMode = 'concat';
 
-        // Helper: isolate top-center 39.5% head/face/hair/ears cleanly at full native resolution (zero bare torso/breasts, ~25 CLIP-ViT-H patches on face!)
-        const buildHeadCrop512 = () => {
+        // Helper: isolate head/face/hair/ears (304x304 for nude->dressed try-on, or 352x384 head+upper-collar for scenes) with ZERO padding bars and minimal studio wall
+        const buildUpperIdentityCrop512 = (cropW = 304, cropH = 304, cropX = 104) => {
           const scalePortraitId = String(nextIpId++);
           const cropHeadId = String(nextIpId++);
           const scaleHeadSqId = String(nextIpId++);
@@ -5958,9 +6164,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             class_type: 'ImageCrop',
             inputs: {
               image: [scalePortraitId, 0],
-              width: 304,
-              height: 304,
-              x: 104,
+              width: cropW,
+              height: cropH,
+              x: cropX,
               y: 0,
             },
           };
@@ -5979,7 +6185,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
         if (isTryOnFromBody) {
           if (canHeadCrop) {
-            imageSocket = buildHeadCrop512();
+            imageSocket = buildUpperIdentityCrop512(304, 304, 104);
           } else if (caps?.hasPrepClipVision !== false) {
             const prepId = String(nextIpId++);
             graph[prepId] = {
@@ -5993,44 +6199,25 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             };
             imageSocket = [prepId, 0];
           }
-        } else if (canDualBatch) {
-          // Dual-view IP-Adapter batch for scenes & dressed refs: View 1 = crisp head/face/hair crop, View 2 = full-body padded outfit -> norm average!
-          const headSock = buildHeadCrop512();
-          let fullRawSock = [loadId, 0];
-          if (caps?.hasPrepClipVision !== false) {
-            const prepFullId = String(nextIpId++);
-            graph[prepFullId] = {
+        } else if (!isCardGen) {
+          // Story Scene: use padding-free head + upper-torso crop (352x384) so IP-Adapter locks face, hair, ears, and upper outfit neckline without bleeding studio walls, padding bars, or static standing legs!
+          if (canHeadCrop) {
+            imageSocket = buildUpperIdentityCrop512(352, 384, 80);
+          } else if (caps?.hasPrepClipVision !== false) {
+            const prepId = String(nextIpId++);
+            graph[prepId] = {
               class_type: 'PrepImageForCLIPVision',
               inputs: {
-                image: fullRawSock,
+                image: [loadId, 0],
                 interpolation: 'LANCZOS',
-                crop_position: 'pad',
+                crop_position: 'top',
                 sharpening: 0.0,
               },
             };
-            fullRawSock = [prepFullId, 0];
+            imageSocket = [prepId, 0];
           }
-          const scaleFullSqId = String(nextIpId++);
-          graph[scaleFullSqId] = {
-            class_type: 'ImageScale',
-            inputs: {
-              image: fullRawSock,
-              upscale_method: 'lanczos',
-              width: 512,
-              height: 512,
-              crop: 'disabled',
-            },
-          };
-          const batchId = String(nextIpId++);
-          graph[batchId] = {
-            class_type: 'ImageBatch',
-            inputs: {
-              image1: headSock,
-              image2: [scaleFullSqId, 0],
-            },
-          };
-          imageSocket = [batchId, 0];
-          combineEmbedsMode = 'norm average';
+        } else if (canHeadCrop) {
+          imageSocket = buildUpperIdentityCrop512(352, 384, 80);
         } else if (caps?.hasPrepClipVision !== false) {
           const prepId = String(nextIpId++);
           graph[prepId] = {
@@ -6038,7 +6225,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             inputs: {
               image: imageSocket,
               interpolation: 'LANCZOS',
-              crop_position: 'pad',
+              crop_position: 'top',
               sharpening: 0.0,
             },
           };
@@ -6052,12 +6239,14 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         const ipaId = String(nextIpId++);
         const effectiveIpWeight = isTryOnFromBody
           ? Math.max(0.76, baseSoloWeight)
-          : (compiled.isOutfitTryOn || compiled.isBodySheet)
+          : isCardGen
             ? baseSoloWeight
-            : (refsSlice.length === 1 ? baseSceneWeight : multiScale);
+            : sceneWeightByCount;
         const effectiveIpEnd = isTryOnFromBody
           ? Math.max(defaultEndAt, 0.88)
-          : defaultEndAt;
+          : isCardGen
+            ? defaultEndAt
+            : sceneEndAtByCount;
         const ipaInputs = {
           model: modelOut,
           ipadapter: ['13', 0],
