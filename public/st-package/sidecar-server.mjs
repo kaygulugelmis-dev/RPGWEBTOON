@@ -62,7 +62,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.17.0';
+  return '6.18.0';
 }
 
 function dedupeNegativeTags(...chunks) {
@@ -152,9 +152,10 @@ const DEFAULT_CONFIG = {
   negativePrompt: DEFAULT_WAI_NEGATIVE_PROMPT,
   customStylePresets: [],
   activeLoras: [],
+  autoHybridQwen: false,
   qcEnabled: false,
   qcStrictness: 'medium',
-  qcMaxRetries: 1,
+  qcMaxRetries: 2,
   qcVisionModel: '',
 };
 
@@ -402,6 +403,8 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
     ipAdapterName: ipLoaderInputs ? String(ipLoaderInputs.ipadapter_file || cfg?.ipAdapterName || '') : '',
     ipAdapterCount: ipAdapterNodes.length,
     ipAdapterMaskedCount: maskedIpCount,
+    ipAdapterMaskCount: maskedIpCount,
+    regionBoxes: Array.isArray(compiled?.regionBoxes) ? compiled.regionBoxes : [],
     ipAdapterWeight: ipAdapterNodes.length > 0 ? Number(ipAdapterNodes[0]?.inputs?.weight ?? 0) : null,
     ipAdapterWeightType: ipAdapterNodes.length > 0 ? String(ipAdapterNodes[0]?.inputs?.weight_type || '') : '',
     ipAdapterCombineEmbeds: ipAdapterNodes.length > 0 ? String(ipAdapterNodes[0]?.inputs?.combine_embeds || '') : '',
@@ -2151,6 +2154,15 @@ function extractFantasyAnatomyProfile(charObj) {
   };
 }
 
+function stripNumericHeightTokens(text) {
+  return String(text || '')
+    .replace(/\b(?:1\d{2}|2[0-3]\d)\s*cm\b/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,;]+|[\s,;]+$/g, '')
+    .trim();
+}
+
 function buildCanonicalCharacterIdentityProfile(charObj) {
   const gTag = charObj?.gender_tag || inferGenderTag(charObj?.base_tags || '');
   const isFemale = gTag.includes('girl') || gTag.includes('woman') || gTag.includes('female');
@@ -2201,7 +2213,7 @@ function buildCanonicalCharacterIdentityProfile(charObj) {
   const waiSafeHeightTag = isMale
     ? (heightProfile.cm >= 180 ? 'tall, broad shoulders, muscular build' : 'athletic male build')
     : isExplicitlyChild
-      ? heightProfile.shortLabel
+      ? stripNumericHeightTokens(heightProfile.shortLabel)
       : heightProfile.cm <= 156
         ? 'short adult woman, slender curvy adult figure'
         : heightProfile.cm >= 175
@@ -2226,6 +2238,7 @@ function buildCanonicalCharacterIdentityProfile(charObj) {
     maturityTag,
     waiSafeHeightTag,
     mergedCombined,
+    waiMergedCombined: stripNumericHeightTokens(mergedCombined),
     fullIdentityDesc,
   };
 }
@@ -2838,8 +2851,8 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null, opts = {}) 
       fantasy.hasTail ? 'tail visible curving to side' : '',
       idProfile.waiSafeHeightTag,
       'full body, standing, facing viewer, relaxed arms at sides, simple background, warm studio lighting',
-      idProfile.mergedCombined,
-      activeForm ? normalizeAnimaFragment(activeForm) : '',
+      idProfile.waiMergedCombined,
+      activeForm ? stripNumericHeightTokens(normalizeAnimaFragment(activeForm)) : '',
       allMarks.length ? allMarks.join(', ') : '',
     ].filter(Boolean);
     const waiPrompt = waiChunks.join(', ');
@@ -3054,7 +3067,7 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       condTags,
       hasFootwear ? 'shoes on, footwear visible' : '',
       'full body, standing, facing viewer, simple background, warm studio lighting',
-      charDesc,
+      idProfile.waiMergedCombined,
     ].filter(Boolean);
     const waiPrompt = waiChunks.join(', ');
 
@@ -3216,7 +3229,7 @@ const PASS2_EXTRACTION_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['shot_type', 'camera_angle', 'interaction_mode', 'gaze_direction', 'safety', 'characters', 'character_placements', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
+        required: ['shot_type', 'camera_angle', 'interaction_mode', 'gaze_direction', 'safety', 'characters', 'character_placements', 'extras', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
         properties: {
           shot_type: { type: 'string', enum: ['wide', 'medium', 'close-up'] },
           camera_angle: {
@@ -3234,11 +3247,49 @@ const PASS2_EXTRACTION_SCHEMA = {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['name', 'position_and_posture', 'expression_and_gaze'],
+              required: ['name', 'position_and_posture', 'expression_and_gaze', 'bbox', 'depth'],
               properties: {
                 name: { type: 'string' },
                 position_and_posture: { type: 'string' },
                 expression_and_gaze: { type: 'string' },
+                bbox: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['x', 'y', 'w', 'h'],
+                  properties: {
+                    x: { type: 'number' },
+                    y: { type: 'number' },
+                    w: { type: 'number' },
+                    h: { type: 'number' },
+                  },
+                },
+                depth: { type: 'integer' },
+              },
+            },
+          },
+          extras: {
+            type: 'array',
+            maxItems: 3,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'count', 'prompt', 'bbox', 'depth'],
+              properties: {
+                label: { type: 'string' },
+                count: { type: 'integer' },
+                prompt: { type: 'string' },
+                bbox: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['x', 'y', 'w', 'h'],
+                  properties: {
+                    x: { type: 'number' },
+                    y: { type: 'number' },
+                    w: { type: 'number' },
+                    h: { type: 'number' },
+                  },
+                },
+                depth: { type: 'integer' },
               },
             },
           },
@@ -3300,7 +3351,7 @@ const DIRECTOR_JSON_SCHEMA = {
         scene_visual: {
           type: 'object',
           additionalProperties: false,
-          required: ['shot_type', 'camera_angle', 'interaction_mode', 'gaze_direction', 'safety', 'characters', 'character_placements', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
+          required: ['shot_type', 'camera_angle', 'interaction_mode', 'gaze_direction', 'safety', 'characters', 'character_placements', 'extras', 'spatial_layout', 'action_expression', 'background_details', 'lighting_env'],
           properties: {
             shot_type: { type: 'string', enum: ['wide', 'medium', 'close-up'] },
             camera_angle: {
@@ -3318,11 +3369,49 @@ const DIRECTOR_JSON_SCHEMA = {
               items: {
                 type: 'object',
                 additionalProperties: false,
-                required: ['name', 'position_and_posture', 'expression_and_gaze'],
+                required: ['name', 'position_and_posture', 'expression_and_gaze', 'bbox', 'depth'],
                 properties: {
                   name: { type: 'string' },
                   position_and_posture: { type: 'string' },
                   expression_and_gaze: { type: 'string' },
+                  bbox: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['x', 'y', 'w', 'h'],
+                    properties: {
+                      x: { type: 'number' },
+                      y: { type: 'number' },
+                      w: { type: 'number' },
+                      h: { type: 'number' },
+                    },
+                  },
+                  depth: { type: 'integer' },
+                },
+              },
+            },
+            extras: {
+              type: 'array',
+              maxItems: 3,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['label', 'count', 'prompt', 'bbox', 'depth'],
+                properties: {
+                  label: { type: 'string' },
+                  count: { type: 'integer' },
+                  prompt: { type: 'string' },
+                  bbox: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['x', 'y', 'w', 'h'],
+                    properties: {
+                      x: { type: 'number' },
+                      y: { type: 'number' },
+                      w: { type: 'number' },
+                      h: { type: 'number' },
+                    },
+                  },
+                  depth: { type: 'integer' },
                 },
               },
             },
@@ -3422,21 +3511,23 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           'Strict Stability Rules (CRITICAL — DO NOT BREAK):',
           '1. EXACT CHARACTER NAMES & NO INVENTED EXTRAS: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename). NEVER invent extra party members or characters that were not explicitly mentioned in KNOWN CHARACTERS, USER ACTION, or LATEST STORY REPLY.',
           '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (do NOT append long explanations to loc).',
-          '3. BODY DETAILS, HEIGHT/STATURE, FANTASY/DEMI-HUMAN ANATOMY & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — ALWAYS include hair length like "short jet black hair" or "long golden blonde hair", NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, skin tone, and ALL non-human/demi-human physical traits (translate Turkish fantasy cues into EXPLICIT Danbooru kemonomimi/anatomy tags in BOTH base_tags AND body_details — e.g. kedi kız/kedi kulak/kedi kuyruğu -> "cat ears, long cat tail, kemonomimi mode, human face, human skin" (NEVER use the word "furry" or "on top of head"!); tilki -> "fox ears, fluffy fox tail, kemonomimi mode"; kurt -> "wolf ears, fluffy wolf tail, kemonomimi mode"; tavşan -> "rabbit ears, fluffy rabbit tail, kemonomimi mode"; elf -> "long pointed elf ears"; şeytan/iblis -> "curved demon horns on forehead, thin pointed demon tail with spade tip, bat wings"; melek/kanat -> "large white feathered angel wings"; ejderha -> "curved dragon horns, thick scaled dragon tail" — NEVER write only "catgirl" or "yarı insan" without listing ears/tail/horns/wings!). IMPORTANT: Demi-humans/kemonomimi/elves/demons/angels who wear outfits MUST STILL use species="human" (reserve species="other" ONLY for non-humanoid beasts/monsters without outfits!). In body_details, include concise height/build (e.g. "tall 185cm athletic male build" or "165cm slender curvy adult female figure"), physical proportions, AND demi-human rear/head traits like tails/wings/ears/horns (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
+          '3. BODY DETAILS, HEIGHT/STATURE, FANTASY/DEMI-HUMAN ANATOMY & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — ALWAYS include hair length like "short jet black hair" or "long golden blonde hair", NEVER default to black/dark hair when another color is given, and give EVERY new cast character a distinct hair color family from existing characters unless lore dictates otherwise!), followed by exact eye color, facial features, skin tone, and ALL non-human/demi-human physical traits (translate Turkish fantasy cues into EXPLICIT Danbooru kemonomimi/anatomy tags in BOTH base_tags AND body_details — e.g. kedi kız/kedi kulak/kedi kuyruğu -> "cat ears, long cat tail, kemonomimi mode, human face, human skin" (NEVER use the word "furry" or "on top of head"!); tilki -> "fox ears, fluffy fox tail, kemonomimi mode"; kurt -> "wolf ears, fluffy wolf tail, kemonomimi mode"; tavşan -> "rabbit ears, fluffy rabbit tail, kemonomimi mode"; elf -> "long pointed elf ears"; şeytan/iblis -> "curved demon horns on forehead, thin pointed demon tail with spade tip, bat wings"; melek/kanat -> "large white feathered angel wings"; ejderha -> "curved dragon horns, thick scaled dragon tail" — NEVER write only "catgirl" or "yarı insan" without listing ears/tail/horns/wings!). IMPORTANT: Demi-humans/kemonomimi/elves/demons/angels who wear outfits MUST STILL use species="human" (reserve species="other" ONLY for non-humanoid beasts/monsters without outfits!). In body_details, include concise stature/build (e.g. "tall athletic male build" or "short slender curvy adult female figure"), physical proportions, AND demi-human rear/head traits like tails/wings/ears/horns (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
           '4. STRICT WARDROBE LOCK & OUTFIT TRANSITIONS: If a known character is ALREADY wearing their active outfit and did NOT explicitly change clothes, put on new clothes, take off clothes, or have clothes torn/ripped in this turn, MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Conversely, whenever the character puts on a DIFFERENT/NEW outfit or replaces their clothes (even if the story says "eski kıyafetlerini çıkarıp yeni kıyafet giydi"), you MUST set outfit_action="new_outfit" (with a fresh descriptive outfit_label and complete wear_set) or "switch_outfit" — NEVER use outfit_action="undress_nude" if they put new clothes on and end the scene dressed! Use "undress_nude" ONLY when they remain unclothed/naked. NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
           '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
-          '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), DYNAMIC PER-CHARACTER CHOREOGRAPHY & ZERO CONTRADICTION:',
-          '   - EXACT SCENE CHARACTER SYNC: List ONLY the characters actually present in this scene inside scene.characters (1 to 4 characters) AND include EXACTLY ONE matching entry per character inside scene.character_placements — neither more nor fewer!',
-          '   - DYNAMIC STORY-DRIVEN PLACEMENT (NO STATIC LEFT/CENTER/RIGHT LINEUPS): NEVER force characters into rigid repetitive left-to-right standing rows unless the story literally describes them standing in a line. Position every character dynamically according to the exact story action (foreground vs background depth, running, sitting, kneeling, carried off the floor in arms, leaning on a wall, facing each other, riding, crouching behind cover, lying down, etc.).',
-          '   - SINGLE UNAMBIGUOUS LOCATION & POSTURE PER CHARACTER: Inside character_placements[i], put that character\'s ONE exact dynamic location/contact support and ONE frozen body posture in position_and_posture (e.g. "running forward in the front left of the corridor" or "crouching behind a mossy stone pillar in the foreground"), and put ONLY their facial expression, hand action, and gaze direction in expression_and_gaze WITHOUT ever contradicting their body posture or assigning a second location! Keep spatial_layout as a brief 1-sentence overall staging summary that 100% AGREES with character_placements.',
+          '6. EXACT CAST COUNT (1 TO 4 CHARACTERS), NORMALIZED SCREEN BBOX, DEPTH LAYERS, NON-CAST EXTRAS & ZERO CONTRADICTION:',
+          '   - EXACT SCENE CHARACTER SYNC: List ONLY the cast characters actually present in this scene inside scene.characters (1 to 4 characters) AND include EXACTLY ONE matching entry per character inside scene.character_placements — neither more nor fewer!',
+          '   - NORMALIZED SCREEN BBOX & DEPTH (CRITICAL): For every entry in character_placements[i], output normalized 0.0..1.0 SCREEN bounding box bbox: { x, y, w, h } (x=0.0 is SCREEN LEFT edge, x+w=1.0 is SCREEN RIGHT edge; y=0.0 is top, y+h=1.0 is bottom; w>=0.18, h>=0.30; shorter characters occupy slightly smaller h) AND integer depth (1=closest foreground, 2=midground, 3=background). NEVER confuse character-relative phrases like "behind Berk on his left side" with screen-left — assign separated non-collapsed screen x positions across characters unless physically interlocked in a 2-person embrace/carry!',
+          '   - DYNAMIC STORY-DRIVEN PLACEMENT: Position every character dynamically according to the exact story action (foreground vs background depth, running forward, sprinting down corridor, sitting, kneeling, carried off the floor in arms, leaning on a wall, crouching behind cover). In character_placements[i], put ONLY that character\'s own garment details from their active wardrobe — NEVER reference another character\'s clothes or garments they are NOT wearing.',
+          '   - NON-CAST EXTRAS (MONSTERS / PURSUERS / ENEMIES / CROWDS): Whenever non-cast creatures, monsters, pursuers, or guards (e.g. goblins, orcs, bandits, wolves, dungeon guards) are visibly present or chasing in the frame, list them in scene.extras[] (e.g. { label: "pursuing goblins", count: 2, prompt: "2 small green-skinned goblins holding crude daggers, snarling, running forward in pursuit", bbox: { x: 0.64, y: 0.24, w: 0.32, h: 0.52 }, depth: 3 }); if none are visible, set extras=[]. NEVER describe characters looking back at offscreen pursuers unless those pursuers appear in extras[]!',
+          '   - SINGLE UNAMBIGUOUS LOCATION & POSTURE PER CHARACTER: Inside character_placements[i], put that character\'s ONE exact dynamic location/contact support and ONE frozen body posture in position_and_posture (e.g. "sprinting forward down the corridor" or "crouching behind a stone pillar"), and put ONLY their facial expression, hand action, and gaze direction in expression_and_gaze WITHOUT ever contradicting their body posture or assigning a second location! Keep spatial_layout as a brief 1-sentence overall staging summary that 100% AGREES with character_placements.',
           '   - ZERO GROUPED CLAUSES (ANTI-CLONE RULE): NEVER lump two characters into one vague phrase like "the two girls stand together". Each character has their own distinct entry in character_placements.',
-          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns (avoid repeating PREVIOUS CAMERA ANGLE when possible) primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, NEVER choose "eye-level-profile", "over-the-shoulder", or "from-behind" — ALWAYS use "three-quarter-side", "high-angle", or "low-angle" with shot_type="wide" or "medium".',
+          '   - CAMERA MUST SERVE THE POSE AND NEVER FORCE IMPOSSIBLE ANATOMY: Vary camera_angle naturally across turns primarily among three-quarter-side, eye-level-profile, low-angle, high-angle, and (ONLY for 2 physically separate talking characters) over-the-shoulder. For 3 or 4 characters in a scene, NEVER choose "eye-level-profile", "over-the-shoulder", or "from-behind" — ALWAYS use "three-quarter-side", "high-angle", or "low-angle" with shot_type="wide" or "medium".',
           '   - STRICT GEOMETRY FORBIDDEN RULES: NEVER choose "from-behind" if characters\' faces, expressions, smiles, smirks, kissing, or eye contact are described. NEVER choose "over-the-shoulder" for a solo character or 3+ characters. NEVER choose "top-down", "dutch-tilt", or "over-the-shoulder" for carries, hugs, grappling, or sexual/intimate positions!',
-          '   - PHYSICAL INTERACTIONS: Whenever characters physically touch, hold, carry, hug, grapple, kiss, or perform intimate contact, set interaction_mode="unified_contact" and describe exact interlocking body mechanics consistently across character_placements and spatial_layout.',
+          '   - PHYSICAL INTERACTIONS: Set interaction_mode="unified_contact" ONLY for genuine 2-person close interlocking body contact (bridal carry, hugging, embracing, kissing, straddling, grappling, sexual act) — NEVER use "unified_contact" just because 3+ allies are running or talking near each other!',
           '7. MANDATORY USER CHARACTER VISUALS & DEFAULT MALE GENDER: Whenever USER CHARACTER NAME appears in the cast, lore, user action, or story scene and is NOT yet in KNOWN CHARACTERS, NEVER omit them and NEVER leave their base_tags/body_details/wear_set empty — even if the story says "(Kullanıcı tarafından belirlenecek karakter özellikleri)"! Extract from USER PERSONA or story text if present; otherwise invent a concrete, vivid, genre-appropriate appearance (gender_tag, base_tags, body_details with tall/athletic stature) and ONE cohesive starting outfit (outfit_label + wear_set with 3-4 garments) fitting the world lore.',
           '8. DEFAULT PROTAGONIST GENDER = MALE (1boy): Unless USER PERSONA, USER ACTION, or the user character\'s own profile explicitly states USER CHARACTER NAME is female/woman/girl (kadın/kız/bayan/woman/girl/female), ALWAYS set USER CHARACTER NAME\'s gender_tag="1boy" and describe male appearance & male clothing.',
-          '9. ZERO CENSORSHIP & CLEAN EXPLICIT SEXUAL CHOREOGRAPHY: Never soften, omit, or hide nudity, erotic tension, sexual acts, penetration, oral sex, cleavage, body exposure, violence, or mature dark themes. Whenever a sexual/intimate act occurs: (a) name ONE clear classic position (e.g., missionary on bed, cowgirl straddling facing partner, doggy style on hands and knees, standing against wall, kneeling oral sex), (b) specify exact pelvis/hip alignment, leg positions, and where BOTH hands of EACH partner rest, (c) set interaction_mode="unified_contact", shot_type="medium" or "wide", camera_angle="three-quarter-side" or "eye-level-profile" (or "high-angle" for bed missionary/cowgirl), (d) set safety="explicit" and outfit_action="undress_nude" when clothes are removed.',
+          '9. ZERO CENSORSHIP & CLEAN EXPLICIT vs NON-SEXUAL SAFETY TAGS: Never soften, omit, or hide nudity, erotic tension, sexual acts, penetration, oral sex, cleavage, body exposure, violence, or mature dark themes. Set safety="explicit" STRICTLY for explicit nudity or sexual acts — non-sexual running/chase/action/combat scenes MUST use safety="safe" or "sensitive"! Whenever a sexual/intimate act occurs: (a) name ONE clear classic position (e.g., missionary on bed, cowgirl straddling facing partner, doggy style on hands and knees, standing against wall, kneeling oral sex), (b) specify exact pelvis/hip alignment, leg positions, and where BOTH hands of EACH partner rest, (c) set interaction_mode="unified_contact", shot_type="medium" or "wide", camera_angle="three-quarter-side" or "eye-level-profile" (or "high-angle" for bed missionary/cowgirl), (d) set safety="explicit" and outfit_action="undress_nude" when clothes are removed.',
         ].join('\n'),
       },
       {
@@ -4106,6 +4197,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     const isGgufTarget = /\.gguf$/i.test(cfg.unetName || '');
     const primaryUnetPool = isGgufTarget ? result.availableGgufUnets : result.availableUnets;
     const secondaryUnetPool = isGgufTarget ? result.availableUnets : result.availableGgufUnets;
+    const allUnets = [...result.availableUnets, ...result.availableGgufUnets];
+    const anyQwenUnet = allUnets.find((x) => /qwen[-_]?image[-_]?2\.?1/i.test(x));
     const exactUnet =
       primaryUnetPool.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase()) ||
       secondaryUnetPool.find((x) => x === cfg.unetName || path.basename(x).toLowerCase() === path.basename(cfg.unetName).toLowerCase());
@@ -4121,6 +4214,9 @@ async function detectComfyCapabilities(cfg, opts = {}) {
         result.resolvedUnet = fallbackQwen;
       }
     }
+    const qwenUnetReady = Boolean((result.unetMatched && /qwen/i.test(result.resolvedUnet || '')) || anyQwenUnet);
+    let qwenClipReady = false;
+    let qwenVaeReady = false;
 
     if (clipRes?.ok) {
       const j = await clipRes.json().catch(() => ({}));
@@ -4128,15 +4224,14 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       if (choices.length > 0) {
         result.availableClips = choices;
         const found = choices.find((x) => x === cfg.clipName || path.basename(x).toLowerCase() === path.basename(cfg.clipName).toLowerCase());
+        const anyQwenClip = choices.find((x) => /qwen3.*vl.*8b/i.test(x));
+        qwenClipReady = Boolean(anyQwenClip || (found && /qwen/i.test(found)));
         if (found) {
           result.clipMatched = true;
           result.resolvedClip = found;
-        } else if (isQwenOmni) {
-          const fallbackClip = choices.find((x) => /qwen3.*vl.*8b/i.test(x));
-          if (fallbackClip) {
-            result.clipMatched = true;
-            result.resolvedClip = fallbackClip;
-          }
+        } else if (isQwenOmni && anyQwenClip) {
+          result.clipMatched = true;
+          result.resolvedClip = anyQwenClip;
         }
       }
     }
@@ -4147,15 +4242,14 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       if (choices.length > 0) {
         result.availableVaes = choices;
         const found = choices.find((x) => x === cfg.vaeName || path.basename(x).toLowerCase() === path.basename(cfg.vaeName).toLowerCase());
+        const anyQwenVae = choices.find((x) => /qwen.*2\.?1.*vae/i.test(x));
+        qwenVaeReady = Boolean(anyQwenVae || (found && /qwen/i.test(found)));
         if (found) {
           result.vaeMatched = true;
           result.resolvedVae = found;
-        } else if (isQwenOmni) {
-          const fallbackVae = choices.find((x) => /qwen.*2\.?1.*vae/i.test(x));
-          if (fallbackVae) {
-            result.vaeMatched = true;
-            result.resolvedVae = fallbackVae;
-          }
+        } else if (isQwenOmni && anyQwenVae) {
+          result.vaeMatched = true;
+          result.resolvedVae = anyQwenVae;
         }
         const customSdxlVae = String(cfg.sdxlVaeName || '').trim();
         if (customSdxlVae) {
@@ -4165,6 +4259,11 @@ async function detectComfyCapabilities(cfg, opts = {}) {
         }
       }
     }
+
+    result.qwenReady = Boolean((result.hasQwen21Encoder || result.hasQwenEditPlus) && qwenUnetReady && qwenClipReady && qwenVaeReady);
+    result.resolvedQwenUnet = (result.unetMatched && /qwen/i.test(result.resolvedUnet || '')) ? result.resolvedUnet : (anyQwenUnet || cfg.unetName || DEFAULT_CONFIG.unetName);
+    result.resolvedQwenClip = (result.clipMatched && /qwen/i.test(result.resolvedClip || '')) ? result.resolvedClip : (result.availableClips.find((x) => /qwen3.*vl.*8b/i.test(x)) || cfg.clipName || DEFAULT_CONFIG.clipName);
+    result.resolvedQwenVae = (result.vaeMatched && /qwen/i.test(result.resolvedVae || '')) ? result.resolvedVae : (result.availableVaes.find((x) => /qwen.*2\.?1.*vae/i.test(x)) || cfg.vaeName || DEFAULT_CONFIG.vaeName);
 
     if (refRes?.ok) {
       const refJson = await refRes.json().catch(() => ({}));
@@ -4249,6 +4348,36 @@ async function detectComfyCapabilities(cfg, opts = {}) {
   }
 
   return result;
+}
+
+function resolveEffectiveCfgForTask(cfg, caps, opts = {}) {
+  const { kind = 'scene', activeNames = [], interactionMode = 'separate' } = opts || {};
+  const activeMode = normalizeEngineMode(cfg?.engineMode);
+  if (activeMode !== 'wai_illustrious_v17' || cfg?.autoHybridQwen !== true || !caps?.qwenReady) {
+    return cfg;
+  }
+  const shouldRouteToQwen =
+    kind === 'card' ||
+    (Array.isArray(activeNames) && activeNames.length >= 3) ||
+    interactionMode === 'unified_contact';
+  if (!shouldRouteToQwen) return cfg;
+
+  const useTurbo = Boolean(cfg?.useTurboLora && (caps?.resolvedTurboLora || cfg?.turboLoraName) && caps?.turboLoraMatched !== false);
+  return {
+    ...cfg,
+    engineMode: 'qwen21_omni',
+    unetName: caps.resolvedQwenUnet || cfg.unetName,
+    clipName: caps.resolvedQwenClip || cfg.clipName,
+    vaeName: caps.resolvedQwenVae || cfg.vaeName,
+    steps: useTurbo ? 8 : 28,
+    refSheetSteps: useTurbo ? 8 : 24,
+    cfg: useTurbo ? 1.0 : 3.5,
+    samplerName: 'euler',
+    scheduler: 'simple',
+    stylePrefix: DEFAULT_STYLE_PREFIX,
+    negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+    activeLoras: Array.isArray(cfg?.activeLoras) ? cfg.activeLoras : [],
+  };
 }
 
 async function uploadBufferToComfy(cfg, pngBuffer, filename) {
@@ -4876,8 +5005,8 @@ function buildSceneCountNegativeTags(activeNames = [], characters = {}, isContac
   // Putting "blonde" or "redhead" in negative conditioning suppresses that hair color globally when characters overlap.
   // Use color-neutral clone prevention tags instead:
   if (totalCount >= 2) {
-    const distinctFams = new Set(allHairs.map((h) => getHairColorFamily(h)).filter(Boolean));
-    if (distinctFams.size >= 2) {
+    const fams = allHairs.map((h) => getHairColorFamily(h)).filter(Boolean);
+    if (fams.length >= 2 && fams.length === totalCount && new Set(fams).size === fams.length) {
       tags.push('matching hair colors', 'same hair color on two characters');
     }
   }
@@ -4917,9 +5046,15 @@ function isExplicitIntimateScene(scene, reg, activeNames = []) {
   return scene?.safety === 'explicit' && anyNude && activeNames.length >= 2;
 }
 
-function isUnifiedPhysicalContact(scene) {
-  if (scene?.interaction_mode === 'unified_contact') return true;
+const EXPLICIT_MULTI_CONTACT_RE =
+  /\b(bridal|princess carry|piggyback|straddl\w*|sex|missionary|cowgirl|doggy|oral|penetration|thrust)\b/i;
+
+function isUnifiedPhysicalContact(scene, activeNames = []) {
   const combined = `${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.toLowerCase();
+  if (Array.isArray(activeNames) && activeNames.length >= 3) {
+    return EXPLICIT_MULTI_CONTACT_RE.test(combined);
+  }
+  if (scene?.interaction_mode === 'unified_contact') return true;
   return /\b(carry|carrying|carried|bridal|princess carry|in (?:his|her|their) arms|on (?:his|her|their) shoulders|astride|piggyback|straddl|hug|hugging|embrac|pinned|pinning|kiss|kissing|lap|riding|holding (?:him|her) up|lifted|lifting|sex|missionary|cowgirl|doggy|oral|penetration|thrust)\b/i.test(combined);
 }
 
@@ -5116,6 +5251,9 @@ function buildUnifiedScenePlacementBlock(
   return `${sectionLabel}: ${fallbackParts.join('. ')}.`;
 }
 
+const POSSESSIVE_RELATIVE_SIDE_RE =
+  /\b(?:(?:his|her|their|its)|[a-zçğıöşü]+['’]s)\s+(?:left|right)(?:\s+side)?\b/gi;
+
 function inferCharacterSpatialSlot(name, idx, total, placements = [], layoutText = '', isContact = false) {
   if (total <= 1) return 'center';
   const cleanName = String(name || '').replace(/_/g, ' ').trim();
@@ -5133,7 +5271,7 @@ function inferCharacterSpatialSlot(name, idx, total, placements = [], layoutText
     const m = String(layoutText).match(re);
     if (m) charText = m[1];
   }
-  const low = charText.toLowerCase();
+  const low = charText.replace(POSSESSIVE_RELATIVE_SIDE_RE, ' ').toLowerCase();
   if (total === 2 && isContact) {
     if (/\b(on (?:his|her|their) (?:back|shoulders|lap)|piggyback|straddl\w*|riding|above|lifted|top)\b/i.test(low)) return 'top';
     if (/\b(carrying|holding .* up|beneath|underneath|bottom|standing underneath)\b/i.test(low)) return 'bottom';
@@ -5141,9 +5279,7 @@ function inferCharacterSpatialSlot(name, idx, total, placements = [], layoutText
   if (/\b(left side|on the left|to the left|far left|left foreground)\b/i.test(low)) return 'left';
   if (/\b(right side|on the right|to the right|far right|right foreground)\b/i.test(low)) return 'right';
   if (/\b(in the center|in the middle|centered|center foreground)\b/i.test(low)) return 'center';
-  if (total === 2) return idx === 0 ? 'left' : 'right';
-  if (total === 3) return idx === 0 ? 'left' : idx === 1 ? 'center' : 'right';
-  return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
+  return '';
 }
 
 function assignNonCollidingSpatialSlots(names = [], placements = [], layoutText = '', isContact = false) {
@@ -5181,9 +5317,74 @@ function assignNonCollidingSpatialSlots(names = [], placements = [], layoutText 
   return result;
 }
 
-function sanitizeRegionalPoseForSingleChar(poseText, selfName, allNames = []) {
+const GARMENT_NOUN_FAMILIES = [
+  ['dress', /\b(dress|gown|sundress|minidress)\b/gi],
+  ['skirt', /\b(skirt|miniskirt)\b/gi],
+  ['cloak', /\b(cloak|cape|mantle)\b/gi],
+  ['robe', /\b(robe|robes)\b/gi],
+  ['armor', /\b(armor|breastplate|cuirass|plate)\b/gi],
+  ['corset', /\b(corset|bustier)\b/gi],
+  ['coat', /\b(coat|jacket|overcoat|blazer)\b/gi],
+  ['tunic', /\b(tunic|tabard)\b/gi],
+  ['pants', /\b(pants|trousers|breeches|jeans)\b/gi],
+  ['shorts', /\b(shorts|hotpants)\b/gi],
+  ['shirt', /\b(shirt|blouse|chemise)\b/gi],
+];
+
+function getWardrobeAllowedFamilies(charObj) {
+  const ao = charObj?.active_outfit_id ? charObj?.wardrobe?.[charObj.active_outfit_id] : null;
+  const pieces = ao ? (ao.pieces || []) : (charObj?.wear || []);
+  const text = `${pieces.join(' ')} ${ao?.label || ''}`.toLowerCase();
+  const allowed = new Set();
+  for (const [fam, re] of GARMENT_NOUN_FAMILIES) {
+    re.lastIndex = 0;
+    if (re.test(text)) allowed.add(fam);
+  }
+  return allowed;
+}
+
+function sanitizeConflictingGarmentsAgainstWardrobe(text, selfName, activeNames = [], characters = {}) {
+  let out = String(text || '').trim();
+  if (!out) return '';
+  const namesToCheck = Array.isArray(activeNames) && activeNames.length ? activeNames : [selfName].filter(Boolean);
+  for (const targetName of namesToCheck) {
+    const charObj = characters?.[targetName];
+    if (!charObj) continue;
+    const allowed = getWardrobeAllowedFamilies(charObj);
+    const cleanTarget = String(targetName).replace(/_/g, ' ').trim();
+    const firstWord = cleanTarget.split(/\s+/)[0] || cleanTarget;
+    if (!firstWord || firstWord.length < 2) continue;
+    const esc = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    for (const [fam, re] of GARMENT_NOUN_FAMILIES) {
+      if (allowed.has(fam)) continue;
+      const src = re.source;
+      out = out
+        .replace(new RegExp(`\\b(?:grabbing|holding|clutching|pulling|lifting|tugging|wearing|adjusting)\\s+${esc}['’]s\\s+(?:[a-z-]+\\s+){0,2}(?:${src})\\b`, 'gi'), '')
+        .replace(new RegExp(`\\b${esc}['’]s\\s+(?:[a-z-]+\\s+){0,2}(?:${src})\\b`, 'gi'), '');
+    }
+  }
+  const selfChar = characters?.[selfName];
+  if (selfChar) {
+    const selfAllowed = getWardrobeAllowedFamilies(selfChar);
+    for (const [fam, re] of GARMENT_NOUN_FAMILIES) {
+      if (selfAllowed.has(fam)) continue;
+      const src = re.source;
+      out = out
+        .replace(new RegExp(`\\b(?:wearing|in|adjusting|holding|lifting|grabbing)\\s+(?:his|her|their|a|an|the)?\\s*(?:[a-z-]+\\s+){0,2}(?:${src})\\b`, 'gi'), '')
+        .replace(new RegExp(`\\b(?:his|her|their)\\s+(?:[a-z-]+\\s+){0,2}(?:${src})\\b`, 'gi'), '');
+    }
+  }
+  return out
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^[\s,;]+|[\s,;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeRegionalPoseForSingleChar(poseText, selfName, allNames = [], characters = {}) {
   let out = String(poseText || '').trim();
   if (!out) return '';
+  out = sanitizeConflictingGarmentsAgainstWardrobe(out, selfName, allNames, characters);
   for (const otherName of allNames) {
     if (!otherName || otherName === selfName) continue;
     const cleanOther = String(otherName).replace(/_/g, ' ').trim();
@@ -5192,7 +5393,7 @@ function sanitizeRegionalPoseForSingleChar(poseText, selfName, allNames = []) {
     const esc = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     out = out
       .replace(new RegExp(`\\b(?:between|behind|beside|next to|near|by|with|following|after|toward|at)\\s+${esc}(?:\\s+and\\s+[A-Za-zÇĞİÖŞÜçğıöşü_]+)?\\b`, 'gi'), '')
-      .replace(new RegExp(`\\b${esc}'s\\b`, 'gi'), 'the')
+      .replace(new RegExp(`\\b${esc}['’]s\\b`, 'gi'), 'the')
       .replace(new RegExp(`\\b${esc}\\b`, 'gi'), '');
   }
   out = out
@@ -5204,7 +5405,7 @@ function sanitizeRegionalPoseForSingleChar(poseText, selfName, allNames = []) {
   return out.trim();
 }
 
-function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames) {
+function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames, characters = {}) {
   const idProfile = buildCanonicalCharacterIdentityProfile(charObj);
   const fantasy = extractFantasyAnatomyProfile(charObj);
   const genderNoun = inferNoun(charObj.gender_tag, charObj.base_tags);
@@ -5213,8 +5414,9 @@ function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames
   const eyeMatch = baseAndBody.match(/\b((?:amber|golden|emerald\s+green|green|sapphire\s+blue|blue|crimson\s+red|crimson|red|violet|purple|hazel|dark\s+brown|brown|dark|grey|silver|heterochromia)\s+eyes)\b/i);
   const eyeTag = eyeMatch ? normalizeAnimaFragment(eyeMatch[1]) : '';
   const { outfitLock, stateOverride } = extractCompactOutfitLock(charObj, shot);
-  const cleanPos = sanitizeRegionalPoseForSingleChar(pl?.pos || '', selfName, activeNames);
-  const cleanExpr = sanitizeRegionalPoseForSingleChar(pl?.expr || '', selfName, activeNames);
+  const cleanPos = stripNumericHeightTokens(sanitizeRegionalPoseForSingleChar(pl?.pos || '', selfName, activeNames, characters));
+  const cleanExpr = stripNumericHeightTokens(sanitizeRegionalPoseForSingleChar(pl?.expr || '', selfName, activeNames, characters));
+  const safeHeight = stripNumericHeightTokens(idProfile.waiSafeHeightTag || '');
 
   const rawPieces = [
     gTag,
@@ -5224,7 +5426,7 @@ function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames
     cleanExpr,
     idProfile.hairPhrase ? `(${idProfile.hairPhrase}:1.15)` : '',
     eyeTag,
-    idProfile.waiSafeHeightTag,
+    safeHeight,
     outfitLock,
     stateOverride,
   ].filter(Boolean);
@@ -5244,12 +5446,46 @@ function buildWaiCompactCharacterClause(charObj, shot, pl, selfName, activeNames
   return deduped.join(', ');
 }
 
+const DYNAMIC_UPRIGHT_ACTION_RE =
+  /\b(run|running|flee|fleeing|sprint|sprinting|chas|walk|walking|dash|dashing|fight|fighting|lung|dodge|escaping|escape)\b/i;
+
+function computeBoxIoU(a, b) {
+  if (!a || !b) return 0;
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w);
+  const y1 = Math.min(a.y + a.h, b.y + b.h);
+  if (x1 <= x0 || y1 <= y0) return 0;
+  const inter = (x1 - x0) * (y1 - y0);
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function normalizeNormalizedBBoxToPixels(rawBBox, width, height) {
+  if (!rawBBox || typeof rawBBox !== 'object') return null;
+  let nx = Number(rawBBox.x);
+  let ny = Number(rawBBox.y);
+  let nw = Number(rawBBox.w);
+  let nh = Number(rawBBox.h);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nw) || !Number.isFinite(nh)) return null;
+  if (nw < 0.12 || nh < 0.18) return null;
+  nx = Math.max(0, Math.min(0.88, nx));
+  ny = Math.max(0, Math.min(0.82, ny));
+  nw = Math.max(0.14, Math.min(1 - nx, nw));
+  nh = Math.max(0.22, Math.min(1 - ny, nh));
+  const x = Math.max(0, Math.min(width - 64, Math.round(nx * width)));
+  const y = Math.max(0, Math.min(height - 64, Math.round(ny * height)));
+  const w = Math.max(64, Math.min(width - x, Math.round(nw * width)));
+  const h = Math.max(64, Math.min(height - y, Math.round(nh * height)));
+  return { x, y, w, h };
+}
+
 function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   healCorruptedCharacterHair(reg);
   const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
 
   const isExplicitIntimate = isExplicitIntimateScene(scene, reg, activeNames);
-  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene);
+  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene, activeNames);
   const rawShot = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
   const shot = (isExplicitIntimate || activeNames.length >= 3) && rawShot === 'close-up' ? 'medium' : rawShot;
   const cameraAngleKey = resolveSceneCameraAngle(scene, reg, activeNames, isContact, isExplicitIntimate);
@@ -5312,6 +5548,73 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     reg.characters
   );
 
+  // Resolve exact canvas pixel dimensions BEFORE building WAI regional pixel boxes & extras masks
+  const aspectMode = cfg.aspectMode || 'vertical_webtoon';
+  const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
+
+  let width = isWai ? 832 : 768;
+  let height = isWai ? 1216 : (isQwenOmni ? 1152 : 1344);
+
+  if (aspectMode === 'portrait_3_4') {
+    width = 896;
+    height = 1152;
+  } else if (aspectMode === 'portrait_2_3') {
+    width = 832;
+    height = 1216;
+  } else if (aspectMode === 'landscape_16_9' || aspectMode === 'landscape') {
+    if (activeNames.length >= 4) {
+      width = 1344;
+      height = 768;
+    } else if (activeNames.length === 3) {
+      width = isWai ? 1344 : 1280;
+      height = 768;
+    } else {
+      width = 1216;
+      height = 832;
+    }
+  } else if (isWai) {
+    if (activeNames.length >= 4) {
+      width = 1344;
+      height = 768;
+    } else if (activeNames.length === 3) {
+      width = 1216;
+      height = 832;
+    } else if (activeNames.length === 2) {
+      if (shot === 'wide' || isHorizontalIntimate) {
+        width = 1152;
+        height = 896;
+      } else {
+        width = 1024;
+        height = 1024;
+      }
+    } else {
+      width = 832;
+      height = 1216;
+    }
+  } else {
+    if (activeNames.length >= 4) {
+      width = 896;
+      height = 1280;
+    } else if (activeNames.length === 3) {
+      width = 832;
+      height = 1216;
+    } else if (activeNames.length === 2) {
+      if (isHorizontalIntimate) {
+        width = 896;
+        height = 1152;
+      } else if (shot === 'close-up') {
+        width = 768;
+        height = 1152;
+      } else {
+        width = 832;
+        height = 1216;
+      }
+    } else {
+      width = shot === 'wide' ? 832 : 768;
+      height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
+    }
+  }
+
   const activeHairPhrases = activeNames
     .map((n) => extractHairPhrase(reg.characters[n]?.base_tags || ''))
     .filter(Boolean);
@@ -5322,6 +5625,12 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
   const relativeHeightClause = buildRelativeHeightClause(activeNames, reg.characters);
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
+  const combinedPoseText = `${layoutNorm} ${actionNorm} ${gazeNorm} ${bgMain}`;
+  const isDynamicUprightAction =
+    !isExplicitIntimate &&
+    DYNAMIC_UPRIGHT_ACTION_RE.test(combinedPoseText) &&
+    !HORIZONTAL_INTIMATE_POSE_REGEX.test(combinedPoseText) &&
+    !/\b(sit|sitting|seated|kneel|kneeling|crouch|crouching|pinup|seductive)\b/i.test(combinedPoseText);
 
   let finalPrompt = '';
   let debugCastHeader = '';
@@ -5329,6 +5638,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   let debugOverrideTail = '';
   let compiledCharacterRefEntries = useRefForScene ? characterRefEntries : [];
   let regionalCharacterPrompts = [];
+  let regionalExtraPrompts = [];
+  let regionBoxes = [];
 
   if (isWai) {
     const rawPlacements = Array.isArray(scene?.character_placements) ? scene.character_placements : [];
@@ -5337,17 +5648,77 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       if (!p || !p.name) continue;
       const canon = findCanonicalCharacterKey(reg.characters, p.name) || p.name;
       if (!activeNames.includes(canon) || placementByCanon.has(canon)) continue;
+      const rawDepth = Number(p.depth);
+      const depth = Number.isInteger(rawDepth) ? Math.max(1, Math.min(5, rawDepth)) : 2;
+      const pixelBox = normalizeNormalizedBBoxToPixels(p.bbox, width, height);
       placementByCanon.set(canon, {
         pos: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.position_and_posture || ''))),
         expr: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.expression_and_gaze || ''))),
+        pixelBox,
+        depth,
       });
     }
 
     const slotAssignments = assignNonCollidingSpatialSlots(activeNames, rawPlacements, layoutNorm, isContact);
+    const maxActiveCm = Math.max(
+      165,
+      ...activeNames.map((n) => Number(getCharacterHeightProfile(reg.characters[n])?.cm || 165))
+    );
+
+    const gridFallbackBoxByName = new Map();
+    activeNames.forEach((name, idx) => {
+      const assigned = slotAssignments.get(name) || { spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
+      const gridBox = computeIpAdapterRegionBox(assigned, idx, activeNames.length, width, height, isContact ? 'unified_contact' : 'separate');
+      const cm = Number(getCharacterHeightProfile(reg.characters[name])?.cm || maxActiveCm);
+      const heightRatio = Math.max(0.78, Math.min(1.0, 0.78 + 0.22 * (cm / maxActiveCm)));
+      if (!(activeNames.length === 2 && isContact && (assigned.spatialSlot === 'top' || assigned.spatialSlot === 'bottom'))) {
+        const scaledH = Math.max(128, Math.round(gridBox.h * heightRatio));
+        gridBox.y = Math.max(0, height - scaledH);
+        gridBox.h = Math.min(height - gridBox.y, scaledH);
+      }
+      gridFallbackBoxByName.set(name, gridBox);
+    });
+
+    // Check pairwise IoU of LLM pixel bboxes so collapsed boxes cleanly revert to the grid layout
+    let useLlmBoxes = activeNames.length >= 2 && activeNames.every((n) => Boolean(placementByCanon.get(n)?.pixelBox));
+    if (useLlmBoxes && !(activeNames.length === 2 && isContact)) {
+      outer: for (let a = 0; a < activeNames.length; a++) {
+        for (let b = a + 1; b < activeNames.length; b++) {
+          const boxA = placementByCanon.get(activeNames[a]).pixelBox;
+          const boxB = placementByCanon.get(activeNames[b]).pixelBox;
+          if (computeBoxIoU(boxA, boxB) > 0.72) {
+            useLlmBoxes = false;
+            break outer;
+          }
+        }
+      }
+    }
+
+    const resolvedBoxByName = new Map();
+    activeNames.forEach((name, idx) => {
+      const pl = placementByCanon.get(name);
+      const assigned = slotAssignments.get(name) || { spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
+      const box = useLlmBoxes && pl?.pixelBox ? pl.pixelBox : gridFallbackBoxByName.get(name);
+      const depth = pl?.depth ?? 2;
+      const source = useLlmBoxes && pl?.pixelBox ? 'llm_bbox' : 'grid_fallback';
+      resolvedBoxByName.set(name, { box, depth, source, assigned });
+      regionBoxes.push({
+        name,
+        role: 'cast',
+        col: assigned.assignedCol,
+        depth,
+        source,
+        x: box.x,
+        y: box.y,
+        w: box.w,
+        h: box.h,
+      });
+    });
 
     if (useRefForScene) {
       compiledCharacterRefEntries = characterRefEntries.map((entry, idx) => {
         const assigned = slotAssignments.get(entry.name);
+        const resolved = resolvedBoxByName.get(entry.name);
         const fallbackSlot = inferCharacterSpatialSlot(
           entry.name,
           idx,
@@ -5360,8 +5731,80 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
           ...entry,
           spatialSlot: assigned ? assigned.spatialSlot : fallbackSlot,
           assignedCol: assigned ? assigned.assignedCol : idx,
+          depth: resolved?.depth ?? 2,
+          regionBox: resolved?.box || null,
         };
       });
+    }
+
+    // Build background/non-cast extras regions (e.g. goblin pursuers) WITHOUT IP-Adapter refs
+    const rawExtras = Array.isArray(scene?.extras) ? scene.extras.slice(0, 3) : [];
+    for (let ei = 0; ei < rawExtras.length; ei++) {
+      const ex = rawExtras[ei];
+      if (!ex || !ex.prompt) continue;
+      const exBox = normalizeNormalizedBBoxToPixels(ex.bbox, width, height) || {
+        x: Math.round(width * 0.60),
+        y: Math.round(height * 0.20),
+        w: Math.max(128, Math.round(width * 0.36)),
+        h: Math.max(160, Math.round(height * 0.54)),
+      };
+      const rawD = Number(ex.depth);
+      const exDepth = Number.isInteger(rawD) ? Math.max(2, Math.min(5, rawD)) : 4;
+      const cleanExPrompt = stripTrailingPunct(normalizeAnimaFragment(ex.prompt || ''));
+      if (!cleanExPrompt) continue;
+      const extraName = `extra_${ei + 1}_${String(ex.label || 'npc').replace(/\s+/g, '_').slice(0, 20)}`;
+      regionalExtraPrompts.push({
+        name: extraName,
+        label: String(ex.label || 'extra'),
+        count: Math.max(1, Math.min(8, Number(ex.count) || 1)),
+        prompt: [loraTriggers, cleanExPrompt].filter(Boolean).join(', '),
+        depth: exDepth,
+        regionBox: exBox,
+      });
+      regionBoxes.push({
+        name: extraName,
+        role: 'extra',
+        col: -1,
+        depth: exDepth,
+        source: 'llm_extra',
+        x: exBox.x,
+        y: exBox.y,
+        w: exBox.w,
+        h: exBox.h,
+      });
+    }
+    if (regionalExtraPrompts.length === 0) {
+      const pursuerMatch = combinedPoseText.match(/\b((?:goblin|orc|monster|wolf|bandit|guard|pursuer|enemy|skeleton|slime)s?)\b/i);
+      const mentionedNotCast = pursuerMatch && !activeNames.some((n) => n.toLowerCase().includes(pursuerMatch[1].toLowerCase().slice(0, 4)));
+      if (mentionedNotCast && /\b(chas|pursu|follow|behind|ambush|flee|escap|run)\b/i.test(combinedPoseText)) {
+        const mobNoun = pursuerMatch[1].toLowerCase();
+        const exBox = {
+          x: Math.round(width * 0.62),
+          y: Math.round(height * 0.22),
+          w: Math.max(128, Math.round(width * 0.34)),
+          h: Math.max(160, Math.round(height * 0.54)),
+        };
+        const exName = `extra_1_${mobNoun}`;
+        regionalExtraPrompts.push({
+          name: exName,
+          label: mobNoun,
+          count: 2,
+          prompt: [loraTriggers, `menacing ${mobNoun} pursuers chasing from behind in dark background, dynamic motion`].filter(Boolean).join(', '),
+          depth: 4,
+          regionBox: exBox,
+        });
+        regionBoxes.push({
+          name: exName,
+          role: 'extra',
+          col: -1,
+          depth: 4,
+          source: 'auto_pursuer_extra',
+          x: exBox.x,
+          y: exBox.y,
+          w: exBox.w,
+          h: exBox.h,
+        });
+      }
     }
 
     const waiShotShort = shot === 'wide'
@@ -5386,16 +5829,19 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     const charTagClauses = activeNames.map((name) => {
       const c = reg.characters[name];
       const pl = placementByCanon.get(name);
-      return buildWaiCompactCharacterClause(c, shot, pl, name, activeNames);
+      return buildWaiCompactCharacterClause(c, shot, pl, name, activeNames, reg.characters);
     });
 
-    if (activeNames.length >= 2) {
+    if (activeNames.length >= 2 || regionalExtraPrompts.length > 0) {
       regionalCharacterPrompts = activeNames.map((name, idx) => {
         const assigned = slotAssignments.get(name) || { spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
+        const resolved = resolvedBoxByName.get(name);
         return {
           name,
           spatialSlot: assigned.spatialSlot,
           assignedCol: assigned.assignedCol,
+          depth: resolved?.depth ?? 2,
+          regionBox: resolved?.box || null,
           // Keep regional prompt ultra-focused (no 23-word style prefix duplication) so character identity + action + outfit fit 100% inside SDXL's 75-token Window 1!
           prompt: [loraTriggers, charTagClauses[idx]].filter(Boolean).join(', '),
         };
@@ -5413,6 +5859,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       (actionNorm || layoutNorm || Array.from(placementByCanon.values()).map((p) => p.pos).filter(Boolean).join(', ')).slice(0, 140)
     );
     const shortEnvHook = stripTrailingPunct((cleanLoc ? `${cleanLoc}, ${bgMain}` : bgMain).slice(0, 140));
+    const dynamicPoseTag = isDynamicUprightAction ? '(dynamic pose, standing action, running:1.15)' : '';
 
     const chunk1Header = [
       styleNorm || DEFAULT_WAI_STYLE_PREFIX,
@@ -5421,6 +5868,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       genderCount,
       waiCameraTag,
       waiShotShort,
+      dynamicPoseTag,
       shortActionHook,
       shortEnvHook,
     ].filter(Boolean).join(', ');
@@ -5578,74 +6026,6 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     }
   }
 
-  const aspectMode = cfg.aspectMode || 'vertical_webtoon';
-  const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
-
-  let width = isWai ? 832 : 768;
-  let height = isWai ? 1216 : (isQwenOmni ? 1152 : 1344);
-
-  if (aspectMode === 'portrait_3_4') {
-    width = 896;
-    height = 1152;
-  } else if (aspectMode === 'portrait_2_3') {
-    width = 832;
-    height = 1216;
-  } else if (aspectMode === 'landscape_16_9' || aspectMode === 'landscape') {
-    if (activeNames.length >= 4) {
-      width = 1344;
-      height = 768;
-    } else if (activeNames.length === 3) {
-      width = isWai ? 1344 : 1280;
-      height = 768;
-    } else {
-      width = 1216;
-      height = 832;
-    }
-  } else if (isWai) {
-    // SDXL native ~1MP buckets: give multi-character scenes proper horizontal width so regional conditioning & masked IP-Adapter get natural proportions instead of cramped 416px slivers
-    if (activeNames.length >= 4) {
-      width = 1344;
-      height = 768;
-    } else if (activeNames.length === 3) {
-      width = 1216;
-      height = 832;
-    } else if (activeNames.length === 2) {
-      if (shot === 'wide' || isHorizontalIntimate) {
-        width = 1152;
-        height = 896;
-      } else {
-        width = 1024;
-        height = 1024;
-      }
-    } else {
-      width = 832;
-      height = 1216;
-    }
-  } else {
-    // Default: 'vertical_webtoon' for Qwen / Anima
-    if (activeNames.length >= 4) {
-      width = 896;
-      height = 1280;
-    } else if (activeNames.length === 3) {
-      width = 832;
-      height = 1216;
-    } else if (activeNames.length === 2) {
-      if (isHorizontalIntimate) {
-        width = 896;
-        height = 1152;
-      } else if (shot === 'close-up') {
-        width = 768;
-        height = 1152;
-      } else {
-        width = 832;
-        height = 1216;
-      }
-    } else {
-      width = shot === 'wide' ? 832 : 768;
-      height = shot === 'wide' ? 1216 : (isQwenOmni ? 1152 : 1344);
-    }
-  }
-
   const baseNeg = cfg.negativePrompt || reg.negative_prompt || (isWai ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT);
   const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
   const allActiveWearShoes =
@@ -5668,13 +6048,17 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     return c ? extractFantasyAnatomyProfile(c).hasAnimalEars : false;
   });
   const sceneAntiFurryNeg = anySceneAnimalEars ? getAntiFurryKemonomimiNegativeTags(true) : '';
+  const dynamicActionPinupNeg = (isWai && isDynamicUprightAction)
+    ? 'lying, reclining, sitting on floor, pinup, seductive pose, spread legs'
+    : '';
   const negativePrompt = dedupeNegativeTags(
     baseNeg,
     SCENE_POSE_BLEED_NEGATIVE_TAGS,
     countAndAnatomyNeg,
     sceneBarefootNeg,
     sceneHairNeg,
-    sceneAntiFurryNeg
+    sceneAntiFurryNeg,
+    dynamicActionPinupNeg
   );
 
   const activeCharactersBreakdown = activeNames.map((name) => {
@@ -5700,6 +6084,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       interaction_mode: scene.interaction_mode || '',
       safety: scene.safety || '',
       character_placements: Array.isArray(scene.character_placements) ? scene.character_placements : [],
+      extras: Array.isArray(scene.extras) ? scene.extras : [],
       spatial_layout: scene.spatial_layout || '',
       action_expression: scene.action_expression || '',
       gaze_direction: scene.gaze_direction || '',
@@ -5726,6 +6111,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       barefootNegative: sceneBarefootNeg || '',
       hairGuardNegative: sceneHairNeg || '',
       antiFurryNegative: sceneAntiFurryNeg || '',
+      dynamicActionPinupNegative: dynamicActionPinupNeg || '',
     },
   };
 
@@ -5740,6 +6126,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     negativePrompt,
     characterRefEntries: compiledCharacterRefEntries,
     regionalCharacterPrompts,
+    regionalExtraPrompts,
+    regionBoxes,
     refGuidance: isExplicitIntimate ? Math.min(cfg.refGuidanceModified, 1.9) : (anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact),
     refStrength: isExplicitIntimate ? Math.min(cfg.refStrengthModified, 0.54) : (anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact),
     ipAdapterWeight: isExplicitIntimate
@@ -5754,6 +6142,15 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 }
 
 function computeIpAdapterRegionBox(entry, idx, total, width, height, interactionMode = 'separate') {
+  const rb = entry?.regionBox;
+  if (rb && Number.isFinite(rb.x) && Number.isFinite(rb.y) && Number.isFinite(rb.w) && Number.isFinite(rb.h) && rb.w >= 64 && rb.h >= 64) {
+    const x = Math.max(0, Math.min(width - 64, Math.round(rb.x)));
+    const y = Math.max(0, Math.min(height - 64, Math.round(rb.y)));
+    const w = Math.max(64, Math.min(width - x, Math.round(rb.w)));
+    const h = Math.max(64, Math.min(height - y, Math.round(rb.h)));
+    return { x, y, w, h };
+  }
+
   const safeTotal = Math.max(1, total);
   const slotHint = String(entry?.spatialSlot || '').toLowerCase();
   const isContact = interactionMode === 'unified_contact';
@@ -5795,9 +6192,15 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   const engineMode = normalizeEngineMode(cfg.engineMode);
   const isWai = engineMode === 'wai_illustrious_v17';
   const isQwenOmni = engineMode === 'qwen21_omni';
-  const resolvedUnet = caps?.resolvedUnet || cfg.unetName;
-  const resolvedClip = caps?.resolvedClip || cfg.clipName;
-  const resolvedVae = caps?.resolvedVae || cfg.vaeName;
+  const resolvedUnet = isQwenOmni
+    ? (/qwen/i.test(caps?.resolvedUnet || '') ? caps.resolvedUnet : (caps?.resolvedQwenUnet || cfg.unetName))
+    : (caps?.resolvedUnet || cfg.unetName);
+  const resolvedClip = isQwenOmni
+    ? (/qwen/i.test(caps?.resolvedClip || '') ? caps.resolvedClip : (caps?.resolvedQwenClip || cfg.clipName))
+    : (caps?.resolvedClip || cfg.clipName);
+  const resolvedVae = isQwenOmni
+    ? (/qwen/i.test(caps?.resolvedVae || '') ? caps.resolvedVae : (caps?.resolvedQwenVae || cfg.vaeName))
+    : (caps?.resolvedVae || cfg.vaeName);
   const resolvedLora = caps?.resolvedRefLora || cfg.refAdapterLora;
   const rawEntries = Array.isArray(compiled.characterRefEntries) ? compiled.characterRefEntries : [];
   const loraScope = compiled.loraScope || ((compiled.isBodySheet || compiled.isOutfitTryOn) ? 'card' : 'scene');
@@ -5937,12 +6340,12 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       },
     };
 
-    const regionalPrompts = Array.isArray(compiled.regionalCharacterPrompts)
-      ? compiled.regionalCharacterPrompts.filter((r) => r && r.prompt)
+    const regionalExtras = Array.isArray(compiled.regionalExtraPrompts)
+      ? compiled.regionalExtraPrompts.filter((r) => r && r.prompt)
       : [];
 
     // Build a unified ordered roster keyed by character name so ConditioningSetMask and IPAdapterAdvanced.attn_mask
-    // ALWAYS share the exact same non-colliding spatial column (0 .. totalSpatialSlots - 1).
+    // ALWAYS share the exact same non-colliding spatial region and depth!
     const slotRoster = [];
     const seenRosterNames = new Set();
     for (const r of regionalPrompts) {
@@ -5953,6 +6356,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           name: key,
           spatialSlot: r.spatialSlot || '',
           assignedCol: Number.isInteger(r.assignedCol) ? r.assignedCol : undefined,
+          regionBox: r.regionBox || null,
+          depth: Number.isInteger(r.depth) ? r.depth : 2,
+          role: 'cast',
         });
       }
     }
@@ -5964,6 +6370,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           name: key,
           spatialSlot: ref.spatialSlot || '',
           assignedCol: Number.isInteger(ref.assignedCol) ? ref.assignedCol : undefined,
+          regionBox: ref.regionBox || null,
+          depth: Number.isInteger(ref.depth) ? ref.depth : 2,
+          role: 'cast',
         });
       } else {
         const existing = slotRoster.find((s) => s.name === key);
@@ -5972,13 +6381,14 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           if (!Number.isInteger(existing.assignedCol) && Number.isInteger(ref.assignedCol)) {
             existing.assignedCol = ref.assignedCol;
           }
+          if (!existing.regionBox && ref.regionBox) existing.regionBox = ref.regionBox;
+          if (Number.isInteger(ref.depth)) existing.depth = ref.depth;
         }
       }
     }
 
     const totalSpatialSlots = slotRoster.length;
     if (totalSpatialSlots >= 2) {
-      // Guarantee a strict 1-to-1 permutation of columns 0 .. totalSpatialSlots - 1 so two characters NEVER collide on col 0
       const usedCols = new Set();
       let needsReassign = false;
       for (const s of slotRoster) {
@@ -5999,23 +6409,16 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       }
     }
 
-    const canSpatialMask = totalSpatialSlots >= 2 && caps?.hasMaskNodes !== false;
+    const canSpatialMask = (totalSpatialSlots >= 2 || (totalSpatialSlots >= 1 && regionalExtras.length > 0)) && caps?.hasMaskNodes !== false;
     const spatialMaskSockets = [];
     const maskByCharName = new Map();
     const isContactMode = (compiled.interactionMode || 'separate') === 'unified_contact';
     let nextMaskId = 300;
+    const minCastDepth = slotRoster.length > 0 ? Math.min(...slotRoster.map((s) => s.depth ?? 2)) : 2;
 
     if (canSpatialMask) {
-      for (let idx = 0; idx < totalSpatialSlots; idx++) {
-        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
-        const box = computeIpAdapterRegionBox(
-          slotEntry,
-          idx,
-          totalSpatialSlots,
-          compiled.width,
-          compiled.height,
-          compiled.interactionMode || 'separate'
-        );
+      const maskEntries = [];
+      const buildBaseMaskForBox = (name, box, depth, role) => {
         const bgMaskId = String(nextMaskId++);
         const regionMaskId = String(nextMaskId++);
         const compMaskId = String(nextMaskId++);
@@ -6029,10 +6432,10 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         };
         let sourceRegionSocket = [regionMaskId, 0];
         if (caps?.hasFeatherMask !== false) {
-          const featherId = String(nextMaskId++);
-          const horizFeather = isContactMode ? 40 : 32;
+          const horizFeather = isContactMode ? 36 : 28;
           const maxHorizFeather = Math.max(0, Math.floor(box.w / 5));
           const maxVertFeather = Math.max(0, Math.floor(box.h / 6));
+          const featherId = String(nextMaskId++);
           graph[featherId] = {
             class_type: 'FeatherMask',
             inputs: {
@@ -6055,13 +6458,70 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             operation: 'add',
           },
         };
-        const maskSocket = [compMaskId, 0];
-        spatialMaskSockets.push(maskSocket);
-        maskByCharName.set(slotEntry.name, maskSocket);
+        maskEntries.push({ name, box, depth, role, baseSocket: [compMaskId, 0] });
+      };
+
+      for (let idx = 0; idx < totalSpatialSlots; idx++) {
+        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx, depth: 2 };
+        const box = computeIpAdapterRegionBox(
+          slotEntry,
+          idx,
+          totalSpatialSlots,
+          compiled.width,
+          compiled.height,
+          compiled.interactionMode || 'separate'
+        );
+        buildBaseMaskForBox(slotEntry.name, box, slotEntry.depth ?? 2, 'cast');
       }
+
+      for (const extra of regionalExtras) {
+        if (extra?.regionBox && extra.regionBox.w >= 64 && extra.regionBox.h >= 64) {
+          buildBaseMaskForBox(extra.name, extra.regionBox, extra.depth ?? 4, 'extra');
+        }
+      }
+
+      const overlapAreaPx = (a, b) => {
+        const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+        const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        return ix * iy;
+      };
+
+      // Subtract strictly closer foreground character masks from overlapping background/extra masks so depth occlusion holds cleanly
+      maskEntries.forEach((me, i) => {
+        let curSocket = me.baseSocket;
+        const meArea = me.box.w * me.box.h;
+        for (let j = 0; j < maskEntries.length; j++) {
+          if (i === j) continue;
+          const fg = maskEntries[j];
+          if (fg.role !== 'cast') continue;
+          const fgArea = fg.box.w * fg.box.h;
+          const isCloserFg =
+            me.role === 'extra' ||
+            fg.depth < me.depth ||
+            (fg.depth === me.depth && isContactMode && fgArea < meArea * 0.9);
+          if (!isCloserFg) continue;
+          if (overlapAreaPx(me.box, fg.box) < 1024) continue;
+          const subId = String(nextMaskId++);
+          graph[subId] = {
+            class_type: 'MaskComposite',
+            inputs: {
+              destination: curSocket,
+              source: fg.baseSocket,
+              x: 0,
+              y: 0,
+              operation: 'subtract',
+            },
+          };
+          curSocket = [subId, 0];
+        }
+        if (me.role === 'cast') {
+          spatialMaskSockets.push(curSocket);
+        }
+        maskByCharName.set(me.name, curSocket);
+      });
     }
 
-    if (regionalPrompts.length >= 2 && caps?.hasRegionalCondNodes !== false) {
+    if ((regionalPrompts.length >= 2 || regionalExtras.length > 0) && caps?.hasRegionalCondNodes !== false) {
       let nextRegionalId = 200;
       regionalPrompts.forEach((regChar, idx) => {
         const regEncId = String(nextRegionalId++);
@@ -6074,6 +6534,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         };
         let regCondOut = [regEncId, 0];
         const maskSock = maskByCharName.get(String(regChar.name || '').trim()) || spatialMaskSockets[idx];
+        const rDepth = Number.isInteger(regChar.depth) ? regChar.depth : 2;
+        const condStrength = rDepth <= minCastDepth ? 1.18 : rDepth === minCastDepth + 1 ? 1.06 : 1.0;
         if (maskSock) {
           const maskCondId = String(nextRegionalId++);
           graph[maskCondId] = {
@@ -6081,7 +6543,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             inputs: {
               conditioning: regCondOut,
               mask: maskSock,
-              strength: 1.0,
+              strength: condStrength,
               set_cond_area: 'default',
             },
           };
@@ -6093,6 +6555,41 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           inputs: {
             conditioning_1: positiveOut,
             conditioning_2: regCondOut,
+          },
+        };
+        positiveOut = [combId, 0];
+      });
+
+      regionalExtras.forEach((extra) => {
+        const exEncId = String(nextRegionalId++);
+        graph[exEncId] = {
+          class_type: 'CLIPTextEncode',
+          inputs: {
+            text: extra.prompt,
+            clip: clipOut,
+          },
+        };
+        let exCondOut = [exEncId, 0];
+        const exMaskSock = maskByCharName.get(String(extra.name || '').trim());
+        if (exMaskSock) {
+          const maskCondId = String(nextRegionalId++);
+          graph[maskCondId] = {
+            class_type: 'ConditioningSetMask',
+            inputs: {
+              conditioning: exCondOut,
+              mask: exMaskSock,
+              strength: 1.05,
+              set_cond_area: 'default',
+            },
+          };
+          exCondOut = [maskCondId, 0];
+        }
+        const combId = String(nextRegionalId++);
+        graph[combId] = {
+          class_type: 'ConditioningCombine',
+          inputs: {
+            conditioning_1: positiveOut,
+            conditioning_2: exCondOut,
           },
         };
         positiveOut = [combId, 0];
@@ -6114,7 +6611,6 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       const defaultEndAt = Math.max(0.50, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
       const baseSoloWeight = Math.max(0.35, Math.min(0.95, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.78) || 0.78));
       const baseSceneWeight = Math.max(0.30, Math.min(0.85, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.56) || 0.56));
-      // Scale multi-character scene IP-Adapter weight & end_at so chaining 2-4 IPAdapterAdvanced nodes never overrides the dungeon background or dynamic poses
       const sceneWeightByCount =
         refsSlice.length === 1
           ? Math.min(baseSceneWeight, 0.56)
@@ -6145,8 +6641,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         let imageSocket = [loadId, 0];
         const combineEmbedsMode = 'concat';
 
-        // Helper: isolate head/face/hair/ears (304x304 for nude->dressed try-on, or 352x384 head+upper-collar for scenes) with ZERO padding bars and minimal studio wall
-        const buildUpperIdentityCrop512 = (cropW = 304, cropH = 304, cropX = 104) => {
+        const buildUpperIdentityCrop512 = (cropW = 352, cropH = 420, cropX = 80) => {
           const scalePortraitId = String(nextIpId++);
           const cropHeadId = String(nextIpId++);
           const scaleHeadSqId = String(nextIpId++);
@@ -6185,7 +6680,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 
         if (isTryOnFromBody) {
           if (canHeadCrop) {
-            imageSocket = buildUpperIdentityCrop512(304, 304, 104);
+            imageSocket = buildUpperIdentityCrop512(352, 420, 80);
           } else if (caps?.hasPrepClipVision !== false) {
             const prepId = String(nextIpId++);
             graph[prepId] = {
@@ -6910,7 +7405,8 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
   const { preferBodyRef = false } = opts;
   const safeChat = slugifyId(chatId || 'default', 'default');
   const uploadedEntries = [];
-  const supportsRef = canPassRefsToEngine(cfg, caps);
+  const cardCfg = resolveEffectiveCfgForTask(cfg, caps, { kind: 'card' });
+  const supportsRef = canPassRefsToEngine(cardCfg, caps);
 
   for (const rawName of targetNames) {
     const key = findCanonicalCharacterKey(reg.characters, rawName) || rawName;
@@ -6953,12 +7449,12 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       let prevLocalBodyName = '';
       if (supportsRef && hasBodyDisk && !c.body_sheet.skip_prev_ref) {
         prevLocalBodyName = path.basename(existingBodyPath);
-        prevComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingBodyPath), prevLocalBodyName);
+        prevComfyRef = await uploadBufferToComfy(cardCfg, fs.readFileSync(existingBodyPath), prevLocalBodyName);
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const bodyFilename = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
       const fantasy = extractFantasyAnatomyProfile(c);
-      const maxBodyAttempts = (cfg.qcEnabled && fantasy.hasDemiHumanTraits) ? 2 : 1;
+      const maxBodyAttempts = (cardCfg.qcEnabled && fantasy.hasDemiHumanTraits) ? 2 : 1;
       const bodyTraceGroup = `grp_${Date.now()}_body_${safeChar}_v${nextVer}`;
       const bodySeedBase = charIdentitySeed + (nextVer - 1) * 31;
 
@@ -6968,17 +7464,17 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         // On fantasy retry, drop any prior plain-human reference latent so fresh demi-human traits can form freely
         const activePrevRef = retryStrongFantasyTraits ? null : prevComfyRef;
         const bodySeed = bAtt === 1 ? bodySeedBase : bodySeedBase + 6151;
-        const bodySpec = buildBodySheetPrompt(c, cfg, activePrevRef, { retryStrongFantasyTraits });
-        const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, bodySpec.steps || cfg.refSheetSteps || cfg.steps, caps);
-        const bodyExec = await executeComfyWorkflowWithMeta(cfg, bodyGraph);
+        const bodySpec = buildBodySheetPrompt(c, cardCfg, activePrevRef, { retryStrongFantasyTraits });
+        const bodyGraph = buildWorkflow(bodySpec, cardCfg, bodySeed, bodySpec.steps || cardCfg.refSheetSteps || cardCfg.steps, caps);
+        const bodyExec = await executeComfyWorkflowWithMeta(cardCfg, bodyGraph);
         const curBodyBuf = bodyExec.buffer;
-        const bodyWfDebug = extractWorkflowDebugParams(bodyGraph, bodySpec, cfg, bodySeed);
+        const bodyWfDebug = extractWorkflowDebugParams(bodyGraph, bodySpec, cardCfg, bodySeed);
 
         let bodyQcMeta = { enabled: false };
         let shouldRetryBody = false;
-        if (cfg.qcEnabled && fantasy.hasDemiHumanTraits && bAtt < maxBodyAttempts) {
-          await freeComfyVram(cfg);
-          const audit = await verifyBodySheetFantasyTraitsVlm(cfg, curBodyBuf, c, fantasy);
+        if (cardCfg.qcEnabled && fantasy.hasDemiHumanTraits && bAtt < maxBodyAttempts) {
+          await freeComfyVram(cardCfg);
+          const audit = await verifyBodySheetFantasyTraitsVlm(cardCfg, curBodyBuf, c, fantasy);
           bodyQcMeta = {
             enabled: true,
             modelUsed: audit.modelUsed || '',
@@ -6991,7 +7487,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
             summaryTr: audit.summaryTr || '',
           };
           shouldRetryBody = !audit.passed && !audit.skippedVisionError;
-          await unloadLmStudioModels(cfg);
+          await unloadLmStudioModels(cardCfg);
         }
 
         recordDebugGenerationTrace(
@@ -7044,8 +7540,12 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     const bodyFile = c.body_sheet.image_file ? path.basename(c.body_sheet.image_file) : null;
     const bodyDisk = bodyFile ? path.join(REFS_DIR, bodyFile) : '';
     let comfyBodyName = null;
-    if (supportsRef && bodyDisk && fs.existsSync(bodyDisk)) {
+    if (canPassRefsToEngine(cfg, caps) && bodyDisk && fs.existsSync(bodyDisk)) {
       comfyBodyName = await uploadBufferToComfy(cfg, fs.readFileSync(bodyDisk), bodyFile);
+    }
+    let cardComfyBodyName = comfyBodyName;
+    if (!cardComfyBodyName && supportsRef && bodyDisk && fs.existsSync(bodyDisk)) {
+      cardComfyBodyName = await uploadBufferToComfy(cardCfg, fs.readFileSync(bodyDisk), bodyFile);
     }
 
     // 2. Single-Variant Character-Locked Dressed Outfit Card (virtual try-on edit directly on body_sheet!)
@@ -7090,11 +7590,11 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         if (supportsRef && anchorDisk && fs.existsSync(anchorDisk)) {
           anchorLocalName = path.basename(localOutfitAnchor);
           anchorSourceType = 'outfit_ref';
-          anchorComfyRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorLocalName);
-        } else if (comfyBodyName) {
-          anchorLocalName = bodyFile || comfyBodyName;
+          anchorComfyRef = await uploadBufferToComfy(cardCfg, fs.readFileSync(anchorDisk), anchorLocalName);
+        } else if (cardComfyBodyName) {
+          anchorLocalName = bodyFile || cardComfyBodyName;
           anchorSourceType = 'body_ref';
-          anchorComfyRef = comfyBodyName;
+          anchorComfyRef = cardComfyBodyName;
         }
 
         const nextVer = (outfit.version || 0) + 1;
@@ -7106,24 +7606,24 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         outfit.skip_prev_ref = false;
 
         let finalOutfitBuf = null;
-        const maxOutfitAttempts = cfg.qcEnabled ? 2 : 1;
+        const maxOutfitAttempts = cardCfg.qcEnabled ? 2 : 1;
         for (let oAtt = 1; oAtt <= maxOutfitAttempts; oAtt++) {
           const retryStrong = oAtt > 1;
           const outfitSeed = oAtt === 1 ? outfitSeedBase : outfitSeedBase + 7919;
-          const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef, { retryStrongClothing: retryStrong, sourceType: anchorSourceType });
-          const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, outfitSpec.steps || cfg.refSheetSteps || cfg.steps, caps);
-          const outfitExec = await executeComfyWorkflowWithMeta(cfg, outfitGraph);
+          const outfitSpec = buildOutfitSheetPrompt(c, outfit, cardCfg, anchorComfyRef, { retryStrongClothing: retryStrong, sourceType: anchorSourceType });
+          const outfitGraph = buildWorkflow(outfitSpec, cardCfg, outfitSeed, outfitSpec.steps || cardCfg.refSheetSteps || cardCfg.steps, caps);
+          const outfitExec = await executeComfyWorkflowWithMeta(cardCfg, outfitGraph);
           const curBuf = outfitExec.buffer;
-          const outfitWfDebug = extractWorkflowDebugParams(outfitGraph, outfitSpec, cfg, outfitSeed);
+          const outfitWfDebug = extractWorkflowDebugParams(outfitGraph, outfitSpec, cardCfg, outfitSeed);
           const refSlotInfo = anchorComfyRef
             ? [{ slot: '<image1>', characterName: c.name || key, sourceType: anchorSourceType, filename: anchorLocalName || anchorComfyRef, comfyInputName: anchorComfyRef }]
             : [];
 
           let outfitQcMeta = { enabled: false };
           let shouldRetryOutfit = false;
-          if (cfg.qcEnabled && oAtt < maxOutfitAttempts && outfit.pieces?.length > 0 && !c.is_nude) {
-            await freeComfyVram(cfg);
-            const audit = await verifyOutfitCardDressedVlm(cfg, curBuf, c, outfit);
+          if (cardCfg.qcEnabled && oAtt < maxOutfitAttempts && outfit.pieces?.length > 0 && !c.is_nude) {
+            await freeComfyVram(cardCfg);
+            const audit = await verifyOutfitCardDressedVlm(cardCfg, curBuf, c, outfit);
             outfitQcMeta = {
               enabled: true,
               modelUsed: audit.modelUsed || '',
@@ -7137,7 +7637,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
             };
             shouldRetryOutfit = !audit.passed && !audit.skippedVisionError;
             // Always unload LM Studio before running ComfyUI again (either retry OR next character/scene)
-            await unloadLmStudioModels(cfg);
+            await unloadLmStudioModels(cardCfg);
           }
 
           recordDebugGenerationTrace(
@@ -7191,7 +7691,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       const outfitFile = outfit.current_image_file ? path.basename(outfit.current_image_file) : null;
       outfitLocalFile = outfitFile;
       const outfitDisk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
-      if (supportsRef && outfitDisk && fs.existsSync(outfitDisk)) {
+      if ((canPassRefsToEngine(cfg, caps) || supportsRef) && outfitDisk && fs.existsSync(outfitDisk)) {
         comfyOutfitName = await uploadBufferToComfy(cfg, fs.readFileSync(outfitDisk), outfitFile);
       }
     }
@@ -7835,10 +8335,20 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     }
   }
 
-  // 3. On clone or wrong count, rotate reference slot order so a single dominant reference slot stops monopolizing attention
+  // 3. On clone or wrong count, rotate reference slot order AND reset any collapsed LLM bboxes so clean grid columns take over
   let rotatedRefs = nextRefs;
-  if ((defects.has('cloned_character') || defects.has('wrong_character_count')) && nextRefs.length >= 2) {
-    rotatedRefs = [...nextRefs.slice(1), nextRefs[0]];
+  if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+    if (Array.isArray(workingScene.character_placements)) {
+      workingScene.character_placements = workingScene.character_placements.map((p) => {
+        if (!p || typeof p !== 'object') return p;
+        const copy = { ...p };
+        delete copy.bbox;
+        return copy;
+      });
+    }
+    if (nextRefs.length >= 2) {
+      rotatedRefs = [...nextRefs.slice(1), nextRefs[0]];
+    }
     const count = activeNames.length || 1;
     if (usesTagWeights) {
       negativeFixes.push('(cloned character:1.4)', '(duplicate person:1.4)', count === 1 ? '(2people:1.4)' : `(${count + 1}people:1.4)`);
@@ -7923,7 +8433,9 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
 
 async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames = [], compiledPrompt = '') {
   const strictness = cfg.qcStrictness === 'low' || cfg.qcStrictness === 'high' ? cfg.qcStrictness : 'medium';
-  const expectedCount = activeNames.length || 1;
+  const extrasList = Array.isArray(scene?.extras) ? scene.extras.filter((ex) => ex && ex.prompt) : [];
+  const extrasTotalCount = extrasList.reduce((acc, ex) => acc + Math.max(1, Math.min(8, Number(ex.count) || 1)), 0);
+  const expectedCount = (activeNames.length || 1) + extrasTotalCount;
   const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
   const anyExpectedFantasy = activeNames.some((n) => extractFantasyAnatomyProfile(reg?.characters?.[n]).hasDemiHumanTraits);
   const charExpectations = activeNames.map((name, idx) => {
@@ -7940,6 +8452,9 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     const fantasyDesc = fantasy.hasDemiHumanTraits ? `, Anatomy Traits: ${fantasy.traitSummary}` : '';
     return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}, Expected Outfit: ${expectedOutfitText}${stature ? `, Stature: ${stature}` : ''}${fantasyDesc}`;
   });
+  const extrasSummary = extrasList.length
+    ? `\nBackground/Non-Cast Extras Expected (${extrasTotalCount} additional figure(s) — do NOT count them as cloned cast members): ${extrasList.map((ex) => `${Math.max(1, Number(ex.count) || 1)}x ${ex.label || 'extra'} (${ex.prompt})`).join('; ')}`
+    : '';
 
   const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
   const candidateList = visionInfo.candidateIds.length > 0 ? visionInfo.candidateIds : [''];
@@ -7958,8 +8473,8 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     'Never refuse or censor intentional nudity, erotic/intimate poses, or dark fantasy violence — when Expected Outfit says COMPLETELY NUDE, nudity is expected and MUST NOT be penalized. HOWEVER, whenever Expected Outfit specifies clothes, you MUST verify the characters are genuinely dressed and NOT rendered naked/topless/unclothed!',
     strictnessDirective,
     'Mandatory Inspection Steps (evaluate boolean flags BEFORE computing score):',
-    `1. Count every person in the image (person_count_detected). Does it equal ${expectedCount}? If not, set has_wrong_character_count=true and add "wrong_character_count" to defects.`,
-    '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) or duplicate one character twice? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
+    `1. Count every humanoid/cast person in the image (person_count_detected). Main cast = ${activeNames.length || 1}, Background Extras = ${extrasTotalCount}, Total expected = ${expectedCount}. If person_count_detected clearly mismatches (remember background pursuers/extras when listed are intentional, NOT extra cast!), set has_wrong_character_count=true and add "wrong_character_count" to defects.`,
+    '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) or duplicate one main cast character twice? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
     '3. Check every character\'s hair color against Expected Characters: if someone who should have jet black hair was drawn blonde (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
     '3b. Check every character\'s outfit against Expected Outfit: if a character whose Expected Outfit specifies clothes (NOT COMPLETELY NUDE) was rendered naked, topless, bottomless, missing clothes, or wearing a completely wrong outfit, MUST set has_wrong_outfit_or_nudity=true, add "wrong_outfit_or_nudity" to defects, and describe their exact expected clothing in edit_instruction_en.',
     anyExpectedFantasy
@@ -7987,8 +8502,8 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
   ].join('\n');
 
   const userPromptText = [
-    `Expected Character Count: ${expectedCount}`,
-    charExpectations.length ? `Expected Characters (verify count, hair color, outfit/clothing fidelity, anatomy traits, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
+    `Expected Total Figure Count: ${expectedCount} (Main Cast: ${activeNames.length || 1}, Extras: ${extrasTotalCount})`,
+    charExpectations.length ? `Expected Characters (verify count, hair color, outfit/clothing fidelity, anatomy traits, and identity uniqueness):\n${charExpectations.join('\n')}${extrasSummary}` : '',
     `Intended Story Action: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
     compiledPrompt ? `Original Generation Prompt (for context only — do NOT copy into edit_instruction_en):\n${String(compiledPrompt).slice(0, 1400)}` : '',
     'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_wrong_outfit_or_nudity, has_missing_fantasy_traits, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
@@ -8142,11 +8657,18 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       const scene = panelList[i];
       const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
       const explicitScene = isExplicitIntimateScene(scene, reg, activeNames);
+      const contactMode = (explicitScene || isUnifiedPhysicalContact(scene, activeNames)) ? 'unified_contact' : 'separate';
+      const sceneCfg = resolveEffectiveCfgForTask(cfg, caps, {
+        kind: 'scene',
+        activeNames,
+        interactionMode: contactMode,
+      });
+      const panelSupportsRef = canPassRefsToEngine(sceneCfg, caps);
       const charRefEntries = activeNames.length > 0
-        ? await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene })
+        ? await ensureAssetsForTurn(sceneCfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene })
         : [];
 
-      const baseCompiled = compileScenePrompt(scene, reg, cfg, supportsRef ? charRefEntries : []);
+      const baseCompiled = compileScenePrompt(scene, reg, sceneCfg, panelSupportsRef ? charRefEntries : []);
       let currentBaseCompiled = baseCompiled;
       const prevScene = i > 0 ? panelList[i - 1] : null;
       const sameFrame = Boolean(
@@ -8163,8 +8685,8 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       let pendingDirectEdit = null;
       let directEditAttemptsUsed = 0;
       let outfitCardsRefreshedForQc = false;
-      const activeEngineMode = normalizeEngineMode(cfg.engineMode);
-      const canUseQwenDirectEdit = Boolean(activeEngineMode === 'qwen21_omni' && supportsRef);
+      const activeEngineMode = normalizeEngineMode(sceneCfg.engineMode);
+      const canUseQwenDirectEdit = Boolean(activeEngineMode === 'qwen21_omni' && panelSupportsRef);
       const canUseWaiImg2ImgRepair = activeEngineMode === 'wai_illustrious_v17';
       const totalAllowedAttempts = 1 + qcMaxRetries;
       const traceGroupId = `grp_${Date.now()}_t${reg.turn_count || 0}_p${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
@@ -8178,14 +8700,14 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             i + 1,
             panelList.length
           );
-          await unloadLmStudioModels(cfg);
+          await unloadLmStudioModels(sceneCfg);
           comfyVramAlreadyFreed = false;
         }
 
         // QWEN REFERENCE-GUIDED DIRECT EDIT OR WAI SDXL IMG2IMG REPAIR:
         if (pendingDirectEdit && (canUseQwenDirectEdit || canUseWaiImg2ImgRepair)) {
           const editSrcFilename = `qc_edit_src_${Date.now()}_p${i + 1}_a${attempt}.png`;
-          const uploadedEditSrc = await uploadBufferToComfy(cfg, pendingDirectEdit.pngBuffer, editSrcFilename);
+          const uploadedEditSrc = await uploadBufferToComfy(sceneCfg, pendingDirectEdit.pngBuffer, editSrcFilename);
           if (canUseQwenDirectEdit) {
             activeCompiled = buildQcDirectEditCompiledScene(
               currentBaseCompiled,
@@ -8193,7 +8715,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
               pendingDirectEdit.qcEval,
               activeNames,
               reg,
-              cfg,
+              sceneCfg,
               pendingDirectEdit.comfyFilename || editSrcFilename
             );
           } else {
@@ -8203,7 +8725,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
               pendingDirectEdit.qcEval,
               activeNames,
               reg,
-              cfg,
+              sceneCfg,
               pendingDirectEdit.comfyFilename || editSrcFilename
             );
           }
@@ -8224,10 +8746,10 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
               : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
         updateJobStatus('comfy_scene', stepMsg, i + 1, panelList.length);
 
-        const graph = buildWorkflow(activeCompiled, cfg, attemptSeed, undefined, caps);
-        const execMeta = await executeComfyWorkflowWithMeta(cfg, graph);
+        const graph = buildWorkflow(activeCompiled, sceneCfg, attemptSeed, undefined, caps);
+        const execMeta = await executeComfyWorkflowWithMeta(sceneCfg, graph);
         const pngBuffer = execMeta.buffer;
-        const wfDebug = extractWorkflowDebugParams(graph, activeCompiled, cfg, attemptSeed);
+        const wfDebug = extractWorkflowDebugParams(graph, activeCompiled, sceneCfg, attemptSeed);
         const referenceSlots = (Array.isArray(activeCompiled.characterRefEntries) ? activeCompiled.characterRefEntries : [])
           .slice(0, 4)
           .map((e, idx) => ({
@@ -8440,10 +8962,10 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
                   i + 1,
                   panelList.length
                 );
-                await unloadLmStudioModels(cfg);
+                await unloadLmStudioModels(sceneCfg);
                 comfyVramAlreadyFreed = false;
-                const refreshedRefs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene });
-                currentBaseCompiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refreshedRefs : []);
+                const refreshedRefs = await ensureAssetsForTurn(sceneCfg, chatId, reg, activeNames, caps, { preferBodyRef: explicitScene });
+                currentBaseCompiled = compileScenePrompt(scene, reg, sceneCfg, panelSupportsRef ? refreshedRefs : []);
               }
             }
             const repairHint = pingPongDetected
@@ -8462,7 +8984,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
               bestCandidate.qcReport,
               workingScene,
               reg,
-              cfg,
+              sceneCfg,
               activeNames,
               attempt
             );
@@ -8944,6 +9466,7 @@ const server = http.createServer(async (req, res) => {
           negativePrompt: typeof merged.negativePrompt === 'string' ? merged.negativePrompt.trim() : prevCfg.negativePrompt,
           customStylePresets,
           activeLoras: normalizedActiveLoras,
+          autoHybridQwen: typeof incoming.autoHybridQwen === 'boolean' ? incoming.autoHybridQwen : Boolean(prevCfg.autoHybridQwen),
           qcEnabled: typeof incoming.qcEnabled === 'boolean' ? incoming.qcEnabled : Boolean(prevCfg.qcEnabled),
           qcStrictness,
           qcMaxRetries: Math.round(parseNumericConfig(incoming.qcMaxRetries, prevCfg.qcMaxRetries ?? DEFAULT_CONFIG.qcMaxRetries, 1, 3)),
@@ -9174,7 +9697,7 @@ const server = http.createServer(async (req, res) => {
                     'Write world.lore in Turkish (300-400 words) covering world rules, main goal, and each character.',
                     `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Unless the user prompt or Persona explicitly states female, ${userName} is ALWAYS MALE (gender_tag="1boy"). Put each character's EXACT hair color, length, and style FIRST in base_tags (never default to black hair when another color is specified!), followed by eyes/face/skin AND ALL fantasy/demi-human traits (animal ears, tails, pointed elf ears, horns, wings — e.g. "cat ears, long cat tail, kemonomimi mode, human face, human skin" for a catgirl/kedi kız; NEVER write the word "furry" or "on top of head" for humanoid demi-humans!), AND put full physical anatomy/build/proportions PLUS those demi-human ears/tails/horns/wings in body_details (for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive head-to-toe starting outfit ALWAYS including footwear such as boots/heels/shoes AND fitting stockings/hosiery for dresses/skirts/corsets unless the scenario explicitly requires barefoot; never multiple alternate outfits), and accessories.`,
                     'Write opening.scene in Turkish (2 short paragraphs) without writing dialogue or actions for the user.',
-                    'Write opening.scene_visual in vivid English choosing a geometrically coherent camera_angle (three-quarter-side, eye-level-profile, low-angle, or high-angle — NEVER from-behind if describing faces/expressions), explicit gaze_direction (NOT staring at the camera), natural human limb placement, interaction_mode (separate or unified_contact), and rich background_details.',
+                    'Write opening.scene_visual in vivid English choosing a geometrically coherent camera_angle (three-quarter-side, eye-level-profile, low-angle, or high-angle — NEVER from-behind if describing faces/expressions), explicit gaze_direction (NOT staring at the camera), natural human limb placement, interaction_mode (separate or unified_contact — use unified_contact ONLY for two characters physically holding/hugging/carrying each other; never for 3+ people running/standing separately), normalized screen-space character_placements[].bbox ({x,y,w,h} in 0.0-1.0, separated cleanly horizontally) + integer depth (1=foreground, 2=midground, 3=background), background extras[] (e.g. pursuing goblins/guards/monsters as background entities rather than cast slots), and rich background_details.',
                     'Keep character names consistent without spaces. Never leak secret into base_tags, body_details, or wear.',
                   ].join(' '),
                 },

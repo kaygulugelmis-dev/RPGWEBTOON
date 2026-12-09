@@ -2725,18 +2725,14 @@ export function buildSceneCountNegativeTags(
 ): string {
   let femaleCount = 0;
   let maleCount = 0;
-  let blondeCount = 0;
-  let redheadCount = 0;
-  let silverCount = 0;
+  const allHairs: string[] = [];
 
   for (const name of activeNames) {
     const c = characters[name];
     if (!c) continue;
     const g = (c.gender_tag || inferGenderTag(c.base_tags || '')).toLowerCase();
-    const hp = extractHairPhrase(`${c.base_tags || ''} ${c.body_sheet?.body_tags || ''}`).toLowerCase();
-    if (/blonde|blond|golden/i.test(hp)) blondeCount++;
-    if (/red|crimson|scarlet|ginger|copper/i.test(hp)) redheadCount++;
-    if (/silver|white/i.test(hp)) silverCount++;
+    const hp = extractHairPhrase(`${c.base_tags || ''} ${c.body_sheet?.body_tags || ''}`);
+    if (hp) allHairs.push(hp);
 
     if (g.includes('girl') || g.includes('woman') || g.includes('female')) {
       femaleCount++;
@@ -2780,14 +2776,11 @@ export function buildSceneCountNegativeTags(
     tags.push('3boys', '4boys', 'duplicate man');
   }
 
-  if (blondeCount === 1 && total >= 2) {
-    tags.push('two blondes', 'cloned blonde hair');
-  }
-  if (redheadCount === 1 && total >= 2) {
-    tags.push('two redheads', 'cloned red hair');
-  }
-  if (silverCount === 1 && total >= 2) {
-    tags.push('two silver-haired women', 'cloned silver hair');
+  if (total >= 2) {
+    const fams = allHairs.map((h) => getHairColorFamily(h)).filter(Boolean);
+    if (fams.length >= 2 && fams.length === total && new Set(fams).size === fams.length) {
+      tags.push('matching hair colors', 'same hair color on two characters');
+    }
   }
 
   return tags.join(', ');
@@ -2805,6 +2798,7 @@ export interface RegionalCharacterPrompt {
   name: string;
   spatialSlot: 'left' | 'center' | 'right' | 'top' | 'bottom';
   prompt: string;
+  depth?: number;
 }
 
 export interface CompiledScenePrompt {
@@ -2867,9 +2861,15 @@ export function isExplicitIntimateScene(scene: SceneBeat, reg: RpRegistry, activ
   return scene?.safety === 'explicit' && anyNude && activeNames.length >= 2;
 }
 
-function isUnifiedPhysicalContact(scene: SceneBeat): boolean {
-  if (scene.interaction_mode === 'unified_contact') return true;
+const EXPLICIT_MULTI_CONTACT_RE =
+  /\b(bridal|princess carry|piggyback|straddl\w*|sex|missionary|cowgirl|doggy|oral|penetration|thrust)\b/i;
+
+function isUnifiedPhysicalContact(scene: SceneBeat, activeNames: string[] = []): boolean {
   const combined = `${scene.spatial_layout || ''} ${scene.action_expression || ''}`.toLowerCase();
+  if (Array.isArray(activeNames) && activeNames.length >= 3) {
+    return EXPLICIT_MULTI_CONTACT_RE.test(combined);
+  }
+  if (scene.interaction_mode === 'unified_contact') return true;
   return /\b(carry|carrying|carried|bridal|princess carry|in (?:his|her|their) arms|on (?:his|her|their) shoulders|astride|piggyback|straddl|hug|hugging|embrac|pinned|pinning|kiss|kissing|lap|riding|holding (?:him|her) up|lifted|lifting|sex|missionary|cowgirl|doggy|oral|penetration|thrust)\b/i.test(combined);
 }
 
@@ -2933,7 +2933,7 @@ export function compileAnimaScenePrompt(
   healCorruptedCharacterHair(reg);
   const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
   const isExplicitIntimate = isExplicitIntimateScene(scene, reg, activeNames);
-  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene);
+  const isContact = isExplicitIntimate || isUnifiedPhysicalContact(scene, activeNames);
   const rawShot: ShotType = scene.shot_type === 'wide' || scene.shot_type === 'close-up' ? scene.shot_type : 'medium';
   const shot: ShotType = activeNames.length >= 3
     ? 'wide'
@@ -3045,7 +3045,8 @@ export function compileAnimaScenePrompt(
       });
     }
 
-    const inferSlot = (name: string, idx: number, total: number): 'left' | 'center' | 'right' | 'top' | 'bottom' => {
+    const POSSESSIVE_SIDE_RE = /\b(?:(?:his|her|their|its)|[a-zçğıöşü]+['’]s)\s+(?:left|right)(?:\s+side)?\b/gi;
+    const inferSlot = (name: string, _idx: number, total: number): 'left' | 'center' | 'right' | 'top' | 'bottom' | '' => {
       if (total <= 1) return 'center';
       const p = placementByCanon.get(name);
       let charTxt = `${p?.pos || ''} ${p?.expr || ''}`.trim();
@@ -3058,7 +3059,7 @@ export function compileAnimaScenePrompt(
           if (m) charTxt = m[1];
         }
       }
-      const txt = charTxt.toLowerCase();
+      const txt = charTxt.replace(POSSESSIVE_SIDE_RE, ' ').toLowerCase();
       if (total === 2 && isContact) {
         if (/\b(?:on\s+(?:his|her|their)\s+(?:back|shoulders|lap)|piggyback|straddl\w*|riding|above|lifted|top)\b/i.test(txt)) return 'top';
         if (/\b(?:carrying|holding\s+.*\s+up|beneath|underneath|bottom|kneeling\s+below|standing\s+underneath)\b/i.test(txt)) return 'bottom';
@@ -3066,9 +3067,7 @@ export function compileAnimaScenePrompt(
       if (/\b(?:left\s+side|on\s+the\s+left|to\s+the\s+left|far\s+left|left\s+foreground)\b/i.test(txt)) return 'left';
       if (/\b(?:right\s+side|on\s+the\s+right|to\s+the\s+right|far\s+right|right\s+foreground)\b/i.test(txt)) return 'right';
       if (/\b(?:in\s+the\s+center|in\s+the\s+middle|centered|center\s+foreground)\b/i.test(txt)) return 'center';
-      if (total === 2) return idx === 0 ? 'left' : 'right';
-      if (total === 3) return idx === 0 ? 'left' : idx === 1 ? 'center' : 'right';
-      return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
+      return '';
     };
 
     const slotOrder = activeNames
@@ -3096,7 +3095,8 @@ export function compileAnimaScenePrompt(
           ...entry,
           spatialSlot:
             nonCollidingSlotByChar.get(entry.name) ||
-            inferSlot(entry.name, canonIdx >= 0 ? canonIdx : idx, activeNames.length || charRefEntries.length),
+            inferSlot(entry.name, canonIdx >= 0 ? canonIdx : idx, activeNames.length || charRefEntries.length) ||
+            'center',
         };
       });
     }
@@ -3108,6 +3108,45 @@ export function compileAnimaScenePrompt(
         : shot === 'close-up'
           ? 'upper body, close-up'
           : 'medium shot, cowboy shot';
+    const GARMENT_FAMS: Array<[string, RegExp]> = [
+      ['dress', /\b(?:dress|gown|sundress|minidress)\b/gi],
+      ['skirt', /\b(?:skirt|miniskirt)\b/gi],
+      ['cloak', /\b(?:cloak|cape|mantle)\b/gi],
+      ['robe', /\b(?:robe|robes)\b/gi],
+      ['armor', /\b(?:armor|breastplate|cuirass|plate)\b/gi],
+      ['corset', /\b(?:corset|bustier)\b/gi],
+      ['coat', /\b(?:coat|jacket|overcoat|blazer)\b/gi],
+      ['tunic', /\b(?:tunic|tabard)\b/gi],
+    ];
+    const stripHeightTokens = (s: string) =>
+      String(s || '').replace(/\b(?:1\d{2}|2[0-3]\d)\s*cm\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+    const stripConflictingGarments = (txt: string, selfCharKey: string): string => {
+      let out = txt;
+      for (const n of activeNames) {
+        const cObj = reg.characters[n];
+        if (!cObj) continue;
+        const ao = cObj.active_outfit_id ? cObj.wardrobe?.[cObj.active_outfit_id] : null;
+        const piecesText = `${(ao?.pieces || cObj.wear || []).join(' ')} ${ao?.label || ''}`.toLowerCase();
+        const fw = (String(n).replace(/_/g, ' ').trim().split(/\s+/)[0] || '').replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+        if (!fw) continue;
+        for (const [, re] of GARMENT_FAMS) {
+          re.lastIndex = 0;
+          if (re.test(piecesText)) continue;
+          out = out.replace(new RegExp(`\\b(?:grabbing|holding|clutching|pulling|lifting|tugging|wearing|adjusting)?\\s*${fw}['’]s\\s+(?:[a-z-]+\\s+){0,2}(?:${re.source})\\b`, 'gi'), '');
+        }
+      }
+      const selfObj = reg.characters[selfCharKey];
+      if (selfObj) {
+        const ao = selfObj.active_outfit_id ? selfObj.wardrobe?.[selfObj.active_outfit_id] : null;
+        const piecesText = `${(ao?.pieces || selfObj.wear || []).join(' ')} ${ao?.label || ''}`.toLowerCase();
+        for (const [, re] of GARMENT_FAMS) {
+          re.lastIndex = 0;
+          if (re.test(piecesText)) continue;
+          out = out.replace(new RegExp(`\\b(?:wearing|in|adjusting|holding|lifting|grabbing|his|her|their)\\s+(?:[a-z-]+\\s+){0,2}(?:${re.source})\\b`, 'gi'), '');
+        }
+      }
+      return out.replace(/\s*,\s*,+/g, ',').replace(/^[\s,;]+|[\s,;]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+    };
     const charTagClauses = activeNames.map((name) => {
       const c = reg.characters[name];
       const pl = placementByCanon.get(name);
@@ -3120,10 +3159,10 @@ export function compileAnimaScenePrompt(
       const rawPieces = [
         gTag,
         hasAnimalEars ? '(kemonomimi mode:1.12), human face' : '',
-        pl?.pos || '',
-        pl?.expr || '',
+        stripHeightTokens(stripConflictingGarments(pl?.pos || '', name)),
+        stripHeightTokens(stripConflictingGarments(pl?.expr || '', name)),
         hp ? `(${hp}:1.15)` : '',
-        describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens),
+        stripHeightTokens(describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens)),
       ].filter(Boolean);
       const seenTok = new Set<string>();
       const deduped: string[] = [];
@@ -3142,19 +3181,23 @@ export function compileAnimaScenePrompt(
     if (activeNames.length >= 2) {
       regionalCharacterPrompts = activeNames.map((name, idx) => ({
         name,
-        spatialSlot: nonCollidingSlotByChar.get(name) || inferSlot(name, idx, activeNames.length),
+        spatialSlot: nonCollidingSlotByChar.get(name) || inferSlot(name, idx, activeNames.length) || 'center',
         prompt: [loraTriggers, charTagClauses[idx]].filter(Boolean).join(', '),
       }));
     }
     const globalAction = [actionNorm, layoutNorm, gazeNorm].filter(Boolean).join(', ');
     const shortActionHook = (actionNorm || layoutNorm || '').slice(0, 140);
     const shortEnvHook = (cleanLoc ? `${cleanLoc}, ${bgText}` : bgText).slice(0, 140);
+    const dynamicActionPoseTag = !isExplicitIntimate && /\b(run|running|flee|fleeing|sprint|sprinting|chas|walk|walking|dash|dashing|fight|fighting|lung|dodge)\b/i.test(`${layoutNorm} ${actionNorm}`) && !/\b(bed|lying|reclin|sit|sitting|seated|kneel|kneeling)\b/i.test(`${layoutNorm} ${actionNorm}`)
+      ? '(dynamic pose, standing action, running:1.15)'
+      : '';
     const chunk1Header = [
       styleNorm || DEFAULT_WAI_STYLE_PREFIX,
       loraTriggers,
       safetyTag ? `${safetyTag}, uncensored` : '',
       genderCount,
       waiShotShort,
+      dynamicActionPoseTag,
       shortActionHook,
       shortEnvHook,
     ]
@@ -3377,12 +3420,16 @@ export function compileAnimaScenePrompt(
     return /\b(cat|fox|wolf|dog|rabbit|animal)\s+ears\b/i.test(`${c.base_tags || ''} ${c.body_sheet?.body_tags || ''}`);
   });
   const sceneAntiFurryNeg = anySceneAnimalEars ? getAntiFurryKemonomimiNegativeTags(true) : '';
+  const dynamicPinupNeg = (isWai && !isExplicitIntimate && /\b(run|running|flee|fleeing|sprint|sprinting|chas|walk|walking|dash|dashing|fight|fighting|lung|dodge)\b/i.test(`${layoutNorm} ${actionNorm}`) && !/\b(bed|lying|reclin|sit|sitting|seated|kneel|kneeling)\b/i.test(`${layoutNorm} ${actionNorm}`))
+    ? 'lying, reclining, sitting on floor, pinup, seductive pose, spread legs'
+    : '';
   const negativePrompt = dedupeNegativeTags(
     baseNeg,
     useRefForScene ? SCENE_POSE_BLEED_NEGATIVE_TAGS : '',
     countAndAnatomyNeg,
     sceneHairNeg,
-    sceneAntiFurryNeg
+    sceneAntiFurryNeg,
+    dynamicPinupNeg
   );
 
   return {
@@ -3545,6 +3592,7 @@ export function buildAnimaApiWorkflow(
     const isContact = compiled.interactionMode === 'unified_contact';
 
     if (totalSpatialSlots >= 2) {
+      const builtMasks: Array<{ name: string; box: { x: number; y: number; w: number; h: number }; baseSock: [string, number] }> = [];
       for (let idx = 0; idx < totalSpatialSlots; idx++) {
         const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right', assignedCol: idx };
         const safeTotal = totalSpatialSlots;
@@ -3575,7 +3623,7 @@ export function buildAnimaApiWorkflow(
         const regId = String(nextMaskId++);
         const fthId = String(nextMaskId++);
         const compId = String(nextMaskId++);
-        const horizFeather = isContact ? 40 : 32;
+        const horizFeather = isContact ? 36 : 28;
         const maxHorizFeather = Math.max(0, Math.floor(boxW / 5));
         const maxVertFeather = Math.max(0, Math.floor(boxH / 6));
         graph[bgId] = { class_type: 'SolidMask', inputs: { value: 0.0, width: compiled.width, height: compiled.height } };
@@ -3591,10 +3639,27 @@ export function buildAnimaApiWorkflow(
           },
         };
         graph[compId] = { class_type: 'MaskComposite', inputs: { destination: [bgId, 0], source: [fthId, 0], x: boxX, y: boxY, operation: 'add' } };
-        const maskSock: [string, number] = [compId, 0];
-        spatialMaskSockets.push(maskSock);
-        maskByCharName.set(slotEntry.name, maskSock);
+        builtMasks.push({ name: slotEntry.name, box: { x: boxX, y: boxY, w: boxW, h: boxH }, baseSock: [compId, 0] });
       }
+      builtMasks.forEach((me, i) => {
+        let curSock: [string, number] = me.baseSock;
+        if (isContact) {
+          const meArea = me.box.w * me.box.h;
+          for (let j = 0; j < builtMasks.length; j++) {
+            if (i === j) continue;
+            const fg = builtMasks[j];
+            if (fg.box.w * fg.box.h >= meArea * 0.9) continue;
+            const subId = String(nextMaskId++);
+            graph[subId] = {
+              class_type: 'MaskComposite',
+              inputs: { destination: curSock, source: fg.baseSock, x: 0, y: 0, operation: 'subtract' },
+            };
+            curSock = [subId, 0];
+          }
+        }
+        spatialMaskSockets.push(curSock);
+        maskByCharName.set(me.name, curSock);
+      });
     }
 
     if (regionalPrompts.length >= 2) {
@@ -3683,7 +3748,7 @@ export function buildAnimaApiWorkflow(
         };
 
         const imageSocket: [string, number] = isTryOnFromBody
-          ? buildUpperIdentityCrop512(304, 304, 104)
+          ? buildUpperIdentityCrop512(352, 420, 80)
           : buildUpperIdentityCrop512(352, 384, 80);
 
         const ipaId = String(nextIpId++);

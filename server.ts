@@ -443,7 +443,7 @@ async function startServer() {
 
     reg.characters[safeName] = nextChar;
     db.registries[db.activeChatId] = reg;
-    appendLog(db, 'Karakter Kasası', `${safeName} v6.17.0 varlık kaydı güncellendi.`);
+    appendLog(db, 'Karakter Kasası', `${safeName} v6.18.0 varlık kaydı güncellendi.`);
     saveDb(db);
     res.json({ character: nextChar, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
   });
@@ -685,7 +685,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v6.17.0',
+      'Pass 2 v6.18.0',
       `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne (${db.config.engineMode === 'wai_illustrious_v17' ? 'WAI-Illustrious v17' : db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1' : 'Anima'}) derlendi.`,
       'ok',
       Date.now() - start
@@ -860,7 +860,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v6.17.0 (WAI-Illustrious-SDXL v17 + Qwen-Image-2.1 Omni) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v6.18.0 (WAI-Illustrious-SDXL v17 + Qwen-Image-2.1 Omni) — Hizli Baslangic',
       '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -887,7 +887,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.17.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.18.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -914,12 +914,12 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '6.17.0';
+      let pkgVersion = '6.18.0';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
       } catch {
-        // default 6.17.0
+        // default 6.18.0
       }
 
       const commitMessage = customMessage || `Release v${pkgVersion} — WAI-Illustrious-SDXL v17 + IP-Adapter Plus, Bolgesel Maskeleme & Qwen-Image-2.1 Cift Motor`;

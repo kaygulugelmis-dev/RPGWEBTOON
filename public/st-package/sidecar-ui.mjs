@@ -534,6 +534,10 @@ export function renderSidecarHtml() {
                 <input type="number" step="0.05" name="ipAdapterEndAt" class="input mono" />
               </label>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.10);border:1px solid rgba(14,165,233,0.35);padding:8px 12px;border-radius:8px;align-self:flex-start;">
+              <input type="checkbox" name="autoHybridQwen" />
+              <span>Hibrit Qwen 2.1 Otomatik Yönlendirme (Kuruluysa Kartlar &amp; 3+ Karakter Sahneleri)</span>
+            </label>
           </div>
 
           <div id="unet-engine-settings-panel" class="hidden" style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
@@ -618,7 +622,7 @@ export function renderSidecarHtml() {
                 Maksimum Yeniden Üretim Hakkı
                 <select name="qcMaxRetries" class="input mono">
                   <option value="1">1 Tekrar (En Hızlı · Maks. 2 Deneme)</option>
-                  <option value="2">2 Tekrar (Dengeli · Maks. 3 Deneme)</option>
+                  <option value="2">2 Tekrar (Önerilen · Maks. 3 Deneme)</option>
                   <option value="3">3 Tekrar (Maksimum Kalite · Maks. 4 Deneme)</option>
                 </select>
               </label>
@@ -1807,12 +1811,13 @@ export function renderSidecarHtml() {
         const payload = {
           useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked),
           useIpAdapter: Boolean(form.elements.useIpAdapter && form.elements.useIpAdapter.checked),
+          autoHybridQwen: Boolean(form.elements.autoHybridQwen && form.elements.autoHybridQwen.checked),
           qcEnabled: Boolean(form.elements.qcEnabled && form.elements.qcEnabled.checked),
           customStylePresets: Array.isArray(state.config && state.config.customStylePresets) ? state.config.customStylePresets : [],
           activeLoras: normalizeLoraDraftList(state.activeLorasDraft)
         };
         fd.forEach((val, key) => {
-          if (key === 'useTurboLora' || key === 'useIpAdapter' || key === 'qcEnabled') return;
+          if (key === 'useTurboLora' || key === 'useIpAdapter' || key === 'autoHybridQwen' || key === 'qcEnabled') return;
           if (numericKeys.includes(key)) {
             const parsed = Number(String(val ?? '').trim().replace(',', '.'));
             if (Number.isFinite(parsed)) payload[key] = parsed;

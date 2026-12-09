@@ -1,8 +1,8 @@
 {
-  "version": "6.17.0",
+  "version": "6.18.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.17.0: WAI-Illustrious-SDXL v17 Sahne & Çoklu Karakter Odak Onarımı — Sabit 192cm/kaslı boy şablonları ve kedi-kulak/elf-kulak çakışması temizlendi, sahne aksiyonu ve ortamı SDXL 75-token ilk pencereye (Window 1) taşındı, 1-e-1 çakışmasız bölgesel maske sütun ataması (col 0..N-1) eklendi, sahne IP-Adapter için stüdyo duvarı/padding sızdırmayan baş+üst-gövde kimlik kırpımı ve karakter sayısına göre dengeli ağırlık ölçeklemesi uygulandı."
+  "notes": "v6.18.0: WAI-Illustrious Çoklu Karakter Kompozisyonu, Sanal Giydirme & Ekstra Varlık Onarımı — Ekran-uzayı normalize bbox/derinlik şeması, ön-arka MaskComposite (subtract) çakışma giderici, iyelik ('on his left') yön çakışması ve kıyafet çatışması temizleyici, takipçi/ekstra karakter bölgesel conditioning, genişletilmiş baş+saç+omuz sanal giydirme kırpımı (352x420) ve isteğe bağlı Hibrit Qwen 2.1 otomatik yönlendirme eklendi."
 }
