@@ -323,10 +323,10 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   useIpAdapter: true,
   ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
   clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
-  ipAdapterWeight: 0.60,
-  ipAdapterWeightScene: 0.50,
-  ipAdapterWeightType: 'ease out',
-  ipAdapterEndAt: 0.80,
+  ipAdapterWeight: 0.78,
+  ipAdapterWeightScene: 0.68,
+  ipAdapterWeightType: 'weak input',
+  ipAdapterEndAt: 0.86,
   unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
   clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
   vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
@@ -363,10 +363,10 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
       useIpAdapter: true,
       ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
       clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
-      ipAdapterWeight: 0.60,
-      ipAdapterWeightScene: 0.50,
-      ipAdapterWeightType: 'ease out',
-      ipAdapterEndAt: 0.80,
+      ipAdapterWeight: 0.78,
+      ipAdapterWeightScene: 0.68,
+      ipAdapterWeightType: 'weak input',
+      ipAdapterEndAt: 0.86,
       steps: 28,
       refSheetSteps: 28,
       cfg: 5.5,
@@ -3109,10 +3109,11 @@ export function compileAnimaScenePrompt(
         .join(', ');
     });
     if (activeNames.length >= 2) {
+      const regStylePrefix = [styleNorm || DEFAULT_WAI_STYLE_PREFIX, loraTriggers].filter(Boolean).join(', ');
       regionalCharacterPrompts = activeNames.map((name, idx) => ({
         name,
         spatialSlot: inferSlot(name, idx, activeNames.length),
-        prompt: charTagClauses[idx],
+        prompt: [regStylePrefix, charTagClauses[idx]].filter(Boolean).join(', '),
       }));
     }
     const chunk1Header = [
@@ -3291,9 +3292,20 @@ export function compileAnimaScenePrompt(
       height = 832;
     }
   } else if (isWai) {
-    if (isHorizontalIntimate || activeNames.length >= 4) {
-      width = 896;
-      height = 1152;
+    if (activeNames.length >= 4) {
+      width = 1344;
+      height = 768;
+    } else if (activeNames.length === 3) {
+      width = 1216;
+      height = 832;
+    } else if (activeNames.length === 2) {
+      if (shot === 'wide' || isHorizontalIntimate) {
+        width = 1152;
+        height = 896;
+      } else {
+        width = 1024;
+        height = 1024;
+      }
     } else {
       width = 832;
       height = 1216;
@@ -3462,14 +3474,36 @@ export function buildAnimaApiWorkflow(
     const regionalPrompts = Array.isArray(compiled.regionalCharacterPrompts)
       ? compiled.regionalCharacterPrompts.filter((r) => r && r.prompt)
       : [];
-    const totalSpatialSlots = Math.max(refsSlice.length, regionalPrompts.length);
+
+    const slotRoster: Array<{ name: string; spatialSlot: string }> = [];
+    const seenRosterNames = new Set<string>();
+    for (const r of regionalPrompts) {
+      const key = String(r.name || '').trim() || `slot_${slotRoster.length}`;
+      if (!seenRosterNames.has(key)) {
+        seenRosterNames.add(key);
+        slotRoster.push({ name: key, spatialSlot: r.spatialSlot || '' });
+      }
+    }
+    for (const ref of refsSlice) {
+      const key = String(ref.name || '').trim() || `slot_${slotRoster.length}`;
+      if (!seenRosterNames.has(key)) {
+        seenRosterNames.add(key);
+        slotRoster.push({ name: key, spatialSlot: ref.spatialSlot || '' });
+      } else if (ref.spatialSlot) {
+        const existing = slotRoster.find((s) => s.name === key);
+        if (existing && !existing.spatialSlot) existing.spatialSlot = ref.spatialSlot;
+      }
+    }
+
+    const totalSpatialSlots = slotRoster.length;
     const spatialMaskSockets: Array<[string, number]> = [];
-    let nextId = 20;
+    const maskByCharName = new Map<string, [string, number]>();
+    let nextMaskId = 300;
     const isContact = compiled.interactionMode === 'unified_contact';
 
     if (totalSpatialSlots >= 2) {
       for (let idx = 0; idx < totalSpatialSlots; idx++) {
-        const slotEntry = refsSlice[idx] || regionalPrompts[idx] || { spatialSlot: idx === 0 ? 'left' : 'right' };
+        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right' };
         const safeTotal = totalSpatialSlots;
         const slotHint = String(slotEntry.spatialSlot || '').toLowerCase();
         let boxX = 0;
@@ -3478,11 +3512,11 @@ export function buildAnimaApiWorkflow(
         let boxH = compiled.height;
 
         if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
-          const overlapY = Math.round(compiled.height * 0.14);
+          const overlapY = Math.round(compiled.height * 0.10);
           if (slotHint === 'top') {
-            boxH = Math.min(compiled.height, Math.round(compiled.height * 0.56) + overlapY);
+            boxH = Math.min(compiled.height, Math.round(compiled.height * 0.54) + overlapY);
           } else {
-            boxY = Math.max(0, Math.round(compiled.height * 0.44) - overlapY);
+            boxY = Math.max(0, Math.round(compiled.height * 0.46) - overlapY);
             boxH = compiled.height - boxY;
           }
         } else {
@@ -3492,37 +3526,40 @@ export function buildAnimaApiWorkflow(
           else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
 
           const sliceW = Math.floor(compiled.width / safeTotal);
-          const padX = Math.round(sliceW * (isContact ? 0.18 : 0.10));
+          const padX = Math.round(sliceW * (isContact ? 0.10 : 0.0));
           boxX = Math.max(0, col * sliceW - padX);
           const x1 = col === safeTotal - 1 ? compiled.width : Math.min(compiled.width, (col + 1) * sliceW + padX);
           boxW = Math.max(64, x1 - boxX);
         }
 
-        const bgId = String(nextId++);
-        const regId = String(nextId++);
-        const fthId = String(nextId++);
-        const compId = String(nextId++);
-        const maxHorizFeather = Math.max(0, Math.floor(boxW / 4));
-        const maxVertFeather = Math.max(0, Math.floor(boxH / 4));
+        const bgId = String(nextMaskId++);
+        const regId = String(nextMaskId++);
+        const fthId = String(nextMaskId++);
+        const compId = String(nextMaskId++);
+        const horizFeather = isContact ? 32 : 24;
+        const maxHorizFeather = Math.max(0, Math.floor(boxW / 6));
+        const maxVertFeather = Math.max(0, Math.floor(boxH / 6));
         graph[bgId] = { class_type: 'SolidMask', inputs: { value: 0.0, width: compiled.width, height: compiled.height } };
         graph[regId] = { class_type: 'SolidMask', inputs: { value: 1.0, width: boxW, height: boxH } };
         graph[fthId] = {
           class_type: 'FeatherMask',
           inputs: {
             mask: [regId, 0],
-            left: boxX > 0 ? Math.min(48, maxHorizFeather) : 0,
-            top: boxY > 0 ? Math.min(32, maxVertFeather) : 0,
-            right: boxX + boxW < compiled.width ? Math.min(48, maxHorizFeather) : 0,
-            bottom: boxY + boxH < compiled.height ? Math.min(32, maxVertFeather) : 0,
+            left: boxX > 0 ? Math.min(horizFeather, maxHorizFeather) : 0,
+            top: boxY > 0 ? Math.min(24, maxVertFeather) : 0,
+            right: boxX + boxW < compiled.width ? Math.min(horizFeather, maxHorizFeather) : 0,
+            bottom: boxY + boxH < compiled.height ? Math.min(24, maxVertFeather) : 0,
           },
         };
         graph[compId] = { class_type: 'MaskComposite', inputs: { destination: [bgId, 0], source: [fthId, 0], x: boxX, y: boxY, operation: 'add' } };
-        spatialMaskSockets.push([compId, 0]);
+        const maskSock: [string, number] = [compId, 0];
+        spatialMaskSockets.push(maskSock);
+        maskByCharName.set(slotEntry.name, maskSock);
       }
     }
 
     if (regionalPrompts.length >= 2) {
-      let nextRegionalId = 120;
+      let nextRegionalId = 200;
       regionalPrompts.forEach((regChar, idx) => {
         const regEncId = String(nextRegionalId++);
         graph[regEncId] = {
@@ -3530,7 +3567,7 @@ export function buildAnimaApiWorkflow(
           inputs: { text: regChar.prompt, clip: clipOut },
         };
         let regCondOut: [string, number] = [regEncId, 0];
-        const maskSock = spatialMaskSockets[idx];
+        const maskSock = maskByCharName.get(String(regChar.name || '').trim()) || spatialMaskSockets[idx];
         if (maskSock) {
           const maskCondId = String(nextRegionalId++);
           graph[maskCondId] = {
@@ -3538,7 +3575,7 @@ export function buildAnimaApiWorkflow(
             inputs: {
               conditioning: regCondOut,
               mask: maskSock,
-              strength: 1.0,
+              strength: 1.3,
               set_cond_area: 'default',
             },
           };
@@ -3559,37 +3596,84 @@ export function buildAnimaApiWorkflow(
     if (cfg.useIpAdapter !== false && refsSlice.length > 0) {
       graph['13'] = { class_type: 'IPAdapterModelLoader', inputs: { ipadapter_file: cfg.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors' } };
       graph['14'] = { class_type: 'CLIPVisionLoader', inputs: { clip_name: cfg.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors' } };
+      const weightType = cfg.ipAdapterWeightType || 'weak input';
+      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
+      const baseSoloWeight = Math.max(0.35, Math.min(0.95, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.78) || 0.78));
+      const baseSceneWeight = Math.max(0.35, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.68) || 0.68));
+      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.66) : Math.min(baseSceneWeight, 0.58);
+      let nextIpId = 400;
+
       refsSlice.forEach((entry, idx) => {
-        const loadId = String(nextId++);
+        const loadId = String(nextIpId++);
         graph[loadId] = { class_type: 'LoadImage', inputs: { image: entry.bodyRef } };
-        const prepId = String(nextId++);
         const isTryOnFromBody = Boolean(compiled.isOutfitTryOn && entry.sourceType === 'body_ref');
-        const cropMode = isTryOnFromBody ? 'top' : 'pad';
-        graph[prepId] = {
-          class_type: 'PrepImageForCLIPVision',
-          inputs: { image: [loadId, 0], interpolation: 'LANCZOS', crop_position: cropMode, sharpening: 0.0 },
+
+        const buildHeadCrop512 = (): [string, number] => {
+          const scalePortraitId = String(nextIpId++);
+          const cropHeadId = String(nextIpId++);
+          const scaleHeadSqId = String(nextIpId++);
+          graph[scalePortraitId] = {
+            class_type: 'ImageScale',
+            inputs: { image: [loadId, 0], upscale_method: 'lanczos', width: 512, height: 768, crop: 'center' },
+          };
+          graph[cropHeadId] = {
+            class_type: 'ImageCrop',
+            inputs: { image: [scalePortraitId, 0], width: 304, height: 304, x: 104, y: 0 },
+          };
+          graph[scaleHeadSqId] = {
+            class_type: 'ImageScale',
+            inputs: { image: [cropHeadId, 0], upscale_method: 'lanczos', width: 512, height: 512, crop: 'disabled' },
+          };
+          return [scaleHeadSqId, 0];
         };
-        const ipaId = String(nextId++);
+
+        let imageSocket: [string, number];
+        let combineEmbedsMode = 'concat';
+        if (isTryOnFromBody) {
+          imageSocket = buildHeadCrop512();
+        } else {
+          const headSock = buildHeadCrop512();
+          const prepFullId = String(nextIpId++);
+          graph[prepFullId] = {
+            class_type: 'PrepImageForCLIPVision',
+            inputs: { image: [loadId, 0], interpolation: 'LANCZOS', crop_position: 'pad', sharpening: 0.0 },
+          };
+          const scaleFullSqId = String(nextIpId++);
+          graph[scaleFullSqId] = {
+            class_type: 'ImageScale',
+            inputs: { image: [prepFullId, 0], upscale_method: 'lanczos', width: 512, height: 512, crop: 'disabled' },
+          };
+          const batchId = String(nextIpId++);
+          graph[batchId] = {
+            class_type: 'ImageBatch',
+            inputs: { image1: headSock, image2: [scaleFullSqId, 0] },
+          };
+          imageSocket = [batchId, 0];
+          combineEmbedsMode = 'norm average';
+        }
+
+        const ipaId = String(nextIpId++);
+        const attnMaskSocket = totalSpatialSlots >= 2
+          ? (maskByCharName.get(String(entry.name || '').trim()) || spatialMaskSockets[idx] || null)
+          : null;
         const ipaInputs: Record<string, unknown> = {
           model: modelOut,
           ipadapter: ['13', 0],
           clip_vision: ['14', 0],
-          image: [prepId, 0],
-          weight: compiled.isOutfitTryOn || compiled.isBodySheet
-            ? (compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.60)
-            : refsSlice.length === 1
-              ? (compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50)
-              : Math.min(0.48, compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50),
-          weight_type: isTryOnFromBody ? 'linear' : (cfg.ipAdapterWeightType || 'ease out'),
-          combine_embeds: 'concat',
+          image: imageSocket,
+          weight: isTryOnFromBody
+            ? Math.max(0.76, baseSoloWeight)
+            : (compiled.isOutfitTryOn || compiled.isBodySheet)
+              ? baseSoloWeight
+              : (refsSlice.length === 1 ? baseSceneWeight : multiScale),
+          weight_type: isTryOnFromBody ? 'weak input' : weightType,
+          combine_embeds: combineEmbedsMode,
           start_at: 0.0,
-          end_at: isTryOnFromBody
-            ? Math.min(cfg.ipAdapterEndAt ?? 0.80, 0.82)
-            : (cfg.ipAdapterEndAt ?? 0.80),
-          embeds_scaling: isTryOnFromBody ? 'V only' : 'K+V w/ C penalty',
+          end_at: isTryOnFromBody ? Math.max(defaultEndAt, 0.88) : defaultEndAt,
+          embeds_scaling: 'K+V w/ C penalty',
         };
-        if (spatialMaskSockets[idx]) {
-          ipaInputs.attn_mask = spatialMaskSockets[idx];
+        if (attnMaskSocket) {
+          ipaInputs.attn_mask = attnMaskSocket;
         }
         graph[ipaId] = { class_type: 'IPAdapterAdvanced', inputs: ipaInputs };
         modelOut = [ipaId, 0];

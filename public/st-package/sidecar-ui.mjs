@@ -513,23 +513,24 @@ export function renderSidecarHtml() {
               <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
                 Kart / Sahne IP-Adapter Ağırlığı
                 <div style="display:flex;gap:6px;">
-                  <input type="number" step="0.05" name="ipAdapterWeight" title="Kart Ağırlığı (0.60)" class="input mono" style="flex:1;min-width:0;" />
-                  <input type="number" step="0.05" name="ipAdapterWeightScene" title="Sahne Ağırlığı (0.50)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.05" name="ipAdapterWeight" title="Kart Ağırlığı (0.78)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.05" name="ipAdapterWeightScene" title="Sahne Ağırlığı (0.68)" class="input mono" style="flex:1;min-width:0;" />
                 </div>
               </label>
               <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
                 IP-Adapter Weight Type
                 <select name="ipAdapterWeightType" class="input">
-                  <option value="ease out">ease out (Önerilen · Yumuşak Geçiş)</option>
-                  <option value="linear">linear</option>
-                  <option value="ease in">ease in</option>
+                  <option value="weak input">weak input (Önerilen · Yüz/Kıyafet + Serbest Poz)</option>
+                  <option value="ease in">ease in (Güçlü Yüz/Kıyafet)</option>
                   <option value="ease in-out">ease in-out</option>
+                  <option value="linear">linear</option>
+                  <option value="ease out">ease out (Poz Kopyalar)</option>
                   <option value="style transfer">style transfer</option>
                   <option value="composition">composition</option>
                 </select>
               </label>
               <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-                IP-Adapter End At (0.75 – 0.85)
+                IP-Adapter End At (0.80 – 0.90)
                 <input type="number" step="0.05" name="ipAdapterEndAt" class="input mono" />
               </label>
             </div>

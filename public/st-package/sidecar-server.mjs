@@ -121,10 +121,10 @@ const DEFAULT_CONFIG = {
   useIpAdapter: true,
   ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
   clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
-  ipAdapterWeight: 0.60,
-  ipAdapterWeightScene: 0.50,
-  ipAdapterWeightType: 'ease out',
-  ipAdapterEndAt: 0.80,
+  ipAdapterWeight: 0.78,
+  ipAdapterWeightScene: 0.68,
+  ipAdapterWeightType: 'weak input',
+  ipAdapterEndAt: 0.86,
   // Qwen-Image-2.1 Uncensored Omni (Switchable Engine)
   unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
   clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
@@ -377,6 +377,10 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
       nodeType: node.class_type,
     }));
 
+  const hasHeadCrop = Object.values(graph || {}).some((n) => n?.class_type === 'ImageCrop');
+  const hasImageBatch = Object.values(graph || {}).some((n) => n?.class_type === 'ImageBatch');
+  const maskedIpCount = ipAdapterNodes.filter((n) => Boolean(n?.inputs?.attn_mask)).length;
+
   return {
     engineMode: normalizeEngineMode(cfg?.engineMode),
     encoderNode: isWaiGraph
@@ -397,7 +401,13 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
       : String(vaeInputs.vae_name || cfg?.vaeName || ''),
     ipAdapterName: ipLoaderInputs ? String(ipLoaderInputs.ipadapter_file || cfg?.ipAdapterName || '') : '',
     ipAdapterCount: ipAdapterNodes.length,
+    ipAdapterMaskedCount: maskedIpCount,
     ipAdapterWeight: ipAdapterNodes.length > 0 ? Number(ipAdapterNodes[0]?.inputs?.weight ?? 0) : null,
+    ipAdapterWeightType: ipAdapterNodes.length > 0 ? String(ipAdapterNodes[0]?.inputs?.weight_type || '') : '',
+    ipAdapterCombineEmbeds: ipAdapterNodes.length > 0 ? String(ipAdapterNodes[0]?.inputs?.combine_embeds || '') : '',
+    ipAdapterEmbedsScaling: ipAdapterNodes.length > 0 ? String(ipAdapterNodes[0]?.inputs?.embeds_scaling || '') : '',
+    ipAdapterHasHeadCrop: hasHeadCrop,
+    ipAdapterHasDualBatch: hasImageBatch,
     denoise: Number(samplerInputs.denoise ?? 1),
     useTurboLora: Boolean(loraInputs?.lora_name),
     turboLoraName: String(loraInputs?.lora_name || ''),
@@ -681,6 +691,23 @@ function readDb() {
         mergedConfig.negativePrompt = DEFAULT_WAI_NEGATIVE_PROMPT;
       }
       mergedConfig.engineMigratedWaiV6150 = true;
+      needsPersist = true;
+    }
+    // One-time v6.16.0 migration: fix old 'ease out' IP-Adapter weight type (which suppressed face/hair/outfit output blocks) to 'weak input' and tune weights for SDXL consistency
+    if (!mergedConfig.ipAdapterMigratedV6160) {
+      if (!mergedConfig.ipAdapterWeightType || mergedConfig.ipAdapterWeightType === 'ease out') {
+        mergedConfig.ipAdapterWeightType = DEFAULT_CONFIG.ipAdapterWeightType;
+      }
+      if (!Number.isFinite(Number(mergedConfig.ipAdapterWeight)) || Number(mergedConfig.ipAdapterWeight) <= 0.62) {
+        mergedConfig.ipAdapterWeight = DEFAULT_CONFIG.ipAdapterWeight;
+      }
+      if (!Number.isFinite(Number(mergedConfig.ipAdapterWeightScene)) || Number(mergedConfig.ipAdapterWeightScene) <= 0.52) {
+        mergedConfig.ipAdapterWeightScene = DEFAULT_CONFIG.ipAdapterWeightScene;
+      }
+      if (!Number.isFinite(Number(mergedConfig.ipAdapterEndAt)) || Number(mergedConfig.ipAdapterEndAt) <= 0.80) {
+        mergedConfig.ipAdapterEndAt = DEFAULT_CONFIG.ipAdapterEndAt;
+      }
+      mergedConfig.ipAdapterMigratedV6160 = true;
       needsPersist = true;
     }
     if (!Number.isFinite(Number(mergedConfig.clipSkip))) mergedConfig.clipSkip = -2;
@@ -3007,8 +3034,8 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
         ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null, sourceType }]
         : [],
       ipAdapterWeight: (retryStrongClothing && sourceType === 'body_ref')
-        ? Math.min(0.48, Number(cfg?.ipAdapterWeight ?? 0.68))
-        : Math.max(0.68, Number(cfg?.ipAdapterWeight ?? 0.68)),
+        ? Math.min(0.62, Number(cfg?.ipAdapterWeight ?? 0.78))
+        : Math.max(0.76, Number(cfg?.ipAdapterWeight ?? 0.78)),
       cfg: retryStrongClothing ? Math.min(6.8, Math.max(Number(cfg?.cfg) || 5.5, 6.2)) : undefined,
       steps: retryStrongClothing ? 32 : undefined,
       isOutfitTryOn: true,
@@ -3676,6 +3703,14 @@ function invalidateComfyCapabilitiesCache() {
   comfyCapsCache = { key: '', expiresAt: 0, value: null };
 }
 
+function extractComfyComboChoices(inputSpec) {
+  if (!Array.isArray(inputSpec)) return [];
+  if (Array.isArray(inputSpec[0])) return inputSpec[0];
+  if (inputSpec[0] === 'COMBO' && Array.isArray(inputSpec[1]?.options)) return inputSpec[1].options;
+  if (Array.isArray(inputSpec[1]?.values)) return inputSpec[1].values;
+  return [];
+}
+
 async function detectComfyCapabilities(cfg, opts = {}) {
   const { forceRefresh = false } = opts;
   const cacheKey = getComfyCapsCacheKey(cfg);
@@ -3699,6 +3734,10 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     hasIpAdapter: false,
     hasMaskNodes: false,
     hasFeatherMask: false,
+    hasImageCrop: false,
+    hasImageScale: false,
+    hasImageBatch: false,
+    hasRegionalCondNodes: false,
     checkpointMatched: false,
     sdxlVaeMatched: !String(cfg.sdxlVaeName || '').trim(),
     ipAdapterMatched: false,
@@ -3758,6 +3797,11 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       solidMaskRes,
       maskCompRes,
       featherMaskRes,
+      imageCropRes,
+      imageScaleRes,
+      imageBatchRes,
+      condSetMaskRes,
+      condCombineRes,
       qwen21Res,
       qwenEditRes,
       qwenCacheRes,
@@ -3781,6 +3825,11 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       fetch(`${cfg.comfyUrl}/object_info/SolidMask`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/MaskComposite`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/FeatherMask`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ImageCrop`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ImageScale`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ImageBatch`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ConditioningSetMask`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/ConditioningCombine`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImage21`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImageEditPlus`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/QwenImage21Cache`).catch(() => null),
@@ -3807,8 +3856,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const ckJson = await ckptRes.json().catch(() => ({}));
       const nodeDef = ckJson?.CheckpointLoaderSimple;
       result.hasCheckpointLoader = Boolean(nodeDef);
-      const choices = nodeDef?.input?.required?.ckpt_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(nodeDef?.input?.required?.ckpt_name);
+      if (choices.length > 0) {
         result.availableCheckpoints = choices;
         const targetCkpt = String(cfg.checkpointName || DEFAULT_CONFIG.checkpointName);
         const exactCkpt = choices.find((x) => x === targetCkpt || path.basename(x).toLowerCase() === path.basename(targetCkpt).toLowerCase());
@@ -3832,14 +3881,15 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const j = await ipLoaderRes.json().catch(() => ({}));
       const nodeDef = j?.IPAdapterModelLoader;
       result.hasIpAdapterLoader = Boolean(nodeDef);
-      const choices = nodeDef?.input?.required?.ipadapter_file?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(nodeDef?.input?.required?.ipadapter_file);
+      if (choices.length > 0) {
         result.availableIpAdapters = choices;
         const targetIp = String(cfg.ipAdapterName || DEFAULT_CONFIG.ipAdapterName);
         const exactIp = choices.find((x) => x === targetIp || path.basename(x).toLowerCase() === path.basename(targetIp).toLowerCase());
         const fuzzyVitHPlus = choices.find((x) => /ip[-_]?adapter[-_]?plus[-_]?sdxl[-_]?vit[-_]?h/i.test(x));
-        const fuzzySdxlIp = choices.find((x) => /ip[-_]?adapter.*sdxl/i.test(x) && !/faceid/i.test(x));
-        const pickedIp = exactIp || fuzzyVitHPlus || fuzzySdxlIp;
+        const fuzzySdxlIp = choices.find((x) => (/ip[-_]?adapter.*sdxl/i.test(x) || /noob.*ipa/i.test(x)) && !/faceid/i.test(x));
+        const anyIp = choices.find((x) => !/faceid/i.test(x)) || choices[0];
+        const pickedIp = exactIp || fuzzyVitHPlus || fuzzySdxlIp || anyIp;
         if (pickedIp) {
           result.ipAdapterMatched = true;
           result.resolvedIpAdapter = pickedIp;
@@ -3851,15 +3901,17 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const j = await clipVisionRes.json().catch(() => ({}));
       const nodeDef = j?.CLIPVisionLoader;
       result.hasClipVisionLoader = Boolean(nodeDef);
-      const choices = nodeDef?.input?.required?.clip_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(nodeDef?.input?.required?.clip_name);
+      if (choices.length > 0) {
         result.availableClipVisions = choices;
         const targetCv = String(cfg.clipVisionName || DEFAULT_CONFIG.clipVisionName);
-        const wantsBigG = /noob|bigg/i.test(result.resolvedIpAdapter || cfg.ipAdapterName || '');
+        const ipName = String(result.resolvedIpAdapter || cfg.ipAdapterName || '');
+        const wantsBigG = /noob|bigg/i.test(ipName) || (/ip[-_]?adapter[-_]?sdxl/i.test(ipName) && !/vit[-_]?h/i.test(ipName));
         const exactCv = choices.find((x) => x === targetCv || path.basename(x).toLowerCase() === path.basename(targetCv).toLowerCase());
         const fuzzyVitH = choices.find((x) => /vit[-_]?h/i.test(x) || /laion2b.*s32b.*b79k/i.test(x) || /clip_vision_h/i.test(x));
-        const fuzzyBigG = choices.find((x) => /vit[-_]?bigg/i.test(x) || /clip_vision_g/i.test(x));
-        const pickedCv = exactCv || (wantsBigG ? (fuzzyBigG || fuzzyVitH) : (fuzzyVitH || fuzzyBigG));
+        const fuzzyBigG = choices.find((x) => /vit[-_]?bigg/i.test(x) || /clip_vision_g/i.test(x) || /39b[-_]?b160k/i.test(x));
+        const genericFallback = choices.find((x) => /\.(safetensors|bin|pt)$/i.test(x) && !/siglip|dinov2/i.test(x)) || choices[0];
+        const pickedCv = exactCv || (wantsBigG ? (fuzzyBigG || fuzzyVitH || genericFallback) : (fuzzyVitH || fuzzyBigG || genericFallback));
         if (pickedCv) {
           result.clipVisionMatched = true;
           result.resolvedClipVision = pickedCv;
@@ -3884,6 +3936,23 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const fm = await featherMaskRes.json().catch(() => ({}));
       result.hasFeatherMask = Boolean(fm?.FeatherMask);
     }
+    if (imageCropRes?.ok) {
+      const ic = await imageCropRes.json().catch(() => ({}));
+      result.hasImageCrop = Boolean(ic?.ImageCrop);
+    }
+    if (imageScaleRes?.ok) {
+      const isc = await imageScaleRes.json().catch(() => ({}));
+      result.hasImageScale = Boolean(isc?.ImageScale);
+    }
+    if (imageBatchRes?.ok) {
+      const ib = await imageBatchRes.json().catch(() => ({}));
+      result.hasImageBatch = Boolean(ib?.ImageBatch);
+    }
+    if (condSetMaskRes?.ok && condCombineRes?.ok) {
+      const csm = await condSetMaskRes.json().catch(() => ({}));
+      const cc = await condCombineRes.json().catch(() => ({}));
+      result.hasRegionalCondNodes = Boolean(csm?.ConditioningSetMask && cc?.ConditioningCombine);
+    }
 
     result.hasIpAdapter = Boolean(
       result.hasIpAdapterLoader &&
@@ -3891,12 +3960,15 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       result.hasIpAdapterAdvanced
     );
     if (result.ipAdapterMatched && result.clipVisionMatched) {
-      const ipIsBigG = /noob|bigg/i.test(result.resolvedIpAdapter || '');
-      const cvIsBigG = /bigg|clip_vision_g/i.test(result.resolvedClipVision || '');
-      const cvIsVitH = /vit[-_]?h|b79k|clip_vision_h/i.test(result.resolvedClipVision || '');
+      const ipStr = String(result.resolvedIpAdapter || '');
+      const cvStr = String(result.resolvedClipVision || '');
+      const ipIsBigG = /noob|bigg/i.test(ipStr) || (/ip[-_]?adapter[-_]?sdxl\./i.test(ipStr) && !/vit[-_]?h/i.test(ipStr));
+      const ipIsVitH = /vit[-_]?h/i.test(ipStr);
+      const cvIsBigG = /bigg|clip_vision_g|39b[-_]?b160k/i.test(cvStr);
+      const cvIsVitH = /vit[-_]?h|b79k|clip_vision_h/i.test(cvStr);
       if (ipIsBigG && cvIsVitH) {
         result.ipAdapterVisionCompatible = false;
-      } else if (!ipIsBigG && /vit[-_]?h/i.test(result.resolvedIpAdapter || '') && cvIsBigG) {
+      } else if (ipIsVitH && cvIsBigG) {
         result.ipAdapterVisionCompatible = false;
       }
     }
@@ -3948,23 +4020,19 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     if (loraRes?.ok) {
       const lJson = await loraRes.json().catch(() => ({}));
       if (lJson?.LoraLoaderModelOnly) result.hasLoraLoaderModelOnly = true;
-      const choices = lJson?.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
-      if (Array.isArray(choices)) {
-        for (const c of choices) {
-          const clean = String(c || '').trim();
-          if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
-        }
+      const choices = extractComfyComboChoices(lJson?.LoraLoaderModelOnly?.input?.required?.lora_name);
+      for (const c of choices) {
+        const clean = String(c || '').trim();
+        if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
       }
     }
     if (loraFullRes?.ok) {
       const lfJson = await loraFullRes.json().catch(() => ({}));
       if (lfJson?.LoraLoader) result.hasLoraLoader = true;
-      const choicesFull = lfJson?.LoraLoader?.input?.required?.lora_name?.[0];
-      if (Array.isArray(choicesFull)) {
-        for (const c of choicesFull) {
-          const clean = String(c || '').trim();
-          if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
-        }
+      const choicesFull = extractComfyComboChoices(lfJson?.LoraLoader?.input?.required?.lora_name);
+      for (const c of choicesFull) {
+        const clean = String(c || '').trim();
+        if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
       }
     }
     if (mergedLorasMap.size > 0) {
@@ -3981,8 +4049,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
 
     if (ggufRes?.ok) {
       const gJson = await ggufRes.json().catch(() => ({}));
-      const choices = gJson?.UnetLoaderGGUF?.input?.required?.unet_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(gJson?.UnetLoaderGGUF?.input?.required?.unet_name);
+      if (choices.length > 0) {
         result.hasGgufLoader = true;
         result.availableGgufUnets = choices;
       }
@@ -3990,8 +4058,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
 
     if (unetRes?.ok) {
       const j = await unetRes.json().catch(() => ({}));
-      const choices = j?.UNETLoader?.input?.required?.unet_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(j?.UNETLoader?.input?.required?.unet_name);
+      if (choices.length > 0) {
         result.availableUnets = choices;
       }
     }
@@ -4018,8 +4086,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
 
     if (clipRes?.ok) {
       const j = await clipRes.json().catch(() => ({}));
-      const choices = j?.CLIPLoader?.input?.required?.clip_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(j?.CLIPLoader?.input?.required?.clip_name);
+      if (choices.length > 0) {
         result.availableClips = choices;
         const found = choices.find((x) => x === cfg.clipName || path.basename(x).toLowerCase() === path.basename(cfg.clipName).toLowerCase());
         if (found) {
@@ -4037,8 +4105,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
 
     if (vaeRes?.ok) {
       const j = await vaeRes.json().catch(() => ({}));
-      const choices = j?.VAELoader?.input?.required?.vae_name?.[0];
-      if (Array.isArray(choices)) {
+      const choices = extractComfyComboChoices(j?.VAELoader?.input?.required?.vae_name);
+      if (choices.length > 0) {
         result.availableVaes = choices;
         const found = choices.find((x) => x === cfg.vaeName || path.basename(x).toLowerCase() === path.basename(cfg.vaeName).toLowerCase());
         if (found) {
@@ -4064,8 +4132,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const refJson = await refRes.json().catch(() => ({}));
       const nodeDef = refJson?.AnimaRefAdapter;
       result.hasRefAdapter = Boolean(nodeDef);
-      const loraChoices = nodeDef?.input?.required?.lora_name?.[0];
-      if (Array.isArray(loraChoices)) {
+      const loraChoices = extractComfyComboChoices(nodeDef?.input?.required?.lora_name);
+      if (loraChoices.length > 0) {
         result.availableRefLoras = loraChoices;
         const found = loraChoices.find((l) => l === cfg.refAdapterLora || path.basename(l).toLowerCase() === path.basename(cfg.refAdapterLora).toLowerCase());
         if (found) {
@@ -5178,10 +5246,11 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     });
 
     if (activeNames.length >= 2) {
+      const regStylePrefix = [styleNorm || DEFAULT_WAI_STYLE_PREFIX, loraTriggers].filter(Boolean).join(', ');
       regionalCharacterPrompts = activeNames.map((name, idx) => ({
         name,
         spatialSlot: inferCharacterSpatialSlot(name, idx, activeNames.length, rawPlacements, layoutNorm, isContact),
-        prompt: charTagClauses[idx],
+        prompt: [regStylePrefix, charTagClauses[idx]].filter(Boolean).join(', '),
       }));
     }
 
@@ -5384,10 +5453,21 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       height = 832;
     }
   } else if (isWai) {
-    // SDXL native 1MP vertical buckets keep WAI-Illustrious-SDXL v17 sharp without stretched limb or multi-head artifacts
-    if (isHorizontalIntimate || activeNames.length >= 4) {
-      width = 896;
-      height = 1152;
+    // SDXL native ~1MP buckets: give multi-character scenes proper horizontal width so regional conditioning & masked IP-Adapter get natural proportions instead of cramped 416px slivers
+    if (activeNames.length >= 4) {
+      width = 1344;
+      height = 768;
+    } else if (activeNames.length === 3) {
+      width = 1216;
+      height = 832;
+    } else if (activeNames.length === 2) {
+      if (shot === 'wide' || isHorizontalIntimate) {
+        width = 1152;
+        height = 896;
+      } else {
+        width = 1024;
+        height = 1024;
+      }
     } else {
       width = 832;
       height = 1216;
@@ -5514,10 +5594,10 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     refGuidance: isExplicitIntimate ? Math.min(cfg.refGuidanceModified, 1.9) : (anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact),
     refStrength: isExplicitIntimate ? Math.min(cfg.refStrengthModified, 0.54) : (anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact),
     ipAdapterWeight: isExplicitIntimate
-      ? Math.min(0.38, Number(cfg?.ipAdapterWeightScene ?? 0.50))
+      ? Math.min(0.56, Number(cfg?.ipAdapterWeightScene ?? 0.68))
       : anyModified
-        ? Math.min(0.45, Number(cfg?.ipAdapterWeightScene ?? 0.50))
-        : Number(cfg?.ipAdapterWeightScene ?? 0.50),
+        ? Math.min(0.62, Number(cfg?.ipAdapterWeightScene ?? 0.68))
+        : Number(cfg?.ipAdapterWeightScene ?? 0.68),
     isDirectEdit: false,
     loraScope: 'scene',
     promptBreakdown,
@@ -5530,11 +5610,11 @@ function computeIpAdapterRegionBox(entry, idx, total, width, height, interaction
   const isContact = interactionMode === 'unified_contact';
 
   if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
-    const overlapY = Math.round(height * 0.14);
+    const overlapY = Math.round(height * 0.10);
     if (slotHint === 'top') {
-      return { x: 0, y: 0, w: width, h: Math.min(height, Math.round(height * 0.56) + overlapY) };
+      return { x: 0, y: 0, w: width, h: Math.min(height, Math.round(height * 0.54) + overlapY) };
     }
-    const yStart = Math.max(0, Math.round(height * 0.44) - overlapY);
+    const yStart = Math.max(0, Math.round(height * 0.46) - overlapY);
     return { x: 0, y: yStart, w: width, h: height - yStart };
   }
 
@@ -5544,7 +5624,7 @@ function computeIpAdapterRegionBox(entry, idx, total, width, height, interaction
   else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
 
   const sliceW = Math.floor(width / safeTotal);
-  const overlapRatio = isContact ? 0.18 : 0.10;
+  const overlapRatio = isContact ? 0.10 : 0.0;
   const padX = Math.round(sliceW * overlapRatio);
   const x0 = Math.max(0, col * sliceW - padX);
   const x1 = col === safeTotal - 1 ? width : Math.min(width, (col + 1) * sliceW + padX);
@@ -5583,6 +5663,11 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       caps?.clipVisionMatched !== false &&
       caps?.ipAdapterVisionCompatible !== false
     );
+    if (rawEntries.length > 0 && !useIpAdapter) {
+      console.warn(
+        `[WAI IP-Adapter SKIPPED] refs=${rawEntries.length} useIpAdapterCfg=${cfg.useIpAdapter !== false} hasIpAdapter=${caps?.hasIpAdapter} ipAdapterMatched=${caps?.ipAdapterMatched} clipVisionMatched=${caps?.clipVisionMatched} visionCompatible=${caps?.ipAdapterVisionCompatible}`
+      );
+    }
     const refsSlice = rawEntries.slice(0, 4);
 
     const waiDefaultSteps = 28;
@@ -5700,14 +5785,39 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     const regionalPrompts = Array.isArray(compiled.regionalCharacterPrompts)
       ? compiled.regionalCharacterPrompts.filter((r) => r && r.prompt)
       : [];
-    const totalSpatialSlots = Math.max(refsSlice.length, regionalPrompts.length);
+
+    // Build a unified ordered roster keyed by character name so ConditioningSetMask and IPAdapterAdvanced.attn_mask
+    // ALWAYS share the exact same spatial mask even if refsSlice is a subset or in a different order.
+    const slotRoster = [];
+    const seenRosterNames = new Set();
+    for (const r of regionalPrompts) {
+      const key = String(r.name || '').trim() || `slot_${slotRoster.length}`;
+      if (!seenRosterNames.has(key)) {
+        seenRosterNames.add(key);
+        slotRoster.push({ name: key, spatialSlot: r.spatialSlot || '' });
+      }
+    }
+    for (const ref of refsSlice) {
+      const key = String(ref.name || '').trim() || `slot_${slotRoster.length}`;
+      if (!seenRosterNames.has(key)) {
+        seenRosterNames.add(key);
+        slotRoster.push({ name: key, spatialSlot: ref.spatialSlot || '' });
+      } else if (ref.spatialSlot) {
+        const existing = slotRoster.find((s) => s.name === key);
+        if (existing && !existing.spatialSlot) existing.spatialSlot = ref.spatialSlot;
+      }
+    }
+
+    const totalSpatialSlots = slotRoster.length;
     const canSpatialMask = totalSpatialSlots >= 2 && caps?.hasMaskNodes !== false;
     const spatialMaskSockets = [];
-    let nextId = 20;
+    const maskByCharName = new Map();
+    const isContactMode = (compiled.interactionMode || 'separate') === 'unified_contact';
+    let nextMaskId = 300;
 
     if (canSpatialMask) {
       for (let idx = 0; idx < totalSpatialSlots; idx++) {
-        const slotEntry = refsSlice[idx] || regionalPrompts[idx] || { spatialSlot: idx === 0 ? 'left' : 'right' };
+        const slotEntry = slotRoster[idx] || { name: `slot_${idx}`, spatialSlot: idx === 0 ? 'left' : 'right' };
         const box = computeIpAdapterRegionBox(
           slotEntry,
           idx,
@@ -5716,9 +5826,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           compiled.height,
           compiled.interactionMode || 'separate'
         );
-        const bgMaskId = String(nextId++);
-        const regionMaskId = String(nextId++);
-        const compMaskId = String(nextId++);
+        const bgMaskId = String(nextMaskId++);
+        const regionMaskId = String(nextMaskId++);
+        const compMaskId = String(nextMaskId++);
         graph[bgMaskId] = {
           class_type: 'SolidMask',
           inputs: { value: 0.0, width: compiled.width, height: compiled.height },
@@ -5729,17 +5839,18 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         };
         let sourceRegionSocket = [regionMaskId, 0];
         if (caps?.hasFeatherMask !== false) {
-          const featherId = String(nextId++);
-          const maxHorizFeather = Math.max(0, Math.floor(box.w / 4));
-          const maxVertFeather = Math.max(0, Math.floor(box.h / 4));
+          const featherId = String(nextMaskId++);
+          const horizFeather = isContactMode ? 32 : 24;
+          const maxHorizFeather = Math.max(0, Math.floor(box.w / 6));
+          const maxVertFeather = Math.max(0, Math.floor(box.h / 6));
           graph[featherId] = {
             class_type: 'FeatherMask',
             inputs: {
               mask: sourceRegionSocket,
-              left: box.x > 0 ? Math.min(48, maxHorizFeather) : 0,
-              top: box.y > 0 ? Math.min(32, maxVertFeather) : 0,
-              right: box.x + box.w < compiled.width ? Math.min(48, maxHorizFeather) : 0,
-              bottom: box.y + box.h < compiled.height ? Math.min(32, maxVertFeather) : 0,
+              left: box.x > 0 ? Math.min(horizFeather, maxHorizFeather) : 0,
+              top: box.y > 0 ? Math.min(24, maxVertFeather) : 0,
+              right: box.x + box.w < compiled.width ? Math.min(horizFeather, maxHorizFeather) : 0,
+              bottom: box.y + box.h < compiled.height ? Math.min(24, maxVertFeather) : 0,
             },
           };
           sourceRegionSocket = [featherId, 0];
@@ -5754,12 +5865,14 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             operation: 'add',
           },
         };
-        spatialMaskSockets.push([compMaskId, 0]);
+        const maskSocket = [compMaskId, 0];
+        spatialMaskSockets.push(maskSocket);
+        maskByCharName.set(slotEntry.name, maskSocket);
       }
     }
 
-    if (regionalPrompts.length >= 2) {
-      let nextRegionalId = 120;
+    if (regionalPrompts.length >= 2 && caps?.hasRegionalCondNodes !== false) {
+      let nextRegionalId = 200;
       regionalPrompts.forEach((regChar, idx) => {
         const regEncId = String(nextRegionalId++);
         graph[regEncId] = {
@@ -5770,7 +5883,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           },
         };
         let regCondOut = [regEncId, 0];
-        const maskSock = spatialMaskSockets[idx];
+        const maskSock = maskByCharName.get(String(regChar.name || '').trim()) || spatialMaskSockets[idx];
         if (maskSock) {
           const maskCondId = String(nextRegionalId++);
           graph[maskCondId] = {
@@ -5778,7 +5891,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
             inputs: {
               conditioning: regCondOut,
               mask: maskSock,
-              strength: 1.0,
+              strength: 1.3,
               set_cond_area: 'default',
             },
           };
@@ -5806,45 +5919,144 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         inputs: { clip_name: resolvedClipVision },
       };
 
-      const weightType = cfg.ipAdapterWeightType || 'ease out';
-      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.80) || 0.80));
-      const baseSoloWeight = Math.max(0.25, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.60) || 0.60));
-      const baseSceneWeight = Math.max(0.25, Math.min(0.85, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50) || 0.50));
-      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.48) : Math.min(baseSceneWeight, 0.42);
+      const weightType = cfg.ipAdapterWeightType || 'weak input';
+      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.86) || 0.86));
+      const baseSoloWeight = Math.max(0.35, Math.min(0.95, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.78) || 0.78));
+      const baseSceneWeight = Math.max(0.35, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.68) || 0.68));
+      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.66) : Math.min(baseSceneWeight, 0.58);
+      const canHeadCrop = caps?.hasImageCrop !== false && caps?.hasImageScale !== false;
+      const canDualBatch = canHeadCrop && caps?.hasImageBatch !== false;
+      let nextIpId = 400;
 
       refsSlice.forEach((entry, idx) => {
-        const loadId = String(nextId++);
+        const loadId = String(nextIpId++);
         graph[loadId] = {
           class_type: 'LoadImage',
           inputs: { image: entry.bodyRef },
         };
 
+        const isTryOnFromBody = Boolean(compiled.isOutfitTryOn && entry.sourceType === 'body_ref');
         let imageSocket = [loadId, 0];
-        if (caps?.hasPrepClipVision !== false) {
-          const prepId = String(nextId++);
-          // Virtual try-on from nude body_sheet crops to upper body/head so bare torso/hips aren't pulled in, while full-body outfit/scene refs preserve head-to-toe details via pad.
-          const cropMode = compiled.isOutfitTryOn && entry.sourceType === 'body_ref' ? 'top' : 'pad';
+        let combineEmbedsMode = 'concat';
+
+        // Helper: isolate top-center 39.5% head/face/hair/ears cleanly at full native resolution (zero bare torso/breasts, ~25 CLIP-ViT-H patches on face!)
+        const buildHeadCrop512 = () => {
+          const scalePortraitId = String(nextIpId++);
+          const cropHeadId = String(nextIpId++);
+          const scaleHeadSqId = String(nextIpId++);
+          graph[scalePortraitId] = {
+            class_type: 'ImageScale',
+            inputs: {
+              image: [loadId, 0],
+              upscale_method: 'lanczos',
+              width: 512,
+              height: 768,
+              crop: 'center',
+            },
+          };
+          graph[cropHeadId] = {
+            class_type: 'ImageCrop',
+            inputs: {
+              image: [scalePortraitId, 0],
+              width: 304,
+              height: 304,
+              x: 104,
+              y: 0,
+            },
+          };
+          graph[scaleHeadSqId] = {
+            class_type: 'ImageScale',
+            inputs: {
+              image: [cropHeadId, 0],
+              upscale_method: 'lanczos',
+              width: 512,
+              height: 512,
+              crop: 'disabled',
+            },
+          };
+          return [scaleHeadSqId, 0];
+        };
+
+        if (isTryOnFromBody) {
+          if (canHeadCrop) {
+            imageSocket = buildHeadCrop512();
+          } else if (caps?.hasPrepClipVision !== false) {
+            const prepId = String(nextIpId++);
+            graph[prepId] = {
+              class_type: 'PrepImageForCLIPVision',
+              inputs: {
+                image: [loadId, 0],
+                interpolation: 'LANCZOS',
+                crop_position: 'top',
+                sharpening: 0.0,
+              },
+            };
+            imageSocket = [prepId, 0];
+          }
+        } else if (canDualBatch) {
+          // Dual-view IP-Adapter batch for scenes & dressed refs: View 1 = crisp head/face/hair crop, View 2 = full-body padded outfit -> norm average!
+          const headSock = buildHeadCrop512();
+          let fullRawSock = [loadId, 0];
+          if (caps?.hasPrepClipVision !== false) {
+            const prepFullId = String(nextIpId++);
+            graph[prepFullId] = {
+              class_type: 'PrepImageForCLIPVision',
+              inputs: {
+                image: fullRawSock,
+                interpolation: 'LANCZOS',
+                crop_position: 'pad',
+                sharpening: 0.0,
+              },
+            };
+            fullRawSock = [prepFullId, 0];
+          }
+          const scaleFullSqId = String(nextIpId++);
+          graph[scaleFullSqId] = {
+            class_type: 'ImageScale',
+            inputs: {
+              image: fullRawSock,
+              upscale_method: 'lanczos',
+              width: 512,
+              height: 512,
+              crop: 'disabled',
+            },
+          };
+          const batchId = String(nextIpId++);
+          graph[batchId] = {
+            class_type: 'ImageBatch',
+            inputs: {
+              image1: headSock,
+              image2: [scaleFullSqId, 0],
+            },
+          };
+          imageSocket = [batchId, 0];
+          combineEmbedsMode = 'norm average';
+        } else if (caps?.hasPrepClipVision !== false) {
+          const prepId = String(nextIpId++);
           graph[prepId] = {
             class_type: 'PrepImageForCLIPVision',
             inputs: {
               image: imageSocket,
               interpolation: 'LANCZOS',
-              crop_position: cropMode,
+              crop_position: 'pad',
               sharpening: 0.0,
             },
           };
           imageSocket = [prepId, 0];
         }
 
-        const attnMaskSocket = spatialMaskSockets[idx] || null;
+        const attnMaskSocket = canSpatialMask
+          ? (maskByCharName.get(String(entry.name || '').trim()) || spatialMaskSockets[idx] || null)
+          : null;
 
-        const ipaId = String(nextId++);
-        const isTryOnFromBody = Boolean(compiled.isOutfitTryOn && entry.sourceType === 'body_ref');
-        const effectiveIpWeight = compiled.isOutfitTryOn || compiled.isBodySheet
-          ? baseSoloWeight
-          : (refsSlice.length === 1 ? baseSceneWeight : multiScale);
+        const ipaId = String(nextIpId++);
+        const effectiveIpWeight = isTryOnFromBody
+          ? Math.max(0.76, baseSoloWeight)
+          : (compiled.isOutfitTryOn || compiled.isBodySheet)
+            ? baseSoloWeight
+            : (refsSlice.length === 1 ? baseSceneWeight : multiScale);
         const effectiveIpEnd = isTryOnFromBody
-          ? Math.min(defaultEndAt, 0.82)
+          ? Math.max(defaultEndAt, 0.88)
           : defaultEndAt;
         const ipaInputs = {
           model: modelOut,
@@ -5852,11 +6064,11 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
           clip_vision: ['14', 0],
           image: imageSocket,
           weight: effectiveIpWeight,
-          weight_type: isTryOnFromBody ? 'linear' : weightType,
-          combine_embeds: 'concat',
+          weight_type: isTryOnFromBody ? 'weak input' : weightType,
+          combine_embeds: combineEmbedsMode,
           start_at: 0.0,
           end_at: effectiveIpEnd,
-          embeds_scaling: isTryOnFromBody ? 'V only' : 'K+V w/ C penalty',
+          embeds_scaling: 'K+V w/ C penalty',
         };
         if (attnMaskSocket) {
           ipaInputs.attn_mask = attnMaskSocket;
@@ -6699,8 +6911,10 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         const nextVer = (outfit.version || 0) + 1;
         const outfitFilename = `${safeChat}_${safeChar}_${safeOutfitId}_v${nextVer}.png`;
         const outfitTraceGroup = `grp_${Date.now()}_outfit_${safeChar}_v${nextVer}`;
-        // Share the exact same character identity seed between body_sheet and outfit_sheet so SDXL initial noise + IP-Adapter top crop locks the character's exact face, hairstyle, and proportions!
-        const outfitSeedBase = charIdentitySeed + (nextVer - 1) * 31;
+        // Share the exact same seed as the current body_sheet version so SDXL initial noise + IP-Adapter head crop locks the character's exact face, hairstyle, and proportions!
+        const bodyVerOffset = Math.max(0, (c.body_sheet?.version || 1) - 1);
+        const outfitSeedBase = charIdentitySeed + bodyVerOffset * 31;
+        outfit.skip_prev_ref = false;
 
         let finalOutfitBuf = null;
         const maxOutfitAttempts = cfg.qcEnabled ? 2 : 1;
@@ -8936,6 +9150,13 @@ const server = http.createServer(async (req, res) => {
           }
           charObj.body_sheet.needs_regen = true;
           charObj.body_sheet.skip_prev_ref = body.skipPrevRef !== false;
+          // Also flag active outfit to re-dress cleanly on top of the newly regenerated body_sheet
+          if (charObj.active_outfit_id && charObj.wardrobe?.[charObj.active_outfit_id]) {
+            const activeOutfit = charObj.wardrobe[charObj.active_outfit_id];
+            activeOutfit.needs_regen = true;
+            activeOutfit.skip_prev_ref = true;
+            activeOutfit.base_image_file = null;
+          }
 
           await unloadLmStudioModels(liveCfg);
           const caps = await detectComfyCapabilities(liveCfg);
@@ -8991,6 +9212,11 @@ const server = http.createServer(async (req, res) => {
           charObj.is_nude = false;
           charObj.wear = [...outfit.pieces];
           outfit.needs_regen = true;
+          // Unless we are editing an existing outfit with damage/wetness condition tags, re-anchor fresh to body_sheet instead of an old mismatched outfit card!
+          if (!Array.isArray(outfit.condition_tags) || outfit.condition_tags.length === 0) {
+            outfit.skip_prev_ref = true;
+            outfit.base_image_file = null;
+          }
 
           await unloadLmStudioModels(liveCfg);
           const caps = await detectComfyCapabilities(liveCfg);

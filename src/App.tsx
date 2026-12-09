@@ -2691,10 +2691,10 @@ export default function App() {
                       useIpAdapter: savedWai?.useIpAdapter ?? true,
                       ipAdapterName: savedWai?.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors',
                       clipVisionName: savedWai?.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
-                      ipAdapterWeight: savedWai?.ipAdapterWeight ?? 0.60,
-                      ipAdapterWeightScene: savedWai?.ipAdapterWeightScene ?? 0.50,
-                      ipAdapterWeightType: savedWai?.ipAdapterWeightType || 'ease out',
-                      ipAdapterEndAt: savedWai?.ipAdapterEndAt ?? 0.80,
+                      ipAdapterWeight: savedWai?.ipAdapterWeight ?? 0.78,
+                      ipAdapterWeightScene: savedWai?.ipAdapterWeightScene ?? 0.68,
+                      ipAdapterWeightType: savedWai?.ipAdapterWeightType || 'weak input',
+                      ipAdapterEndAt: savedWai?.ipAdapterEndAt ?? 0.86,
                       steps: savedWai?.steps ?? 28,
                       refSheetSteps: savedWai?.refSheetSteps ?? 28,
                       cfg: savedWai?.cfg ?? 5.5,
@@ -3036,7 +3036,7 @@ export default function App() {
                           step="0.05"
                           min={0.1}
                           max={1.0}
-                          value={config.ipAdapterWeight ?? 0.60}
+                          value={config.ipAdapterWeight ?? 0.78}
                           onChange={(e) => setConfig({ ...config, ipAdapterWeight: Number(e.target.value) })}
                           className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                         />
@@ -3048,7 +3048,7 @@ export default function App() {
                           step="0.05"
                           min={0.1}
                           max={1.0}
-                          value={config.ipAdapterWeightScene ?? 0.50}
+                          value={config.ipAdapterWeightScene ?? 0.68}
                           onChange={(e) => setConfig({ ...config, ipAdapterWeightScene: Number(e.target.value) })}
                           className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                         />
@@ -3056,14 +3056,15 @@ export default function App() {
                       <div className="space-y-1">
                         <label className="text-slate-400">Weight Type</label>
                         <select
-                          value={config.ipAdapterWeightType || 'ease out'}
+                          value={config.ipAdapterWeightType || 'weak input'}
                           onChange={(e) => setConfig({ ...config, ipAdapterWeightType: e.target.value })}
                           className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-white"
                         >
-                          <option value="ease out">ease out (Önerilen · Yüz/Kıyafet)</option>
+                          <option value="weak input">weak input (Önerilen · Yüz/Kıyafet + Serbest Poz)</option>
+                          <option value="ease in">ease in (Güçlü Yüz/Kıyafet)</option>
                           <option value="ease in-out">ease in-out</option>
                           <option value="linear">linear</option>
-                          <option value="weak input">weak input</option>
+                          <option value="ease out">ease out (Poz Kopyalar)</option>
                           <option value="style transfer">style transfer</option>
                         </select>
                       </div>
@@ -3074,7 +3075,7 @@ export default function App() {
                           step="0.05"
                           min={0.3}
                           max={1.0}
-                          value={config.ipAdapterEndAt ?? 0.80}
+                          value={config.ipAdapterEndAt ?? 0.86}
                           onChange={(e) => setConfig({ ...config, ipAdapterEndAt: Number(e.target.value) })}
                           className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
                         />
