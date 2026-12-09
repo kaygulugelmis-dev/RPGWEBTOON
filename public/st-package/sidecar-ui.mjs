@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası & Krea 2 Motor Paneli (http://127.0.0.1:3847/vault)
- * v7.0.0 — Saf Krea 2 Görsel Motoru & Yerel Referans Sistemi
+ * v7.0.1 — Saf Krea 2 Görsel Motoru & Yerel Referans Sistemi
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -64,7 +64,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.0.0</span>
+    <span class="tag ok" id="hdrVersion">v7.0.1</span>
     <span class="tag" id="hdrJob">Hazır</span>
   </div>
   <div class="row">
@@ -131,7 +131,7 @@ async function api(url, opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.0.0' })),
+    api('/health').catch(() => ({ version: '7.0.1' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),

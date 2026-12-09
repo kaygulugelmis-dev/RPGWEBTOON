@@ -42,7 +42,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.0.0',
+      version: '7.0.1',
       releasedAt: '2026-12-09',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',

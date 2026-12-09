@@ -79,7 +79,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.0.0');
+  return (cachedPackageVersion = '7.0.1');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();

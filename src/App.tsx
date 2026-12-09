@@ -103,7 +103,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v7.0.0 (Krea 2)',
+    role: 'Tek Tıkla Windows Kurulum CMD v7.0.1 (Krea 2)',
     changed: true,
   },
   {
@@ -127,7 +127,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v7.0.0 (Krea 2 Teşhis, BF16 Kontrolü & AI Kanıt Paketi · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v7.0.1 (Krea 2 Teşhis, BF16 Kontrolü & AI Kanıt Paketi · :3848)',
     changed: true,
   },
   {
@@ -135,7 +135,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v7.0.0 (Saf Krea 2 + TextEncodeKrea2Reference + Reference LoRA · :3847)',
+    role: 'Yerel Sidecar v7.0.1 (Saf Krea 2 + TextEncodeKrea2Reference + Reference LoRA · :3847)',
     changed: true,
   },
   {
@@ -143,7 +143,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Web Kasa & Krea 2 Motor Ayarları Arayüzü v7.0.0 (:3847)',
+    role: 'Sidecar Canlı Web Kasa & Krea 2 Motor Ayarları Arayüzü v7.0.1 (:3847)',
     changed: true,
   },
   {
@@ -175,7 +175,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.0.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.0.1 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -199,7 +199,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v7.0.0 (LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v7.0.1 (LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -207,7 +207,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v7.0.0',
+    role: 'Eklenti Bildirimi v7.0.1',
     changed: true,
   },
   {
@@ -427,7 +427,7 @@ const SAMPLE_TURNS: Array<{ id: string; label: string; delta: Pass2Delta }> = [
 function buildPsInstallScript(stRoot: string): string {
   const root = stRoot.replace(/\\+$/, '');
   const lines = [
-    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v7.0.0-paket"`,
+    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v7.0.1-paket"`,
     `$stRoot = "${root}"`,
     `$backup = "$stRoot\\_yedek_$(Get-Date -Format 'yyyyMMdd_HHmmss')"`,
     `New-Item -ItemType Directory -Force -Path $backup, "$stRoot\\sidecar", "$stRoot\\public\\scripts\\extensions\\third-party\\state-img-injector" | Out-Null`,
@@ -982,7 +982,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v7.0.0-paket.zip';
+      a.download = 'webtoon-rpg-v7.0.1-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1221,7 +1221,7 @@ export default function App() {
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v7.0.0 · Krea 2)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v7.0.1 · Krea 2)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -1238,7 +1238,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v7.0.0 Saf Krea 2 Görsel Motoru · Qwen3-VL 4B BF16 · krea2_identity_edit_v2 Karakter Tutarlılığı · Unified Launcher (:3848)
+                  v7.0.1 Saf Krea 2 Görsel Motoru · Qwen3-VL 4B BF16 · krea2_identity_edit_v2 Karakter Tutarlılığı · Unified Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Krea 2 Tur Simülatörü
@@ -1469,7 +1469,7 @@ export default function App() {
                       ✓ Entegre Token Aktif
                     </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v7.0.0
+                      v7.0.1
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1525,7 +1525,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v7.0.0 — Saf Krea 2 Görsel Motoru & Referans Sistemi"
+                      placeholder="Release v7.0.1 — Parçalı kıyafet & normal sahne prompt düzeltmeleri"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1546,7 +1546,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v7.0.0)
+                          GitHub&apos;a Pushla (v7.0.1)
                         </>
                       )}
                     </button>

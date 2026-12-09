@@ -797,7 +797,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.0.0 (Saf Krea 2 Gorsel Motoru & Referans Sistemi) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v7.0.1 (Saf Krea 2 Gorsel Motoru & Referans Sistemi) — Hizli Baslangic',
       '================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -824,7 +824,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.0.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.0.1-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -851,15 +851,20 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.0.0';
+      let pkgVersion = '7.0.1';
+      let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
+        if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.0.0
+        // default 7.0.1
       }
 
-      const commitMessage = customMessage || `Release v${pkgVersion} — Saf Krea 2 Gorsel Motoru & Referans Sistemi`;
+      const defaultSummary = pkgNotes
+        ? pkgNotes.replace(new RegExp(`^v?${pkgVersion.replace(/\./g, '\\.')}[:\\s—-]+`, 'i'), '').slice(0, 140)
+        : 'Saf Krea 2 Gorsel Motoru & Referans Sistemi';
+      const commitMessage = customMessage || `Release v${pkgVersion} — ${defaultSummary}`;
 
       const packageFileNames = [
         'tek_tikla_kurulum.cmd',
