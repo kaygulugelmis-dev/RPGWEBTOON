@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Webtoon RPG Orkestrator v6.0 - Tek Tikla Kurulum
+title Webtoon RPG Orkestrator v6.15.0 - Tek Tikla Kurulum
 
 set "SRC_DIR=%~dp0"
 if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
@@ -37,7 +37,7 @@ set "BACKUP_DIR=%ST_ROOT%\_yedek_%TS%"
 
 echo.
 echo ============================================================
-echo   Webtoon RPG Orkestrator v6.0 - Tek Tikla Kurulum
+echo   Webtoon RPG Orkestrator v6.15.0 - Tek Tikla Kurulum
 echo ============================================================
 echo Kaynak Klasor : "%SRC_DIR%"
 echo Hedef Klasor  : "%ST_ROOT%"
@@ -64,6 +64,7 @@ call :InstallFile ".gitignore" "sidecar\.gitignore"
 call :InstallFile "github_yayinla.cmd" "sidecar\github_yayinla.cmd"
 call :InstallFile "RPG.json" "sidecar\RPG.json"
 call :InstallFile "Default.json" "sidecar\Default.json"
+call :InstallFile "wai_illustrious.json" "sidecar\wai_illustrious.json"
 call :InstallFile "qwen21.json" "sidecar\qwen21.json"
 call :InstallFile "anima.json" "sidecar\anima.json"
 call :InstallFile "settings.json" "sidecar\settings.json"

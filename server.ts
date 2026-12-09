@@ -13,12 +13,18 @@ import {
   computeOutfitSignature,
   createEmptyRegistry,
   DEFAULT_ENGINE_CONFIG,
+  DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_STYLE_PREFIX,
+  DEFAULT_WAI_NEGATIVE_PROMPT,
+  DEFAULT_WAI_STYLE_PREFIX,
   isLegacyStylePrefix,
+  normalizeActiveLoras,
   normalizeAnimaFragment,
   normalizeCharacterRecord,
   slugifyId,
   type CharacterRecord,
   type EngineConfig,
+  type EngineMode,
   type Pass2ExtractionResult,
   type RpRegistry,
 } from './src/shared/rpgEngine.ts';
@@ -77,15 +83,50 @@ function ensureDb(): OrchestratorDb {
         }
       : { ...DEFAULT_ENGINE_CONFIG, ...rawCfg };
 
-    if (mergedConfig.engineMode !== 'anima' && mergedConfig.engineMode !== 'qwen21_omni') {
+    if (mergedConfig.engineMode !== 'wai_illustrious_v17' && mergedConfig.engineMode !== 'qwen21_omni' && mergedConfig.engineMode !== 'anima') {
       mergedConfig.engineMode = DEFAULT_ENGINE_CONFIG.engineMode;
     }
-    const hasCustomConfig = Boolean((rawCfg as Record<string, unknown>).userCustomizedConfig);
+    const rawRec = rawCfg as Record<string, unknown>;
+    if (!rawRec.engineMigratedWaiV6150) {
+      mergedConfig.engineProfiles = {
+        ...DEFAULT_ENGINE_CONFIG.engineProfiles,
+        ...(mergedConfig.engineProfiles || {}),
+        qwen21_omni: {
+          ...(DEFAULT_ENGINE_CONFIG.engineProfiles?.qwen21_omni || {}),
+          unetName: mergedConfig.unetName,
+          clipName: mergedConfig.clipName,
+          vaeName: mergedConfig.vaeName,
+          useTurboLora: mergedConfig.useTurboLora,
+          turboLoraName: mergedConfig.turboLoraName,
+          auraFlowShift: mergedConfig.auraFlowShift,
+          steps: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.steps : 30,
+          refSheetSteps: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.refSheetSteps : 24,
+          cfg: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.cfg : 3.6,
+          samplerName: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.samplerName : 'euler',
+          scheduler: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.scheduler : 'simple',
+          stylePrefix: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.stylePrefix : DEFAULT_STYLE_PREFIX,
+          negativePrompt: rawCfg.engineMode === 'qwen21_omni' ? mergedConfig.negativePrompt : DEFAULT_NEGATIVE_PROMPT,
+        },
+      };
+      if (rawCfg.engineMode === 'qwen21_omni' || !rawCfg.engineMode) {
+        mergedConfig.engineMode = 'wai_illustrious_v17';
+        mergedConfig.useTurboLora = false;
+        mergedConfig.steps = DEFAULT_ENGINE_CONFIG.steps;
+        mergedConfig.refSheetSteps = DEFAULT_ENGINE_CONFIG.refSheetSteps;
+        mergedConfig.cfg = DEFAULT_ENGINE_CONFIG.cfg;
+        mergedConfig.samplerName = DEFAULT_ENGINE_CONFIG.samplerName;
+        mergedConfig.scheduler = DEFAULT_ENGINE_CONFIG.scheduler;
+        mergedConfig.stylePrefix = DEFAULT_WAI_STYLE_PREFIX;
+        mergedConfig.negativePrompt = DEFAULT_WAI_NEGATIVE_PROMPT;
+      }
+      (mergedConfig as unknown as Record<string, unknown>).engineMigratedWaiV6150 = true;
+    }
+    const hasCustomConfig = Boolean(rawRec.userCustomizedConfig);
     if (!hasCustomConfig && isLegacyStylePrefix(mergedConfig.stylePrefix)) {
-      mergedConfig.stylePrefix = DEFAULT_ENGINE_CONFIG.stylePrefix;
+      mergedConfig.stylePrefix = mergedConfig.engineMode === 'wai_illustrious_v17' ? DEFAULT_WAI_STYLE_PREFIX : DEFAULT_STYLE_PREFIX;
     }
     if (!hasCustomConfig && !String(mergedConfig.negativePrompt || '').trim()) {
-      mergedConfig.negativePrompt = DEFAULT_ENGINE_CONFIG.negativePrompt;
+      mergedConfig.negativePrompt = mergedConfig.engineMode === 'wai_illustrious_v17' ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT;
     }
     if (!Number.isFinite(mergedConfig.refSheetSteps) || mergedConfig.refSheetSteps < 4) {
       mergedConfig.refSheetSteps = DEFAULT_ENGINE_CONFIG.refSheetSteps;
@@ -95,6 +136,15 @@ function ensureDb(): OrchestratorDb {
     }
     if (typeof mergedConfig.useTurboLora !== 'boolean') {
       mergedConfig.useTurboLora = DEFAULT_ENGINE_CONFIG.useTurboLora;
+    }
+    mergedConfig.activeLoras = normalizeActiveLoras(mergedConfig.activeLoras);
+    if (mergedConfig.engineProfiles && typeof mergedConfig.engineProfiles === 'object') {
+      for (const modeKey of ['wai_illustrious_v17', 'qwen21_omni', 'anima'] as const) {
+        const prof = mergedConfig.engineProfiles[modeKey];
+        if (prof) {
+          prof.activeLoras = normalizeActiveLoras(prof.activeLoras);
+        }
+      }
     }
 
     const normalizedRegs: Record<string, RpRegistry> = {};
@@ -281,24 +331,77 @@ async function startServer() {
       res.status(400).json({ error: 'Geçersiz ayar yükü' });
       return;
     }
-    const nextMode = incoming.engineMode === 'anima' ? 'anima' : incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : db.config.engineMode;
+    const prevMode: EngineMode = db.config.engineMode || 'wai_illustrious_v17';
+    const nextMode: EngineMode =
+      incoming.engineMode === 'wai_illustrious_v17' || incoming.engineMode === 'qwen21_omni' || incoming.engineMode === 'anima'
+        ? incoming.engineMode
+        : prevMode;
+    const prevProfiles = {
+      ...(DEFAULT_ENGINE_CONFIG.engineProfiles || {}),
+      ...(db.config.engineProfiles || {}),
+      ...(incoming.engineProfiles || {}),
+    };
+    prevProfiles[prevMode] = {
+      ...(prevProfiles[prevMode] || {}),
+      unetName: db.config.unetName,
+      clipName: db.config.clipName,
+      vaeName: db.config.vaeName,
+      checkpointName: db.config.checkpointName,
+      sdxlVaeName: db.config.sdxlVaeName,
+      clipSkip: db.config.clipSkip,
+      useIpAdapter: db.config.useIpAdapter,
+      ipAdapterName: db.config.ipAdapterName,
+      clipVisionName: db.config.clipVisionName,
+      ipAdapterWeight: db.config.ipAdapterWeight,
+      ipAdapterWeightScene: db.config.ipAdapterWeightScene,
+      ipAdapterWeightType: db.config.ipAdapterWeightType,
+      ipAdapterEndAt: db.config.ipAdapterEndAt,
+      useTurboLora: db.config.useTurboLora,
+      turboLoraName: db.config.turboLoraName,
+      auraFlowShift: db.config.auraFlowShift,
+      steps: db.config.steps,
+      refSheetSteps: db.config.refSheetSteps,
+      cfg: db.config.cfg,
+      samplerName: db.config.samplerName,
+      scheduler: db.config.scheduler,
+      stylePrefix: db.config.stylePrefix,
+      negativePrompt: db.config.negativePrompt,
+      activeLoras: normalizeActiveLoras(db.config.activeLoras ?? prevProfiles[prevMode]?.activeLoras),
+    };
+    const nextProfile = nextMode !== prevMode ? (prevProfiles[nextMode] || {}) : {};
+    const resolvedActiveLoras = Array.isArray(incoming.activeLoras)
+      ? normalizeActiveLoras(incoming.activeLoras)
+      : normalizeActiveLoras(nextMode !== prevMode ? nextProfile.activeLoras : db.config.activeLoras);
+    prevProfiles[nextMode] = {
+      ...(prevProfiles[nextMode] || {}),
+      activeLoras: resolvedActiveLoras,
+    };
     db.config = {
       ...db.config,
+      ...nextProfile,
       ...incoming,
       engineMode: nextMode,
-      useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : db.config.useTurboLora,
-      auraFlowShift: Math.max(1.0, Math.min(8.0, Number(incoming.auraFlowShift ?? db.config.auraFlowShift) || DEFAULT_ENGINE_CONFIG.auraFlowShift)),
-      steps: Math.max(4, Math.min(60, Number(incoming.steps ?? db.config.steps) || DEFAULT_ENGINE_CONFIG.steps)),
-      refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? db.config.refSheetSteps) || DEFAULT_ENGINE_CONFIG.refSheetSteps)),
-      cfg: Math.max(1.0, Math.min(10, Number(incoming.cfg ?? db.config.cfg) || DEFAULT_ENGINE_CONFIG.cfg)),
+      engineProfiles: prevProfiles,
+      activeLoras: resolvedActiveLoras,
+      useIpAdapter: typeof incoming.useIpAdapter === 'boolean' ? incoming.useIpAdapter : (nextProfile.useIpAdapter ?? db.config.useIpAdapter),
+      clipSkip: Math.max(-12, Math.min(-1, Math.round(Number(incoming.clipSkip ?? nextProfile.clipSkip ?? db.config.clipSkip ?? -2)))),
+      ipAdapterWeight: Math.max(0.1, Math.min(1.2, Number(incoming.ipAdapterWeight ?? nextProfile.ipAdapterWeight ?? db.config.ipAdapterWeight ?? 0.60))),
+      ipAdapterWeightScene: Math.max(0.1, Math.min(1.2, Number(incoming.ipAdapterWeightScene ?? nextProfile.ipAdapterWeightScene ?? db.config.ipAdapterWeightScene ?? 0.50))),
+      ipAdapterEndAt: Math.max(0.3, Math.min(1.0, Number(incoming.ipAdapterEndAt ?? nextProfile.ipAdapterEndAt ?? db.config.ipAdapterEndAt ?? 0.80))),
+      useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(nextProfile.useTurboLora ?? db.config.useTurboLora),
+      auraFlowShift: Math.max(1.0, Math.min(8.0, Number(incoming.auraFlowShift ?? nextProfile.auraFlowShift ?? db.config.auraFlowShift) || DEFAULT_ENGINE_CONFIG.auraFlowShift)),
+      steps: Math.max(4, Math.min(60, Number(incoming.steps ?? nextProfile.steps ?? db.config.steps) || DEFAULT_ENGINE_CONFIG.steps)),
+      refSheetSteps: Math.max(4, Math.min(45, Number(incoming.refSheetSteps ?? nextProfile.refSheetSteps ?? db.config.refSheetSteps) || DEFAULT_ENGINE_CONFIG.refSheetSteps)),
+      cfg: Math.max(1.0, Math.min(10, Number(incoming.cfg ?? nextProfile.cfg ?? db.config.cfg) || DEFAULT_ENGINE_CONFIG.cfg)),
       refGuidanceIntact: Math.max(1, Math.min(10, Number(incoming.refGuidanceIntact ?? db.config.refGuidanceIntact) || DEFAULT_ENGINE_CONFIG.refGuidanceIntact)),
       refGuidanceModified: Math.max(1, Math.min(10, Number(incoming.refGuidanceModified ?? db.config.refGuidanceModified) || DEFAULT_ENGINE_CONFIG.refGuidanceModified)),
       refStrengthIntact: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthIntact ?? db.config.refStrengthIntact) || DEFAULT_ENGINE_CONFIG.refStrengthIntact)),
       refStrengthModified: Math.max(0.1, Math.min(1.5, Number(incoming.refStrengthModified ?? db.config.refStrengthModified) || DEFAULT_ENGINE_CONFIG.refStrengthModified)),
       refEnd: Math.max(0.2, Math.min(1.0, Number(incoming.refEnd ?? db.config.refEnd) || DEFAULT_ENGINE_CONFIG.refEnd)),
-      ...({ userCustomizedConfig: true } as Record<string, unknown>),
+      ...({ userCustomizedConfig: true, engineMigratedWaiV6150: true } as Record<string, unknown>),
     };
-    appendLog(db, 'Ayarlar', `Motor yapılandırması güncellendi (${db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1 Omni' : 'Anima v1.1'}).`);
+    const modeLabel = db.config.engineMode === 'wai_illustrious_v17' ? 'WAI-Illustrious-SDXL v17' : db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1 Omni' : 'Anima v1.1';
+    appendLog(db, 'Ayarlar', `Motor yapılandırması güncellendi (${modeLabel} · ${resolvedActiveLoras.filter((l) => l.enabled !== false).length} aktif LoRA).`);
     saveDb(db);
     res.json({ config: db.config });
   });
@@ -340,7 +443,7 @@ async function startServer() {
 
     reg.characters[safeName] = nextChar;
     db.registries[db.activeChatId] = reg;
-    appendLog(db, 'Karakter Kasası', `${safeName} v6.0 varlık kaydı güncellendi.`);
+    appendLog(db, 'Karakter Kasası', `${safeName} v6.15.0 varlık kaydı güncellendi.`);
     saveDb(db);
     res.json({ character: nextChar, registry: reg, injectionPreview: buildCurrentStateInjection(reg) });
   });
@@ -364,7 +467,7 @@ async function startServer() {
     charObj.ref_image = charObj.body_sheet.image_file;
 
     const promptSpec = buildBodySheetPrompt(charObj, db.config, charObj.body_sheet.version > 1 ? charObj.body_sheet.image_file : null);
-    appendLog(db, 'Vücut Sayfası', `${charObj.name} tam boy vücut referansı (768×1024) v${charObj.body_sheet.version} simüle edildi.`);
+    appendLog(db, 'Vücut Sayfası', `${charObj.name} tam boy vücut referansı (${promptSpec.width}×${promptSpec.height}) v${charObj.body_sheet.version} simüle edildi.`);
     saveDb(db);
     res.json({ character: charObj, registry: reg, promptSpec });
   });
@@ -533,7 +636,7 @@ async function startServer() {
         const promptSpec = buildBodySheetPrompt(c, db.config, hadPrev ? c.body_sheet.image_file : null);
         bodySheetPrompts.push({
           character: c.name,
-          reason: hadPrev ? 'Vücut izi/yarası eklendi (<image1> düzenleme)' : 'İlk çıplak tam boy referans (768×1024)',
+          reason: hadPrev ? 'Vücut izi/yarası eklendi (<image1> düzenleme)' : `İlk çıplak tam boy referans (${promptSpec.width}×${promptSpec.height})`,
           width: promptSpec.width,
           height: promptSpec.height,
           prompt: promptSpec.prompt,
@@ -582,8 +685,8 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v6.0',
-      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne (${db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1' : 'Anima'}) derlendi.`,
+      'Pass 2 v6.15.0',
+      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} sahne (${db.config.engineMode === 'wai_illustrious_v17' ? 'WAI-Illustrious v17' : db.config.engineMode === 'qwen21_omni' ? 'Qwen-Image-2.1' : 'Anima'}) derlendi.`,
       'ok',
       Date.now() - start
     );
@@ -608,8 +711,9 @@ async function startServer() {
 
   app.get('/api/diagnostics', async (_req, res) => {
     const db = ensureDb();
-    const [lm, comfyQwen21, comfyRef, comfyStitch, sidecar, launcher] = await Promise.all([
+    const [lm, comfyIpAdapter, comfyQwen21, comfyRef, comfyStitch, sidecar, launcher] = await Promise.all([
       probeService(`${db.config.lmStudioUrl}/api/v0/models`),
+      probeService(`${db.config.comfyUrl}/object_info/IPAdapterAdvanced`),
       probeService(`${db.config.comfyUrl}/object_info/TextEncodeQwenImage21`),
       probeService(`${db.config.comfyUrl}/object_info/AnimaRefAdapter`),
       probeService(`${db.config.comfyUrl}/object_info/ImageStitch`),
@@ -618,12 +722,84 @@ async function startServer() {
     ]);
     res.json({
       lmStudio: lm,
+      comfyIpAdapter,
       comfyQwen21,
       comfyUi: comfyRef,
       comfyImageStitch: comfyStitch,
       localSidecar: sidecar,
       localLauncher: launcher,
       checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/loras', async (req, res) => {
+    const db = ensureDb();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    // Try Sidecar first when running locally on the same machine
+    try {
+      const scCtrl = new AbortController();
+      const scTimer = setTimeout(() => scCtrl.abort(), 2200);
+      try {
+        const scRes = await fetch(`http://127.0.0.1:3847/v1/loras${forceRefresh ? '?refresh=1' : ''}`, {
+          signal: scCtrl.signal,
+        });
+        if (scRes.ok) {
+          const scData = (await scRes.json()) as Record<string, unknown>;
+          if (scData && scData.ok) {
+            res.json({
+              ...scData,
+              source: 'sidecar',
+              sidecarReachable: true,
+            });
+            return;
+          }
+        }
+      } finally {
+        clearTimeout(scTimer);
+      }
+    } catch {
+      // Sidecar unreachable; fall through to direct ComfyUI query
+    }
+
+    const extractComfyLoras = async (nodeClass: string): Promise<{ ok: boolean; loras: string[] }> => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2200);
+      try {
+        const r = await fetch(`${db.config.comfyUrl}/object_info/${nodeClass}`, { signal: ctrl.signal });
+        if (!r.ok) return { ok: false, loras: [] };
+        const json = (await r.json()) as Record<string, { input?: { required?: { lora_name?: unknown[] } } }>;
+        const rawList = json?.[nodeClass]?.input?.required?.lora_name?.[0];
+        return {
+          ok: true,
+          loras: Array.isArray(rawList) ? rawList.map((x) => String(x || '').trim()).filter(Boolean) : [],
+        };
+      } catch {
+        return { ok: false, loras: [] };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const [fullNode, modelOnlyNode] = await Promise.all([
+      extractComfyLoras('LoraLoader'),
+      extractComfyLoras('LoraLoaderModelOnly'),
+    ]);
+    const merged = Array.from(new Set([...fullNode.loras, ...modelOnlyNode.loras])).sort((a, b) =>
+      a.localeCompare(b, 'en', { sensitivity: 'base' })
+    );
+    const comfyReachable = fullNode.ok || modelOnlyNode.ok;
+
+    res.json({
+      ok: true,
+      source: 'comfy',
+      sidecarReachable: false,
+      comfyReachable,
+      hasLoraLoader: fullNode.ok,
+      hasLoraLoaderModelOnly: modelOnlyNode.ok,
+      loras: merged,
+      activeLoras: db.config.activeLoras || [],
+      engineMode: db.config.engineMode,
     });
   });
 
@@ -651,6 +827,7 @@ async function startServer() {
       'settings.json',
       'RPG.json',
       'Default.json',
+      'wai_illustrious.json',
       'qwen21.json',
       'anima.json',
     ];
@@ -683,21 +860,23 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v6.0 (Qwen-Image-2.1 Uncensored Omni) — Hizli Baslangic',
-      '================================================================================',
+      'Webtoon RPG Orkestrator v6.15.0 (WAI-Illustrious-SDXL v17 + Qwen-Image-2.1 Omni) — Hizli Baslangic',
+      '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
       '   - Siyah cmd ekrani acmadan calisan WebtoonRPG_Launcher.exe derlenir ve masaustunuze kisayol eklenir.',
       '',
-      '2) Qwen-Image-2.1 Uncensored Omni Model Dosyalari (RTX 5080 16GB VRAM + 32GB RAM):',
-      '   Kaynak: https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized',
-      '   - ComfyUI\\models\\diffusion_models\\  -> qwen-image-2.1-step90000-FP8-comfy.safetensors (~7.12 GB)',
-      '   - ComfyUI\\models\\text_encoders\\     -> qwen3vl_8b_fp8_scaled.safetensors (~8.7 GB)',
-      '   - ComfyUI\\models\\vae\\               -> qwen_image_2.1_vae_bf16.safetensors (~644 MB)',
-      '   - ComfyUI\\models\\loras\\ (Opsiyonel) -> chatrlabs-omni-turbo-8step-fp32.safetensors (8 adim hizli uretim)',
-      '   NOT: Ozel dugum (custom node) GEREKMEZ. Yalnizca ComfyUI cekirdeginin guncel olmasi yeterlidir',
-      '        (yerel TextEncodeQwenImage21 + ModelSamplingAuraFlow dugumleri dahil).',
+      '2A) WAI-Illustrious-SDXL v17 Model Dosyalari (Varsayilan Motor · RTX 5080 ~8-10 GB VRAM):',
+      '   - ComfyUI\\models\\checkpoints\\ -> waiIllustriousSDXL_v170.safetensors (CivitAI modelVersionId=2883731)',
+      '   - ComfyUI\\custom_nodes\\ComfyUI_IPAdapter_plus (git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus.git)',
+      '   - ComfyUI\\models\\ipadapter\\   -> ip-adapter-plus_sdxl_vit-h.safetensors',
+      '   - ComfyUI\\models\\clip_vision\\ -> CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
+      '',
+      '2B) Qwen-Image-2.1 Uncensored Omni (Istenirse Sidecar/Launcher icinden tek tikla geri gecis):',
+      '   - ComfyUI\\models\\diffusion_models\\ -> qwen-image-2.1-step90000-FP8-comfy.safetensors',
+      '   - ComfyUI\\models\\text_encoders\\    -> qwen3vl_8b_fp8_scaled.safetensors',
+      '   - ComfyUI\\models\\vae\\              -> qwen_image_2.1_vae_bf16.safetensors',
       '',
       '3) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -708,7 +887,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.6.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v6.15.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -735,15 +914,15 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '6.13.0';
+      let pkgVersion = '6.15.0';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
       } catch {
-        // default 6.13.0
+        // default 6.15.0
       }
 
-      const commitMessage = customMessage || `Release v${pkgVersion} — Kiyafet Karti Giydirme, Gardirop Sync & Kiyafet/Ciplaklik QC Kalkani`;
+      const commitMessage = customMessage || `Release v${pkgVersion} — WAI-Illustrious-SDXL v17 + IP-Adapter Plus, Bolgesel Maskeleme & Qwen-Image-2.1 Cift Motor`;
 
       const packageFileNames = [
         'tek_tikla_kurulum.cmd',
@@ -762,6 +941,7 @@ async function startServer() {
         'settings.json',
         'RPG.json',
         'Default.json',
+        'wai_illustrious.json',
         'qwen21.json',
         'anima.json',
       ];

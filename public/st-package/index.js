@@ -29,7 +29,7 @@ function resolveSidecarUrl() {
 const SIDECAR_URL = resolveSidecarUrl();
 
 const inFlightMessages = new Set();
-let sidecarVersion = '6.13.0';
+let sidecarVersion = '6.15.0';
 let contextSyncSeq = 0;
 let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
@@ -780,7 +780,7 @@ function initExtension() {
     .then((info) => {
       if (info?.ok) {
         if (info.version) sidecarVersion = String(info.version);
-        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (Qwen21=${Boolean(info.comfyQwen21Installed)}, RefAdapter=${Boolean(info.comfyRefAdapterInstalled)}).`);
+        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (Engine=${info.engineMode || '-'}, WAI=${Boolean(info.comfyWaiInstalled)}, IPAdapter=${Boolean(info.comfyIpAdapterInstalled)}, Qwen21=${Boolean(info.comfyQwen21Installed)}, RefAdapter=${Boolean(info.comfyRefAdapterInstalled)}).`);
         syncContextInjection({ force: true });
       } else {
         console.warn(`[${EXT_ID}] Sidecar (${SIDECAR_URL}) yanıt vermedi. WebtoonRPG_Launcher.cmd çalışıyor mu?`);

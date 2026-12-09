@@ -38,8 +38,23 @@ const DEFAULT_STYLE_PREFIX =
 const DEFAULT_NEGATIVE_PROMPT =
   'deformed anatomy, double torso, extra head, extra arms, extra legs, extra limbs, extra fingers, missing fingers, bad hands, fused limbs, twisted neck, backwards head, duplicate person, cloned character, blurry, low quality, watermark, text, signature, collage, split screen';
 
+const DEFAULT_WAI_STYLE_PREFIX =
+  'masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, highres, detailed eyes, rich shading, crisp lineart';
+
+const DEFAULT_WAI_NEGATIVE_PROMPT =
+  'worst quality, low quality, bad quality, lowres, sketch, jpeg artifacts, scan artifacts, bad anatomy, extra arms, extra legs, extra limbs, extra digits, fewer digits, bad hands, mutated hands, fused torso, double torso, cloned character, duplicate person, blurry, watermark, text, signature, username, logo, censored, mosaic censoring, bar censor';
+
 const SCENE_POSE_BLEED_NEGATIVE_TAGS =
   'character sheet, turnaround, two views, T-pose, mannequin, white border, grid layout, grey studio background, white studio wall, mugshot, staring at camera, symmetrical lineup';
+
+function normalizeEngineMode(mode) {
+  if (mode === 'anima') return 'anima';
+  if (mode === 'qwen21_omni' || mode === 'qwen_omni') return 'qwen21_omni';
+  if (mode === 'wai_illustrious_v17' || mode === 'wai_illustrious' || mode === 'illustrious' || mode === 'sdxl') {
+    return 'wai_illustrious_v17';
+  }
+  return 'wai_illustrious_v17';
+}
 
 const VERSION_PATH = path.join(__dirname, 'version.json');
 function readPackageVersion() {
@@ -47,7 +62,7 @@ function readPackageVersion() {
     const parsed = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
     if (parsed?.version) return String(parsed.version);
   } catch {}
-  return '6.13.0';
+  return '6.15.0';
 }
 
 function dedupeNegativeTags(...chunks) {
@@ -95,21 +110,35 @@ function getLocalLanIpv4List() {
 }
 
 const DEFAULT_CONFIG = {
-  engineMode: 'qwen21_omni',
+  engineMode: 'wai_illustrious_v17',
   lmStudioUrl: 'http://127.0.0.1:1234',
   lmModel: 'gemma 4 26b-a4b',
   comfyUrl: 'http://127.0.0.1:8188',
+  // WAI-Illustrious-SDXL v17 (Primary Engine)
+  checkpointName: 'waiIllustriousSDXL_v170.safetensors',
+  sdxlVaeName: '',
+  clipSkip: -2,
+  useIpAdapter: true,
+  ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
+  clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
+  ipAdapterWeight: 0.60,
+  ipAdapterWeightScene: 0.50,
+  ipAdapterWeightType: 'ease out',
+  ipAdapterEndAt: 0.80,
+  // Qwen-Image-2.1 Uncensored Omni (Switchable Engine)
   unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
   clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
   vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 30,
-  refSheetSteps: 24,
-  cfg: 3.6,
-  samplerName: 'euler',
-  scheduler: 'simple',
+  // Active Sampling Parameters (automatically synced on engine switch)
+  steps: 28,
+  refSheetSteps: 28,
+  cfg: 5.5,
+  samplerName: 'euler_ancestral',
+  scheduler: 'normal',
+  // Anima v1.1 (Legacy Engine)
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
   refGuidanceIntact: 3.5,
@@ -119,14 +148,88 @@ const DEFAULT_CONFIG = {
   refEnd: 0.60,
   safetyMode: 'auto',
   aspectMode: 'vertical_webtoon',
-  stylePrefix: DEFAULT_STYLE_PREFIX,
-  negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+  stylePrefix: DEFAULT_WAI_STYLE_PREFIX,
+  negativePrompt: DEFAULT_WAI_NEGATIVE_PROMPT,
   customStylePresets: [],
+  activeLoras: [],
   qcEnabled: false,
   qcStrictness: 'medium',
   qcMaxRetries: 1,
   qcVisionModel: '',
 };
+
+function clampLoraStrength(val, fallback = 0.8) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(-2.0, Math.min(2.0, Math.round(n * 100) / 100));
+}
+
+function normalizeActiveLoras(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rawName = typeof item.name === 'string' ? item.name : (typeof item.loraName === 'string' ? item.loraName : '');
+    const name = rawName.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `lora_${i + 1}_${key.replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+      name,
+      enabled: item.enabled !== false,
+      strengthModel: clampLoraStrength(item.strengthModel, 0.8),
+      strengthClip: clampLoraStrength(item.strengthClip, 0.8),
+      triggerWords: typeof item.triggerWords === 'string' ? item.triggerWords.trim().slice(0, 500) : '',
+      applyTo: item.applyTo === 'scenes_only' ? 'scenes_only' : 'all',
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function getEnabledCustomLoras(cfg, scope = 'scene') {
+  const list = normalizeActiveLoras(cfg?.activeLoras);
+  const engine = normalizeEngineMode(cfg?.engineMode);
+  const isQwenOmni = engine === 'qwen21_omni';
+  const turboName = String(cfg?.turboLoraName || '').trim().toLowerCase();
+  const turboBase = turboName ? path.basename(turboName) : '';
+  return list.filter((l) => {
+    if (!l.enabled) return false;
+    if (scope === 'card' && l.applyTo === 'scenes_only') return false;
+    if (isQwenOmni && cfg?.useTurboLora && turboBase) {
+      const lLow = l.name.toLowerCase();
+      if (lLow === turboName || path.basename(lLow) === turboBase) return false;
+    }
+    return true;
+  });
+}
+
+function collectLoraTriggerString(cfg, scope = 'scene') {
+  const enabled = getEnabledCustomLoras(cfg, scope);
+  if (!enabled.length) return '';
+  return dedupeNegativeTags(...enabled.map((l) => l.triggerWords || ''));
+}
+
+function resolveExactLoraFilename(loraName, availableLoras = []) {
+  const clean = String(loraName || '').trim();
+  if (!clean) return '';
+  const list = Array.isArray(availableLoras) ? availableLoras : [];
+  if (!list.length) return clean;
+  const exact = list.find((x) => x === clean);
+  if (exact) return exact;
+  const low = clean.toLowerCase();
+  const ci = list.find((x) => String(x).toLowerCase() === low);
+  if (ci) return ci;
+  const base = path.basename(low);
+  const byBase = list.find((x) => path.basename(String(x).toLowerCase()) === base);
+  return byBase || clean;
+}
 
 let jobStatus = {
   phase: 'idle',
@@ -206,17 +309,37 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
   const samplerInputs = graph?.['6']?.inputs || {};
   const qwenInputs = graph?.['4']?.inputs || {};
   const negClipInputs = graph?.['9']?.inputs || {};
-  const unetInputs = graph?.['1']?.inputs || {};
+  const node1Inputs = graph?.['1']?.inputs || {};
   const clipInputs = graph?.['2']?.inputs || {};
   const vaeInputs = graph?.['3']?.inputs || {};
   const loraInputs = graph?.['10']?.inputs || null;
   const auraInputs = graph?.['11']?.inputs || null;
   const refAdapterInputs = graph?.['12']?.class_type === 'AnimaRefAdapter' ? graph['12'].inputs : null;
+  const ipLoaderInputs = graph?.['13']?.class_type === 'IPAdapterModelLoader' ? graph['13'].inputs : null;
+  const clipVisionInputs = graph?.['14']?.class_type === 'CLIPVisionLoader' ? graph['14'].inputs : null;
+  const ipAdapterNodes = Object.values(graph || {}).filter((n) => n?.class_type === 'IPAdapterAdvanced');
+  const isWaiGraph = graph?.['1']?.class_type === 'CheckpointLoaderSimple';
   const isQwenNode = graph?.['4']?.class_type === 'TextEncodeQwenImage21' || graph?.['4']?.class_type === 'TextEncodeQwenImageEditPlus';
 
-  const actualPositiveSent = isQwenNode
-    ? String(qwenInputs.prompt ?? compiled?.prompt ?? '')
-    : String(qwenInputs.text ?? compiled?.prompt ?? '');
+  let actualPositiveSent = '';
+  let hasCondConcat = false;
+  if (isQwenNode) {
+    actualPositiveSent = String(qwenInputs.prompt ?? compiled?.prompt ?? '');
+  } else if (isWaiGraph) {
+    const chunkTexts = [String(qwenInputs.text ?? '')].filter(Boolean);
+    for (let idNum = 60; idNum < 100; idNum++) {
+      const node = graph?.[String(idNum)];
+      if (node?.class_type === 'CLIPTextEncode' && typeof node?.inputs?.text === 'string' && node.inputs.text.trim()) {
+        chunkTexts.push(node.inputs.text.trim());
+      }
+      if (node?.class_type === 'ConditioningConcat') {
+        hasCondConcat = true;
+      }
+    }
+    actualPositiveSent = chunkTexts.length > 0 ? chunkTexts.join(' BREAK ') : String(compiled?.prompt ?? '');
+  } else {
+    actualPositiveSent = String(qwenInputs.text ?? compiled?.prompt ?? '');
+  }
 
   let actualNegativeSent = '';
   if (graph?.['4']?.class_type === 'TextEncodeQwenImage21' && Object.prototype.hasOwnProperty.call(qwenInputs, 'negative_prompt')) {
@@ -227,14 +350,40 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
     actualNegativeSent = String(compiled?.negativePrompt ?? '');
   }
 
+  const customLoraNodes = Object.entries(graph || {})
+    .filter(([id, node]) => {
+      const numId = Number(id);
+      return Number.isFinite(numId) && numId >= 100 && (node?.class_type === 'LoraLoader' || node?.class_type === 'LoraLoaderModelOnly');
+    })
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, node]) => ({
+      name: String(node.inputs?.lora_name || ''),
+      strengthModel: Number(node.inputs?.strength_model ?? 0.8),
+      strengthClip: node.class_type === 'LoraLoader' ? Number(node.inputs?.strength_clip ?? 0.8) : null,
+      nodeType: node.class_type,
+    }));
+
   return {
-    engineMode: cfg?.engineMode || 'qwen_omni',
-    encoderNode: graph?.['4']?.class_type || '',
-    unetName: String(unetInputs.unet_name || cfg?.unetName || ''),
-    clipName: String(clipInputs.clip_name || cfg?.clipName || ''),
-    vaeName: String(vaeInputs.vae_name || cfg?.vaeName || ''),
+    engineMode: normalizeEngineMode(cfg?.engineMode),
+    encoderNode: isWaiGraph
+      ? (hasCondConcat ? 'CLIPTextEncode + ConditioningConcat (SDXL)' : 'CLIPTextEncode (SDXL)')
+      : (graph?.['4']?.class_type || ''),
+    unetName: isWaiGraph
+      ? String(node1Inputs.ckpt_name || cfg?.checkpointName || '')
+      : String(node1Inputs.unet_name || cfg?.unetName || ''),
+    clipName: isWaiGraph
+      ? `CLIPSkip ${clipInputs.stop_at_clip_layer ?? cfg?.clipSkip ?? -2}${clipVisionInputs?.clip_name ? ` + ${clipVisionInputs.clip_name}` : ''}`
+      : String(clipInputs.clip_name || cfg?.clipName || ''),
+    vaeName: isWaiGraph
+      ? String(vaeInputs.vae_name || cfg?.sdxlVaeName || 'Checkpoint Built-in VAE')
+      : String(vaeInputs.vae_name || cfg?.vaeName || ''),
+    ipAdapterName: ipLoaderInputs ? String(ipLoaderInputs.ipadapter_file || cfg?.ipAdapterName || '') : '',
+    ipAdapterCount: ipAdapterNodes.length,
+    ipAdapterWeight: ipAdapterNodes.length > 0 ? Number(ipAdapterNodes[0]?.inputs?.weight ?? 0) : null,
+    denoise: Number(samplerInputs.denoise ?? 1),
     useTurboLora: Boolean(loraInputs?.lora_name),
     turboLoraName: String(loraInputs?.lora_name || ''),
+    activeLoras: customLoraNodes,
     seed: Number(samplerInputs.seed ?? seed ?? 0),
     steps: Number(samplerInputs.steps ?? compiled?.steps ?? cfg?.steps ?? 0),
     cfg: Number(samplerInputs.cfg ?? compiled?.cfg ?? cfg?.cfg ?? 0),
@@ -243,7 +392,11 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
     scheduler: String(samplerInputs.scheduler || cfg?.scheduler || ''),
     refResolution: Number.isFinite(Number(qwenInputs.resolution)) ? Number(qwenInputs.resolution) : null,
     refGuidance: refAdapterInputs ? Number(refAdapterInputs.ref_guidance) : (Number.isFinite(compiled?.refGuidance) ? Number(compiled.refGuidance) : null),
-    refStrength: refAdapterInputs ? Number(refAdapterInputs.strength) : (Number.isFinite(compiled?.refStrength) ? Number(compiled.refStrength) : null),
+    refStrength: refAdapterInputs
+      ? Number(refAdapterInputs.strength)
+      : ipAdapterNodes.length > 0
+        ? Number(ipAdapterNodes[0]?.inputs?.weight ?? compiled?.refStrength ?? 0)
+        : (Number.isFinite(compiled?.refStrength) ? Number(compiled.refStrength) : null),
     isDirectEdit: Boolean(compiled?.isDirectEdit),
     isQcDirectEdit: Boolean(compiled?.isQcDirectEdit),
     actualPositiveSent,
@@ -386,9 +539,12 @@ function readDb() {
         }
       : { ...DEFAULT_CONFIG, ...rawCfg };
 
-    if (mergedConfig.engineMode !== 'anima') {
-      mergedConfig.engineMode = 'qwen21_omni';
+    if (!rawCfg.engineMode) {
+      mergedConfig.engineMode = isPreV6AnimaDb ? 'anima' : DEFAULT_CONFIG.engineMode;
+    } else {
+      mergedConfig.engineMode = normalizeEngineMode(mergedConfig.engineMode);
     }
+
     let needsPersist = false;
     // One-time v6.2.3 migration for legacy style/negative defaults (never overwrite user-saved settings!)
     if (!mergedConfig.styleNegativeMigratedV623 && !mergedConfig.userCustomizedConfig) {
@@ -401,10 +557,10 @@ function readDb() {
       mergedConfig.styleNegativeMigratedV623 = true;
       needsPersist = true;
     } else if (typeof mergedConfig.stylePrefix !== 'string') {
-      mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
+      mergedConfig.stylePrefix = DEFAULT_WAI_STYLE_PREFIX;
     }
     if (typeof mergedConfig.negativePrompt !== 'string') {
-      mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
+      mergedConfig.negativePrompt = DEFAULT_WAI_NEGATIVE_PROMPT;
     }
     // One-time v6.10.0 migration: trim legacy bloated default negative prompt & deduplicate tags (preserves custom user tags)
     if (!mergedConfig.negDedupedV610) {
@@ -442,9 +598,9 @@ function readDb() {
         Number(mergedConfig.cfg) <= 1.5
       ) {
         mergedConfig.useTurboLora = false;
-        mergedConfig.steps = DEFAULT_CONFIG.steps;
-        mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
-        mergedConfig.cfg = DEFAULT_CONFIG.cfg;
+        mergedConfig.steps = 30;
+        mergedConfig.refSheetSteps = 24;
+        mergedConfig.cfg = 3.6;
       }
       mergedConfig.standardModeMigratedV620 = true;
       needsPersist = true;
@@ -471,6 +627,62 @@ function readDb() {
       mergedConfig.antiCloneMigratedV670 = true;
       needsPersist = true;
     }
+    // One-time v6.15.0 migration: upgrade primary engine to WAI-Illustrious-SDXL v17 while preserving Qwen-Image-2.1 profile for 1-click return
+    if (!mergedConfig.engineMigratedWaiV6150) {
+      const prevMode = normalizeEngineMode(mergedConfig.engineMode);
+      const prevEngineProfiles = (mergedConfig.engineProfiles && typeof mergedConfig.engineProfiles === 'object') ? { ...mergedConfig.engineProfiles } : {};
+      if (prevMode === 'qwen21_omni' || prevMode === 'anima') {
+        prevEngineProfiles[prevMode] = {
+          steps: Number(mergedConfig.steps) || 30,
+          refSheetSteps: Number(mergedConfig.refSheetSteps) || 26,
+          cfg: Number(mergedConfig.cfg) || 3.6,
+          useTurboLora: Boolean(mergedConfig.useTurboLora),
+          samplerName: mergedConfig.samplerName || 'euler',
+          scheduler: mergedConfig.scheduler || 'simple',
+          stylePrefix: mergedConfig.stylePrefix || DEFAULT_STYLE_PREFIX,
+          negativePrompt: mergedConfig.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+        };
+      }
+      mergedConfig.engineProfiles = prevEngineProfiles;
+      mergedConfig.engineMode = 'wai_illustrious_v17';
+      mergedConfig.useTurboLora = false;
+      mergedConfig.checkpointName = mergedConfig.checkpointName || DEFAULT_CONFIG.checkpointName;
+      mergedConfig.ipAdapterName = mergedConfig.ipAdapterName || DEFAULT_CONFIG.ipAdapterName;
+      mergedConfig.clipVisionName = mergedConfig.clipVisionName || DEFAULT_CONFIG.clipVisionName;
+      mergedConfig.clipSkip = Number.isFinite(Number(mergedConfig.clipSkip)) ? Number(mergedConfig.clipSkip) : -2;
+      mergedConfig.useIpAdapter = typeof mergedConfig.useIpAdapter === 'boolean' ? mergedConfig.useIpAdapter : true;
+      mergedConfig.steps = DEFAULT_CONFIG.steps;
+      mergedConfig.refSheetSteps = DEFAULT_CONFIG.refSheetSteps;
+      mergedConfig.cfg = DEFAULT_CONFIG.cfg;
+      mergedConfig.samplerName = DEFAULT_CONFIG.samplerName;
+      mergedConfig.scheduler = DEFAULT_CONFIG.scheduler;
+      if (!/masterpiece/i.test(String(mergedConfig.stylePrefix || ''))) {
+        mergedConfig.stylePrefix = DEFAULT_WAI_STYLE_PREFIX;
+      }
+      if (!mergedConfig.userCustomizedConfig || mergedConfig.negativePrompt === DEFAULT_NEGATIVE_PROMPT || !/worst quality/i.test(String(mergedConfig.negativePrompt || ''))) {
+        mergedConfig.negativePrompt = DEFAULT_WAI_NEGATIVE_PROMPT;
+      }
+      mergedConfig.engineMigratedWaiV6150 = true;
+      needsPersist = true;
+    }
+    if (!Number.isFinite(Number(mergedConfig.clipSkip))) mergedConfig.clipSkip = -2;
+    if (typeof mergedConfig.useIpAdapter !== 'boolean') mergedConfig.useIpAdapter = true;
+    if (!Number.isFinite(Number(mergedConfig.ipAdapterWeight))) mergedConfig.ipAdapterWeight = DEFAULT_CONFIG.ipAdapterWeight;
+    if (!Number.isFinite(Number(mergedConfig.ipAdapterWeightScene))) mergedConfig.ipAdapterWeightScene = DEFAULT_CONFIG.ipAdapterWeightScene;
+    if (!mergedConfig.ipAdapterWeightType) mergedConfig.ipAdapterWeightType = DEFAULT_CONFIG.ipAdapterWeightType;
+    if (!Number.isFinite(Number(mergedConfig.ipAdapterEndAt))) mergedConfig.ipAdapterEndAt = DEFAULT_CONFIG.ipAdapterEndAt;
+    mergedConfig.activeLoras = normalizeActiveLoras(mergedConfig.activeLoras);
+    if (mergedConfig.engineProfiles && typeof mergedConfig.engineProfiles === 'object') {
+      for (const [epKey, epVal] of Object.entries(mergedConfig.engineProfiles)) {
+        if (epVal && typeof epVal === 'object') {
+          mergedConfig.engineProfiles[epKey] = {
+            ...epVal,
+            activeLoras: normalizeActiveLoras(epVal.activeLoras),
+          };
+        }
+      }
+    }
+
     const dbObj = {
       config: mergedConfig,
       chats: raw.chats && typeof raw.chats === 'object' ? raw.chats : {},
@@ -1496,6 +1708,351 @@ function extractHeightAndBuildPhrase(text) {
   return m ? m[1].trim() : '';
 }
 
+const SPECIFIC_FANTASY_TRAIT_EXACT_RE =
+  /\b(?:(?:furry|fluffy|fuzzy|long|short|tall|cute|soft|black|white|silver|grey|gray|red|ginger|orange|blonde|brown|pointed|elven|sharp|long\s+pointed|curved|large|small|tiny|twin|black\s+curved|twisted|feathered|angel|bat|dragon|demon|leathery|translucent|fairy|butterfly|spaded|bushy|sleek|prehensile|reptilian|scaled|draconic)\s+)*?(?:cat|feline|fox|kitsune|wolf|lupine|dog|puppy|canine|bunny|rabbit|hare|tiger|lion|leopard|panther|deer|mouse|rat|cow|bull|horse|unicorn|animal|beast|elf|elven|demon|devil|succubus|dragon|draconic|angel|seraph|fairy)\s+(?:ears?|tails?|horns?|wings?)\b|\b(?:pointed\s+ears|long\s+ears|fluffy\s+tail|bushy\s+tail|long\s+tail|spaded\s+tail|curved\s+horns|devil\s+horns|feathered\s+wings|angel\s+wings|bat\s+wings|sharp\s+fangs|retractable\s+claws|iridescent\s+scales)\b/gi;
+
+function extractFantasyCategoryFlags(text) {
+  const s = String(text || '').toLowerCase();
+  const negNoTail = /(?:kuyruksuz|without\s+(?:a\s+)?tail|no\s+tail)(?![a-zçğıöşü])/i.test(s);
+  const negNoEars = /(?:hayvan\s*kula[ğg][ıi]\s*yok|no\s+animal\s+ears|without\s+animal\s+ears)(?![a-zçğıöşü])/i.test(s);
+
+  const hasCatNoun = /(?:kedi[\s-]*(?:k[ıi]z|adam|o[ğg]lan|melez|yar[ıi][\s-]*insan|insan)|cat[\s-]*(?:girl|boy|folk|person|human)|neko(?:mimi)?|feline\s+demi[-\s]*human)(?![a-zçğıöşü])/i.test(s);
+  const hasFoxNoun = /(?:tilki[\s-]*(?:k[ıi]z|adam|o[ğg]lan|melez|yar[ıi][\s-]*insan|insan)|fox[\s-]*(?:girl|boy|folk|person|spirit)|kitsune)(?![a-zçğıöşü])/i.test(s);
+  const hasWolfNoun = /(?:kurt[\s-]*(?:k[ıi]z|adam|o[ğg]lan|melez|yar[ıi][\s-]*insan|insan)|wolf[\s-]*(?:girl|boy|folk|person)|lycan|werewolf)(?![a-zçğıöşü])/i.test(s);
+  const hasDogNoun = /(?:k[öo]pek[\s-]*(?:k[ıi]z|adam|melez|yar[ıi][\s-]*insan)|(?:dog|puppy)[\s-]*(?:girl|boy)|inumimi)(?![a-zçğıöşü])/i.test(s);
+  const hasBunnyNoun = /(?:tav[şs]an[\s-]*(?:k[ıi]z|adam|melez|yar[ıi][\s-]*insan)|(?:bunny|rabbit)[\s-]*(?:girl|boy)|usagimimi)(?![a-zçğıöşü])/i.test(s);
+  const hasElfNoun = /(?:(?:^|[\s,.;:()-])(?:elf|high\s+elf|dark\s+elf|wood\s+elf|half[\s-]*elf|yar[ıi][\s-]*elf)(?![a-zçğıöşü]))/i.test(s);
+  const hasDemonNoun = /(?:[şs]eytan[\s-]*(?:k[ıi]z|adam|yar[ıi][\s-]*insan)|iblis|succubus|incubus|demon(?:ess|[\s-]*(?:girl|boy|folk))?|tiefling|oni(?![a-z]))/i.test(s);
+  const hasAngelNoun = /(?:(?:^|[\s,.;:()-])(?:melek|angel(?:ic)?|seraph(?:im)?|valkyrie)(?![a-zçğıöşü]))/i.test(s);
+  const hasFairyNoun = /(?:(?:^|[\s,.;:()-])(?:peri\s*k[ıi]z|peri|fairy|fae|pixie)(?![a-zçğıöşü]))/i.test(s);
+  const hasDragonNoun = /(?:ejderha[\s-]*(?:k[ıi]z|adam|melez|insan)|dragon[\s-]*(?:girl|boy|kin|born|folk)|draconic\s+(?:demi|half))/i.test(s);
+  const hasDemiHumanCue = /(?:yar[ıi][\s-]*insan|yari[\s-]*insan|hayvan\s*melezi|kemonomimi|demi[\s-]*human|half[\s-]*human|beast[\s-]*(?:girl|boy|kin|folk|man|woman))/i.test(s);
+
+  const hasCatEarsExplicit = /(?:cat|feline)\s*ears?|kedi\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasCatTailExplicit = /(?:cat|feline)\s*tail|kedi\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
+  const hasFoxEarsExplicit = /fox\s*ears?|tilki\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasFoxTailExplicit = /(?:fox|nine[\s-]*tailed)\s*tails?|tilki\s*kuyru(?:k|klu|[ğg]u)|dokuz\s*kuyruk/i.test(s);
+  const hasWolfEarsExplicit = /wolf\s*ears?|kurt\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasWolfTailExplicit = /wolf\s*tail|kurt\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
+  const hasDogEarsExplicit = /(?:dog|puppy|canine)\s*ears?|k[öo]pek\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasDogTailExplicit = /(?:dog|puppy|canine)\s*tail|k[öo]pek\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
+  const hasBunnyEarsExplicit = /(?:bunny|rabbit|hare)\s*ears?|tav[şs]an\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasBunnyTailExplicit = /(?:bunny|rabbit|cotton)\s*tail|tav[şs]an\s*kuyru(?:k|klu|[ğg]u)/i.test(s);
+  const hasElfEarsExplicit = /(?:elf|elven|pointed)\s*ears?|sivri\s*kulak(?:l[ıi]|lar[ıi])?|elf\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasHornsExplicit = /\b(?:curved|small|large|demon|devil|dragon|ram|goat|oni)?\s*horns?\b|boynuz(?:lu|lar[ıi]|u)?(?![a-zçğıöşü])/i.test(s);
+  const hasBatWingsExplicit = /(?:bat|demon|devil|dragon|leathery)\s*wings?|yarasa\s*kanat|[şs]eytan\s*kanad[ıi]/i.test(s);
+  const hasFeatherWingsExplicit = /(?:feathered|angel|white)\s*wings?|melek\s*kanad[ıi]|beyaz\s*kanat/i.test(s);
+  const hasFairyWingsExplicit = /(?:fairy|butterfly|insect|translucent)\s*wings?|peri\s*kanad[ıi]/i.test(s);
+  const hasGenericWingsExplicit = /\bwings?\b|kanat(?:l[ıi]|lar[ıi])?(?![a-zçğıöşü])/i.test(s);
+  const sForTail = s.replace(/\b(?:ponytail|pigtails?|twintails?|coat\s*tail|coattails?|swallowtail)\b|at\s*kuyru[ğg]u|sa[çc]\s*kuyru[ğg]u/gi, ' ');
+  const hasGenericAnimalEars = /animal\s*ears?|hayvan\s*kulak(?:l[ıi]|lar[ıi])?|t[üu]yl[üu]\s*kulak(?:l[ıi]|lar[ıi])?/i.test(s);
+  const hasGenericTail = /\btails?\b|kuyruk(?:lu|lar[ıi])?|kuyru[ğg]u(?![a-zçğıöşü])/i.test(sForTail);
+  const hasDemonTailExplicit = /(?:demon|devil|succubus|spaded)\s*tail|[şs]eytan\s*kuyru(?:k|klu|[ğg]u)/i.test(sForTail);
+  const hasDragonTailExplicit = /(?:dragon|draconic|reptil(?:ian)?|scaled)\s*tail|ejderha\s*kuyru(?:k|klu|[ğg]u)/i.test(sForTail);
+  const hasFangsExplicit = /\b(?:sharp\s+)?fangs?\b|sivri\s*di[şs](?:li|ler)?/i.test(s);
+  const hasScalesExplicit = /(?:dragon|reptile|skin)?\s*scales\b|pullu\s*ten/i.test(s);
+
+  return {
+    negNoTail,
+    negNoEars,
+    hasCatNoun,
+    hasFoxNoun,
+    hasWolfNoun,
+    hasDogNoun,
+    hasBunnyNoun,
+    hasElfNoun,
+    hasDemonNoun,
+    hasAngelNoun,
+    hasFairyNoun,
+    hasDragonNoun,
+    hasDemiHumanCue,
+    hasCatEarsExplicit,
+    hasCatTailExplicit,
+    hasFoxEarsExplicit,
+    hasFoxTailExplicit,
+    hasWolfEarsExplicit,
+    hasWolfTailExplicit,
+    hasDogEarsExplicit,
+    hasDogTailExplicit,
+    hasBunnyEarsExplicit,
+    hasBunnyTailExplicit,
+    hasElfEarsExplicit,
+    hasHornsExplicit,
+    hasBatWingsExplicit,
+    hasFeatherWingsExplicit,
+    hasFairyWingsExplicit,
+    hasGenericWingsExplicit,
+    hasGenericAnimalEars,
+    hasGenericTail,
+    hasDemonTailExplicit,
+    hasDragonTailExplicit,
+    hasFangsExplicit,
+    hasScalesExplicit,
+  };
+}
+
+function extractCanonicalFantasyTraitsFromText(text) {
+  const raw = normalizeAnimaFragment(text || '');
+  if (!raw) return [];
+  const f = extractFantasyCategoryFlags(raw);
+  const traits = [];
+  const existingMatches = raw.match(SPECIFIC_FANTASY_TRAIT_EXACT_RE) || [];
+  const existingClean = existingMatches.map((m) => normalizeAnimaFragment(m)).filter(Boolean);
+  const existingLow = existingClean.join(' | ').toLowerCase();
+
+  const pushUnique = (t) => {
+    const clean = normalizeAnimaFragment(t);
+    if (!clean) return;
+    if (!traits.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      traits.push(clean);
+    }
+  };
+
+  // Preserve explicitly detailed phrasing already written in English (e.g. "fluffy white cat tail", "black curved horns")
+  for (const m of existingClean) pushUnique(m);
+
+  // Cat / Neko
+  if (!f.negNoEars && (f.hasCatEarsExplicit || f.hasCatNoun) && !/\b(?:cat|feline)\s+ears?\b/.test(existingLow)) {
+    pushUnique('furry cat ears on top of head');
+  }
+  if (!f.negNoTail && (f.hasCatTailExplicit || f.hasCatNoun) && !/\b(?:cat|feline)\s+tail\b/.test(existingLow)) {
+    pushUnique('long furry cat tail');
+  }
+
+  // Fox / Kitsune
+  if (!f.negNoEars && (f.hasFoxEarsExplicit || f.hasFoxNoun) && !/\bfox\s+ears?\b/.test(existingLow)) {
+    pushUnique('furry fox ears on top of head');
+  }
+  if (!f.negNoTail && (f.hasFoxTailExplicit || f.hasFoxNoun) && !/\bfox\s+tails?\b/.test(existingLow)) {
+    pushUnique(/dokuz\s*kuyruk|nine[\s-]*tail/i.test(raw) ? 'multiple fluffy fox tails' : 'fluffy fox tail');
+  }
+
+  // Wolf / Lycan
+  if (!f.negNoEars && (f.hasWolfEarsExplicit || f.hasWolfNoun) && !/\bwolf\s+ears?\b/.test(existingLow)) {
+    pushUnique('pointed furry wolf ears on top of head');
+  }
+  if (!f.negNoTail && (f.hasWolfTailExplicit || f.hasWolfNoun) && !/\bwolf\s+tail\b/.test(existingLow)) {
+    pushUnique('bushy furry wolf tail');
+  }
+
+  // Dog / Puppy
+  if (!f.negNoEars && (f.hasDogEarsExplicit || f.hasDogNoun) && !/\b(?:dog|puppy|canine)\s+ears?\b/.test(existingLow)) {
+    pushUnique('furry dog ears on top of head');
+  }
+  if (!f.negNoTail && (f.hasDogTailExplicit || f.hasDogNoun) && !/\b(?:dog|puppy|canine)\s+tail\b/.test(existingLow)) {
+    pushUnique('furry dog tail');
+  }
+
+  // Bunny / Rabbit
+  if (!f.negNoEars && (f.hasBunnyEarsExplicit || f.hasBunnyNoun) && !/\b(?:bunny|rabbit)\s+ears?\b/.test(existingLow)) {
+    pushUnique('tall rabbit ears on top of head');
+  }
+  if (!f.negNoTail && (f.hasBunnyTailExplicit || f.hasBunnyNoun) && !/\b(?:bunny|rabbit)\s+tail\b/.test(existingLow)) {
+    pushUnique('fluffy round rabbit tail');
+  }
+
+  // Elf
+  if ((f.hasElfEarsExplicit || f.hasElfNoun) && !/\b(?:elf|elven|pointed)\s+ears?\b/.test(existingLow)) {
+    pushUnique('long pointed elf ears');
+  }
+
+  // Demon / Succubus / Oni
+  if ((f.hasHornsExplicit || f.hasDemonNoun) && !/\bhorns?\b/.test(existingLow)) {
+    pushUnique(f.hasDragonNoun ? 'curved dragon horns on forehead' : 'curved demon horns protruding from forehead');
+  }
+  if (!f.negNoTail && (f.hasDemonTailExplicit || /\bsuccubus|incubus|[şs]eytan\s*k[ıi]z|tiefling\b/i.test(raw)) && !/\b(?:demon|devil|succubus|spaded)\s+tail\b/.test(existingLow)) {
+    pushUnique('thin pointed demon tail with spade tip');
+  }
+  if ((f.hasBatWingsExplicit || /\bsuccubus|incubus\b/i.test(raw)) && !/\bwings?\b/.test(existingLow)) {
+    pushUnique('leathery bat-like demon wings extending from shoulder blades');
+  }
+
+  // Dragon
+  if (!f.negNoTail && (f.hasDragonTailExplicit || f.hasDragonNoun) && !/\b(?:dragon|draconic|scaled)\s+tail\b/.test(existingLow)) {
+    pushUnique('thick scaled dragon tail');
+  }
+  if (f.hasScalesExplicit && !/\bscales\b/.test(existingLow)) {
+    pushUnique('iridescent scales on skin');
+  }
+
+  // Angel / Fairy wings
+  if ((f.hasFeatherWingsExplicit || f.hasAngelNoun) && !/\bwings?\b/.test(existingLow)) {
+    pushUnique('large white feathered angel wings extending from shoulder blades');
+  } else if ((f.hasFairyWingsExplicit || f.hasFairyNoun) && !/\bwings?\b/.test(existingLow)) {
+    pushUnique('translucent iridescent fairy wings extending from upper back');
+  } else if (f.hasGenericWingsExplicit && !/\bwings?\b/.test(existingLow)) {
+    pushUnique(f.hasDemonNoun ? 'leathery bat-like demon wings extending from shoulder blades' : 'large feathered wings extending from shoulder blades');
+  }
+
+  // Generic animal ears / tail fallback (when species wasn't specified)
+  const alreadyHasAnyEars = traits.some((t) => /\bears?\b/i.test(t));
+  const alreadyHasAnyTail = traits.some((t) => /\btails?\b/i.test(t));
+  if (!f.negNoEars && f.hasGenericAnimalEars && !alreadyHasAnyEars) {
+    pushUnique('furry animal ears on top of head');
+  }
+  if (!f.negNoTail && f.hasGenericTail && !alreadyHasAnyTail) {
+    pushUnique('long furry animal tail');
+  }
+  if (f.hasFangsExplicit && !/\bfangs?\b/.test(existingLow)) {
+    pushUnique('small sharp fangs');
+  }
+
+  return traits;
+}
+
+function enrichFantasyTraitsWithContext(baseTags, bodyTags, charName, storyContextText) {
+  const cleanBase = normalizeAnimaFragment(baseTags || '');
+  const cleanBody = normalizeAnimaFragment(bodyTags || '');
+  const currentCombined = `${cleanBase}, ${cleanBody}`;
+
+  // First expand shorthand terms inside base/body tags themselves (e.g. "catgirl" without "cat ears, cat tail")
+  const selfTraits = extractCanonicalFantasyTraitsFromText(currentCombined);
+  const snippets = charName && storyContextText ? extractCharacterContextSnippets(charName, storyContextText) : [];
+  const ctxTraits = snippets.length ? extractCanonicalFantasyTraitsFromText(snippets.join('. ')) : [];
+  const mergedWanted = [...selfTraits];
+  for (const t of ctxTraits) {
+    if (!mergedWanted.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      mergedWanted.push(t);
+    }
+  }
+  if (mergedWanted.length === 0) {
+    return { baseTags: cleanBase, bodyTags: cleanBody, addedTraits: [] };
+  }
+
+  const hasTraitCoverage = (haystack, trait) => {
+    const lowHay = haystack.toLowerCase();
+    const lowT = trait.toLowerCase();
+    if (lowHay.includes(lowT)) return true;
+    if (lowT.includes('ears') && /\b(?:cat|feline|fox|wolf|dog|puppy|bunny|rabbit|animal|elf|elven|pointed)\s+ears?\b/.test(lowHay)) return true;
+    if (lowT.includes('tail') && /\b(?:cat|feline|fox|wolf|dog|puppy|bunny|rabbit|animal|demon|devil|dragon|scaled|spaded|fluffy|bushy|long)?\s*tails?\b/.test(lowHay)) return true;
+    if (lowT.includes('horn') && /\bhorns?\b/.test(lowHay)) return true;
+    if (lowT.includes('wing') && /\bwings?\b/.test(lowHay)) return true;
+    if (lowT.includes('fang') && /\bfangs?\b/.test(lowHay)) return true;
+    if (lowT.includes('scale') && /\bscales\b/.test(lowHay)) return true;
+    return false;
+  };
+
+  const missingForBase = mergedWanted.filter((t) => !hasTraitCoverage(cleanBase, t));
+  const missingForBody = mergedWanted.filter((t) => !hasTraitCoverage(cleanBody, t));
+  const addedTraits = [...new Set([...missingForBase, ...missingForBody])];
+
+  const nextBase = missingForBase.length
+    ? normalizeAnimaFragment([cleanBase, ...missingForBase].filter(Boolean).join(', '))
+    : cleanBase;
+  const nextBody = missingForBody.length
+    ? normalizeAnimaFragment([cleanBody, ...missingForBody].filter(Boolean).join(', '))
+    : cleanBody;
+
+  return { baseTags: nextBase, bodyTags: nextBody, addedTraits };
+}
+
+function extractFantasyAnatomyProfile(charObj) {
+  const gTag = charObj?.gender_tag || inferGenderTag(charObj?.base_tags || '');
+  const baseNoun = inferNoun(gTag, charObj?.base_tags || '');
+  const isFemale = baseNoun === 'woman';
+  const isMale = baseNoun === 'man';
+  const activeForm = charObj?.form?.revealed && charObj?.form?.true ? charObj.form.true : charObj?.form?.appearing;
+  const combined = normalizeAnimaFragment(
+    [charObj?.base_tags || '', charObj?.body_sheet?.body_tags || '', activeForm || ''].filter(Boolean).join(', ')
+  );
+  const traits = extractCanonicalFantasyTraitsFromText(combined);
+  const f = extractFantasyCategoryFlags(combined);
+
+  const hasAnimalEars = traits.some((t) => /\b(?:cat|feline|fox|wolf|dog|puppy|canine|bunny|rabbit|animal)\s+ears?\b/i.test(t));
+  const hasElfEars = traits.some((t) => /\b(?:elf|elven|pointed)\s+ears?\b/i.test(t));
+  const hasTail = traits.some((t) => /\btails?\b/i.test(t));
+  const hasHorns = traits.some((t) => /\bhorns?\b/i.test(t));
+  const hasWings = traits.some((t) => /\bwings?\b/i.test(t));
+  const hasDemiHumanTraits = traits.length > 0;
+  const hasTopHeadTraits = hasAnimalEars || hasHorns;
+  const hasBackOrRearTraits = hasTail || hasWings;
+
+  let demiNoun = baseNoun;
+  if (hasDemiHumanTraits) {
+    if (f.hasCatNoun || traits.some((t) => /cat|feline/i.test(t))) {
+      demiNoun = isFemale ? 'catgirl demi-human woman' : isMale ? 'cat-eared demi-human man' : 'cat demi-human figure';
+    } else if (f.hasFoxNoun || traits.some((t) => /fox/i.test(t))) {
+      demiNoun = isFemale ? 'foxgirl demi-human woman' : isMale ? 'fox-eared demi-human man' : 'fox demi-human figure';
+    } else if (f.hasWolfNoun || traits.some((t) => /wolf/i.test(t))) {
+      demiNoun = isFemale ? 'wolf-kin demi-human woman' : isMale ? 'wolf-kin demi-human man' : 'wolf demi-human figure';
+    } else if (f.hasBunnyNoun || traits.some((t) => /bunny|rabbit/i.test(t))) {
+      demiNoun = isFemale ? 'bunny-eared demi-human woman' : isMale ? 'rabbit-eared demi-human man' : 'rabbit demi-human figure';
+    } else if (f.hasDemonNoun || (hasHorns && !f.hasDragonNoun)) {
+      demiNoun = isFemale ? 'demon woman' : isMale ? 'demon man' : 'demon figure';
+    } else if (f.hasDragonNoun || traits.some((t) => /dragon|draconic/i.test(t))) {
+      demiNoun = isFemale ? 'dragonkin woman' : isMale ? 'dragonkin man' : 'dragonkin figure';
+    } else if (f.hasAngelNoun || traits.some((t) => /angel|feathered wings/i.test(t))) {
+      demiNoun = isFemale ? 'winged angel woman' : isMale ? 'winged angel man' : 'angelic figure';
+    } else if (f.hasElfNoun || hasElfEars) {
+      demiNoun = isFemale ? 'elf woman' : isMale ? 'elf man' : 'elf figure';
+    } else {
+      demiNoun = isFemale ? 'demi-human woman' : isMale ? 'demi-human man' : 'demi-human figure';
+    }
+  }
+
+  const traitSummary = traits.join(', ');
+  const directives = [];
+  if (hasAnimalEars) {
+    const earDesc = traits.find((t) => /\bears?\b/i.test(t)) || 'animal ears';
+    directives.push(`Two prominent ${earDesc} sit clearly on top of the head above the hairline with generous empty studio headroom above the ear tips so nothing is cropped`);
+  } else if (hasElfEars) {
+    const elfDesc = traits.find((t) => /\bears?\b/i.test(t)) || 'long pointed elf ears';
+    directives.push(`Distinct ${elfDesc} protrude visibly through the hair on both sides of the head`);
+  }
+  if (hasHorns) {
+    const hornDesc = traits.find((t) => /\bhorns?\b/i.test(t)) || 'curved horns';
+    directives.push(`Distinct ${hornDesc} grow visibly from the forehead/temples with generous empty studio headroom above the horn tips`);
+  }
+  if (hasTail) {
+    const tailDesc = traits.find((t) => /\btails?\b/i.test(t)) || 'long furry tail';
+    directives.push(`CRITICAL REAR ANATOMY: A ${tailDesc} grows naturally from the base of the spine/lower back and curves visibly out to the side past the hip so the entire tail silhouette is unobstructed against the light grey studio background`);
+  }
+  if (hasWings) {
+    const wingDesc = traits.find((t) => /\bwings?\b/i.test(t)) || 'large wings';
+    directives.push(`Two symmetrical ${wingDesc} extend clearly outward from the upper shoulder blades on both sides against the light grey background`);
+  }
+
+  const shortTags = [];
+  for (const t of traits) {
+    const low = t.toLowerCase();
+    if (low.includes('cat') && low.includes('ear')) shortTags.push('cat ears');
+    else if (low.includes('cat') && low.includes('tail')) shortTags.push('cat tail');
+    else if (low.includes('fox') && low.includes('ear')) shortTags.push('fox ears');
+    else if (low.includes('fox') && low.includes('tail')) shortTags.push('fox tail');
+    else if (low.includes('wolf') && low.includes('ear')) shortTags.push('wolf ears');
+    else if (low.includes('wolf') && low.includes('tail')) shortTags.push('wolf tail');
+    else if (low.includes('dog') && low.includes('ear')) shortTags.push('dog ears');
+    else if (low.includes('dog') && low.includes('tail')) shortTags.push('dog tail');
+    else if ((low.includes('bunny') || low.includes('rabbit')) && low.includes('ear')) shortTags.push('rabbit ears');
+    else if ((low.includes('bunny') || low.includes('rabbit')) && low.includes('tail')) shortTags.push('rabbit tail');
+    else if (low.includes('elf') || low.includes('pointed ears')) shortTags.push('pointed elf ears');
+    else if (low.includes('demon') && low.includes('tail')) shortTags.push('demon tail');
+    else if (low.includes('dragon') && low.includes('tail')) shortTags.push('dragon tail');
+    else if (low.includes('horn')) shortTags.push('horns');
+    else if (low.includes('wing')) shortTags.push('wings');
+    else if (low.includes('ear')) shortTags.push('animal ears');
+    else if (low.includes('tail')) shortTags.push('animal tail');
+    else if (low.includes('fang')) shortTags.push('fangs');
+    else if (low.includes('scale')) shortTags.push('scales');
+  }
+
+  return {
+    traits,
+    shortTags: [...new Set(shortTags)],
+    traitSummary,
+    hasDemiHumanTraits,
+    hasTopHeadTraits,
+    hasBackOrRearTraits,
+    hasAnimalEars,
+    hasElfEars,
+    hasTail,
+    hasHorns,
+    hasWings,
+    demiNoun,
+    bodySheetAnatomyDirective: directives.join('. '),
+  };
+}
+
 function cleanLocationTitle(rawLoc) {
   const norm = normalizeAnimaFragment(rawLoc || '');
   if (!norm) return '';
@@ -1550,15 +2107,28 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
     const isNewChar = !charObj;
     const hairContext = `${reg.world?.lore || ''}\n${storyContextText || ''}`;
 
+    const rawIncomingWearPre = Array.isArray(item.wear_set)
+      ? item.wear_set.map(normalizeAnimaFragment).filter((w) => w && !/^(nude|none|bare|unclothed)$/i.test(w))
+      : [];
+
     if (!charObj) {
       const inferredGTag = inferGenderTag(item.base_tags || '', item.gender_tag || '');
       const baseWithContextHair = enrichBaseTagsWithContextHair(item.base_tags || '', safeName, hairContext);
-      const baseTags = ensureDistinctHairColorForCharacter(baseWithContextHair, inferredGTag, reg.characters, safeName);
-      const bodyTags = enrichBodyTagsWithContextHeight(item.body_details || '', baseTags, safeName, hairContext);
+      const baseHairReady = ensureDistinctHairColorForCharacter(baseWithContextHair, inferredGTag, reg.characters, safeName);
+      const rawBodyTags = enrichBodyTagsWithContextHeight(item.body_details || '', baseHairReady, safeName, hairContext);
+      const fantasyEnriched = enrichFantasyTraitsWithContext(baseHairReady, rawBodyTags, safeName, hairContext);
+      const baseTags = fantasyEnriched.baseTags;
+      const bodyTags = fantasyEnriched.bodyTags;
+      const resolvedSpecies =
+        item.species === 'other' && (rawIncomingWearPre.length > 0 || extractCanonicalFantasyTraitsFromText(`${baseTags}, ${bodyTags}`).length > 0)
+          ? 'human'
+          : item.species === 'other'
+            ? 'other'
+            : 'human';
       charObj = normalizeCharacterRecord(
         {
           name: safeName,
-          species: item.species === 'other' ? 'other' : 'human',
+          species: resolvedSpecies,
           gender_tag: inferGenderTag(baseTags, item.gender_tag || ''),
           base_tags: baseTags,
           wear: [],
@@ -1606,6 +2176,25 @@ function applyPass2Delta(prevRegistry, delta, storyContextText = '') {
         charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(item.body_details || '', charObj.base_tags || item.base_tags || '', safeName, hairContext);
       } else {
         charObj.body_sheet.body_tags = enrichBodyTagsWithContextHeight(charObj.body_sheet.body_tags, charObj.base_tags, safeName, hairContext);
+      }
+      const existingFantasyMissing = !extractFantasyAnatomyProfile(charObj).hasDemiHumanTraits;
+      if (delta.is_world_setup || (reg.turn_count || 0) <= 2 || item.form_revealed || existingFantasyMissing) {
+        const fantasyContextCombined = `${hairContext}\n${item.base_tags || ''} ${item.body_details || ''}`;
+        const fantasyEnriched = enrichFantasyTraitsWithContext(charObj.base_tags, charObj.body_sheet.body_tags, safeName, fantasyContextCombined);
+        if (fantasyEnriched.addedTraits.length > 0) {
+          charObj.base_tags = fantasyEnriched.baseTags;
+          charObj.body_sheet.body_tags = fantasyEnriched.bodyTags;
+          charObj.body_sheet.needs_regen = true;
+          charObj.body_sheet.skip_prev_ref = true;
+          const actOut = charObj.active_outfit_id ? charObj.wardrobe?.[charObj.active_outfit_id] : null;
+          if (actOut) {
+            actOut.needs_regen = true;
+            actOut.skip_prev_ref = true;
+          }
+        }
+      }
+      if (charObj.species === 'other' && (rawIncomingWearPre.length > 0 || extractFantasyAnatomyProfile(charObj).hasDemiHumanTraits)) {
+        charObj.species = 'human';
       }
       if (!charObj.gender_tag || charObj.gender_tag === '1other') {
         charObj.gender_tag = inferGenderTag(charObj.base_tags || item.base_tags || '', item.gender_tag || '');
@@ -1976,9 +2565,15 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
   return lines.join('\n').trim();
 }
 
-function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
+function buildBodySheetPrompt(charObj, cfg, existingRefImage = null, opts = {}) {
+  const { retryStrongFantasyTraits = false } = opts;
+  const engineMode = normalizeEngineMode(cfg?.engineMode);
+  const isWai = engineMode === 'wai_illustrious_v17';
+  const isQwenOmni = engineMode === 'qwen21_omni';
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
+  const fantasy = extractFantasyAnatomyProfile(charObj);
+  const subjectNoun = fantasy.demiNoun || noun;
   const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
   const allMarks = [...(charObj.body_sheet?.permanent_marks || [])]
     .map(normalizeAnimaFragment)
@@ -1994,10 +2589,22 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
   const hairPhrase = extractHairPhrase(faceDesc) || extractHairPhrase(bodyDesc);
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
   const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix));
+  const loraTriggers = collectLoraTriggerString(cfg, 'card');
+  const framingHint = fantasy.hasTopHeadTraits
+    ? `${heightProfile.refFramingHint.replace(/nearly filling the vertical frame/gi, 'centered vertically inside the frame')}, with generous empty grey studio headroom above the top of the ears/horns so the ear tips and horns fit completely inside the frame without cropping`
+    : heightProfile.refFramingHint;
+  const tailPoseDesc = fantasy.hasTail
+    ? `standing naturally facing the camera with a slight three-quarter hip turn and relaxed arms at sides so the ${fantasy.traits.find((t) => /\btails?\b/i.test(t)) || 'tail'} attached at the lower back curves clearly out to the side past the hip in full unobstructed view`
+    : 'standing naturally facing the camera with relaxed arms at sides';
 
-  const bodyHardcodedNeg = cfg.engineMode !== 'anima'
-    ? 'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, multiple views, turnaround, split screen'
-    : 'clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen';
+  const bodyHardcodedNeg = [
+    isWai
+      ? 'clothes, clothing, dressed, outfit, armor, dress, shirt, pants, skirt, underwear, lingerie, bikini, censor, mosaic censoring, bar censor, multiple views, turnaround, reference sheet, split screen, cropped head'
+      : isQwenOmni
+        ? 'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar, multiple views, turnaround, split screen'
+        : 'clothes, clothing, dressed, underwear, lingerie, armor, dress, shirt, pants, multiple views, turnaround, split screen',
+    fantasy.hasAnimalEars ? (isWai ? '(four ears:1.3), (duplicate ears:1.3)' : 'four ears, duplicate ears') : '',
+  ].filter(Boolean).join(', ');
   const bodyBreakdown = {
     sourceType: 'body_sheet',
     llmInputs: {
@@ -2010,22 +2617,82 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     },
     hardcodedSegments: {
       stylePrefix: styleClean,
-      heightProfile: `${heightProfile.shortLabel} (${heightProfile.refFramingHint})`,
-      studioTemplate: existingRefImage ? 'Uncensored anatomical studio reference edit from <image1>' : 'Uncensored anatomical studio reference (single figure, neutral grey studio)',
+      loraTriggers,
+      heightProfile: `${heightProfile.shortLabel} (${framingHint})`,
+      fantasyTraits: fantasy.traitSummary || '',
+      studioTemplate: existingRefImage
+        ? (isWai ? 'WAI-Illustrious SDXL anatomical studio reference with IP-Adapter lock' : 'Uncensored anatomical studio reference edit from <image1>')
+        : 'Uncensored anatomical studio reference (single figure, neutral grey studio)',
     },
     negativeLayers: {
-      baseNegative: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      baseNegative: cfg.negativePrompt || (isWai ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT),
       sheetNegative: bodyHardcodedNeg,
       hairGuardNegative: opposingHairNeg,
     },
   };
 
-  if (cfg.engineMode !== 'anima') {
+  if (isWai) {
+    const waiFantasyTags = fantasy.shortTags.map((t) => (retryStrongFantasyTraits ? `(${t}:1.35)` : `(${t}:1.15)`));
+    const waiChunks = [
+      styleClean || DEFAULT_WAI_STYLE_PREFIX,
+      loraTriggers,
+      'nsfw, uncensored, completely nude',
+      gTag,
+      'solo',
+      hairPhrase,
+      ...waiFantasyTags,
+      fantasy.hasTopHeadTraits ? 'headroom, full head visible, ears uncropped' : '',
+      fantasy.hasTail ? 'tail visible curving to side, slight three-quarter turn' : '',
+      heightProfile.shortLabel,
+      'full body, standing, facing viewer, relaxed arms at sides',
+      'simple background, grey background, studio lighting',
+    ].filter(Boolean);
+    const waiDetailParts = [
+      faceDesc,
+      bodyDesc !== faceDesc ? bodyDesc : '',
+      fantasy.traitSummary || '',
+      activeForm ? normalizeAnimaFragment(activeForm) : '',
+      allMarks.length ? allMarks.join(', ') : '',
+    ].filter(Boolean);
+    const waiPrompt = waiDetailParts.length
+      ? `${waiChunks.join(', ')} BREAK ${waiDetailParts.join(', ')}`
+      : waiChunks.join(', ');
+
+    return {
+      prompt: trimPromptCleanly(waiPrompt, 1400),
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+        bodyHardcodedNeg,
+        opposingHairNeg
+      ),
+      width: 832,
+      height: 1216,
+      characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null, sourceType: 'body_ref' }] : [],
+      ipAdapterWeight: retryStrongFantasyTraits ? 0.45 : Number(cfg?.ipAdapterWeight ?? 0.60),
+      cfg: retryStrongFantasyTraits ? Math.min(7.0, Math.max(Number(cfg?.cfg) || 5.5, 6.2)) : undefined,
+      steps: retryStrongFantasyTraits ? 32 : undefined,
+      isBodySheet: true,
+      isOutfitTryOn: false,
+      isDirectEdit: false,
+      preserveBaseLatent: false,
+      loraScope: 'card',
+      promptBreakdown: bodyBreakdown,
+    };
+  }
+
+  if (isQwenOmni) {
     const marksSentence = allMarks.length ? ` Permanent marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special traits: ${normalizeAnimaFragment(activeForm)}.` : '';
+    const fantasyMandatePrefix = fantasy.hasDemiHumanTraits
+      ? retryStrongFantasyTraits
+        ? `CRITICAL DEMI-HUMAN ANATOMY MANDATE (DO NOT DRAW A PLAIN HUMAN): ${subjectNoun} MUST prominently display ${fantasy.traitSummary}. `
+        : `Demi-human anatomy: ${fantasy.traitSummary}. `
+      : '';
+    const fantasyDirectiveSentence = fantasy.bodySheetAnatomyDirective ? ` ${fantasy.bodySheetAnatomyDirective}.` : '';
+    const styleWithLoras = [styleClean, loraTriggers].filter(Boolean).join(', ');
     const prompt = existingRefImage
-      ? `${styleClean}. Uncensored anatomical studio reference of the exact same ${noun} from <image1> (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}). Keep the exact face, hair color, eyes, skin tone, and build of <image1>. Appearance: ${faceDesc}. ${heightProfile.refFramingHint}, standing naturally facing the camera with relaxed arms at sides, completely nude bare skin without censoring, plain neutral light grey studio background, even soft studio lighting.${marksSentence}${formSentence}`
-      : `${styleClean}. Uncensored anatomical studio reference, ${heightProfile.refFramingHint} of one ${noun} (${heightProfile.shortLabel}, ${faceDesc}). Body build: ${bodyDesc}. Standing naturally facing the camera with relaxed arms at sides on a plain neutral light grey studio background with even soft studio lighting, completely nude bare skin without censoring.${marksSentence}${formSentence} Single figure only.`;
+      ? `${styleWithLoras}. ${fantasyMandatePrefix}Uncensored anatomical studio reference of the exact same ${subjectNoun} from <image1> (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}${fantasy.traitSummary ? `, ${fantasy.traitSummary}` : ''}). Keep the exact face, hair color, eyes, ${fantasy.traitSummary ? `${fantasy.traitSummary}, ` : ''}skin tone, and build of <image1>. Appearance: ${faceDesc}. ${framingHint}, ${tailPoseDesc}, completely nude bare skin without censoring, plain neutral light grey studio background, even soft studio lighting.${fantasyDirectiveSentence}${marksSentence}${formSentence}`
+      : `${styleWithLoras}. ${fantasyMandatePrefix}Uncensored anatomical studio reference, ${framingHint} of one ${subjectNoun} (${heightProfile.shortLabel}, ${faceDesc}${fantasy.traitSummary ? `, featuring ${fantasy.traitSummary}` : ''}). Body build: ${bodyDesc}. ${tailPoseDesc.charAt(0).toUpperCase() + tailPoseDesc.slice(1)} on a plain neutral light grey studio background with even soft studio lighting, completely nude bare skin without censoring.${fantasyDirectiveSentence}${marksSentence}${formSentence} Single figure only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 16000),
@@ -2036,25 +2703,32 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
       ),
       width: 768,
       height: 1024,
-      characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null }] : [],
-      refGuidance: 3.0,
+      characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null, sourceType: 'body_ref' }] : [],
+      refGuidance: retryStrongFantasyTraits ? 3.6 : 3.0,
       refStrength: 0.78,
+      cfg: retryStrongFantasyTraits ? Math.min(4.2, Math.max(Number(cfg?.cfg) || 3.6, 4.0)) : undefined,
+      steps: retryStrongFantasyTraits ? 32 : undefined,
+      isBodySheet: true,
       isDirectEdit: Boolean(existingRefImage),
       preserveBaseLatent: Boolean(existingRefImage),
+      loraScope: 'card',
       promptBreakdown: bodyBreakdown,
     };
   }
 
   const parts = [
     styleClean,
+    loraTriggers,
     'nsfw, explicit',
     gTag,
     'solo',
     hairPhrase,
+    fantasy.shortTags.join(', '),
+    fantasy.hasTail ? 'tail visible curving to side' : '',
     heightProfile.shortLabel,
-    `single character only, ${heightProfile.refFramingHint}, standing naturally facing viewer`,
+    `single character only, ${framingHint}, ${fantasy.hasTail ? 'slight three-quarter turn facing viewer so tail is clearly visible' : 'standing naturally facing viewer'}`,
     'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, even studio lighting',
-    `a ${noun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}`,
+    `a ${subjectNoun} with ${faceDesc ? `${faceDesc}, ` : ''}${bodyDesc}${fantasy.traitSummary ? `, ${fantasy.traitSummary}` : ''}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
     allMarks.length ? allMarks.join(', ') : '',
   ].filter(Boolean);
@@ -2068,19 +2742,28 @@ function buildBodySheetPrompt(charObj, cfg, existingRefImage = null) {
     ),
     width: 768,
     height: 1024,
-    characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null }] : [],
+    characterRefEntries: existingRefImage ? [{ name: charObj.name, bodyRef: existingRefImage, outfitRef: null, sourceType: 'body_ref' }] : [],
     refGuidance: 3.0,
     refStrength: 0.78,
+    cfg: retryStrongFantasyTraits ? Math.min(4.2, Math.max(Number(cfg?.cfg) || 3.6, 4.0)) : undefined,
+    steps: retryStrongFantasyTraits ? 32 : undefined,
+    isBodySheet: true,
     isDirectEdit: false,
     preserveBaseLatent: false,
+    loraScope: 'card',
     promptBreakdown: bodyBreakdown,
   };
 }
 
 function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = null, opts = {}) {
-  const { retryStrongClothing = false } = opts;
+  const { retryStrongClothing = false, sourceType = 'body_ref' } = opts;
+  const engineMode = normalizeEngineMode(cfg?.engineMode);
+  const isWai = engineMode === 'wai_illustrious_v17';
+  const isQwenOmni = engineMode === 'qwen21_omni';
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
+  const fantasy = extractFantasyAnatomyProfile(charObj);
+  const subjectNoun = fantasy.demiNoun || noun;
   const ratingTag = outfit.condition_tags?.length ? 'sensitive' : '';
   const heightProfile = getCharacterHeightProfile(charObj);
   const charDesc = normalizeAnimaFragment(charObj.base_tags || charObj.body_sheet?.body_tags || '');
@@ -2094,17 +2777,31 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
   const footwearEditClause = hasFootwear
     ? ' Fully dress the legs and feet with the specified hosiery and footwear, replacing any bare feet from <image1>.'
     : '';
-  const antiBarefootNeg = hasFootwear ? 'barefoot, bare feet, exposed toes' : '';
+  const antiBarefootNeg = hasFootwear ? (isWai ? '(barefoot:1.3), (bare feet:1.3), exposed toes' : 'barefoot, bare feet, exposed toes') : '';
   const isSwimwearOrLingerie = /\b(bikini|swimsuit|swimwear|lingerie|bra|panties|thong|underwear|nightgown|babydoll)\b/i.test(piecesText);
   const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix));
-  const outfitHardcodedNeg = cfg.engineMode !== 'anima'
-    ? [
-        'nude, naked, unclothed, undressed, bare chest, nipples, bare breasts, exposed breasts, genitals, pubic hair, topless, bottomless, bare torso, bare waist',
-        isSwimwearOrLingerie ? '' : 'lingerie, underwear, bikini, swimsuit',
-        'multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color',
-      ].filter(Boolean).join(', ')
-    : 'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people';
+  const loraTriggers = collectLoraTriggerString(cfg, 'card');
+  const framingHint = fantasy.hasTopHeadTraits
+    ? `${heightProfile.refFramingHint.replace(/nearly filling the vertical frame/gi, 'centered vertically inside the frame')}, with generous empty grey studio headroom above the ears/horns`
+    : heightProfile.refFramingHint;
+  const outfitHardcodedNeg = [
+    isWai
+      ? [
+          retryStrongClothing ? '(nude:1.45), (naked:1.45), (unclothed:1.4), (undressed:1.35), (bare breasts:1.4), (topless:1.4), (bottomless:1.4), (nipples:1.4)' : 'nude, naked, unclothed, undressed, bare chest, nipples, bare breasts, exposed breasts, genitals, pubic hair, topless, bottomless',
+          isSwimwearOrLingerie ? '' : 'lingerie, underwear, bikini, swimsuit',
+          'multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, crowd, multiple people',
+        ].filter(Boolean).join(', ')
+      : isQwenOmni
+        ? [
+            'nude, naked, unclothed, undressed, bare chest, nipples, bare breasts, exposed breasts, genitals, pubic hair, topless, bottomless, bare torso, bare waist',
+            isSwimwearOrLingerie ? '' : 'lingerie, underwear, bikini, swimsuit',
+            'multiple outfits, outfit variations, split screen, collage, grid layout, turnaround, two views, duplicate, changed face, different hair color',
+          ].filter(Boolean).join(', ')
+        : 'nude, naked, multiple outfits, outfit variations, split screen, collage, grid layout, multiple views, turnaround, two views, duplicate, side view, back view, palette swap, concept sheet, crowd, multiple people',
+    fantasy.hasAnimalEars ? (isWai ? '(four ears:1.3), (duplicate ears:1.3)' : 'four ears, duplicate ears') : '',
+  ].filter(Boolean).join(', ');
 
+  const targetDims = isWai ? { w: 832, h: 1216 } : { w: 768, h: 1024 };
   const outfitBreakdown = {
     sourceType: 'outfit_sheet',
     llmInputs: {
@@ -2117,29 +2814,91 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     },
     hardcodedSegments: {
       stylePrefix: styleClean,
-      heightProfile: `${heightProfile.shortLabel} (${heightProfile.refFramingHint})`,
+      loraTriggers,
+      heightProfile: `${heightProfile.shortLabel} (${framingHint})`,
+      fantasyTraits: fantasy.traitSummary || '',
       hairLockPhrase,
       footwearEditClause: footwearEditClause.trim(),
       studioTemplate: bodyOrOutfitRefImage
-        ? 'Full-body dressed character sheet from EmptyLatentImage + <image1> face/hair/build lock (plain light grey studio)'
+        ? (isWai
+            ? `WAI-Illustrious SDXL dressed wardrobe sheet with IP-Adapter ${sourceType === 'body_ref' ? 'upper-body/face' : 'outfit'} lock`
+            : 'Full-body dressed character sheet from EmptyLatentImage + <image1> face/hair/build lock (plain light grey studio)')
         : 'Full-body dressed character sheet (plain light grey studio)',
-      latentSource: 'EmptyLatentImage(768x1024)',
+      latentSource: `EmptyLatentImage(${targetDims.w}x${targetDims.h})`,
     },
     negativeLayers: {
-      baseNegative: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      baseNegative: cfg.negativePrompt || (isWai ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT),
       sheetNegative: outfitHardcodedNeg,
       barefootNegative: antiBarefootNeg,
       hairGuardNegative: opposingHairNeg,
     },
   };
 
-  if (cfg.engineMode !== 'anima') {
+  if (isWai) {
+    const condTags = outfit.condition_tags?.length ? outfit.condition_tags.map(normalizeAnimaFragment).join(', ') : '';
+    const accTags = outfit.accessories?.length ? outfit.accessories.map(normalizeAnimaFragment).join(', ') : '';
+    const clothedTag = isSwimwearOrLingerie
+      ? (retryStrongClothing ? '(wearing swimsuit:1.25)' : 'wearing swimsuit')
+      : (retryStrongClothing ? '(fully clothed:1.35), (dressed:1.3), opaque clothing' : 'fully clothed, dressed');
+    const outfitWeightExpr = retryStrongClothing ? `(wearing ${piecesText}:1.3)` : `wearing ${piecesText}`;
+    const waiChunks = [
+      styleClean || DEFAULT_WAI_STYLE_PREFIX,
+      loraTriggers,
+      ratingTag || 'safe',
+      gTag,
+      'solo',
+      hairPhrase,
+      ...fantasy.shortTags.map((t) => `(${t}:1.2)`),
+      fantasy.hasTail ? 'tail visible curving to side' : '',
+      heightProfile.shortLabel,
+      clothedTag,
+      outfitWeightExpr,
+      accTags,
+      condTags,
+      hasFootwear ? 'shoes on, footwear visible' : '',
+      'full body, standing, facing viewer, simple background, grey background, studio lighting',
+    ].filter(Boolean);
+    const waiTail = [charDesc, fantasy.traitSummary || ''].filter(Boolean).join(', ');
+    const waiPrompt = waiTail ? `${waiChunks.join(', ')} BREAK ${waiTail}` : waiChunks.join(', ');
+
+    return {
+      prompt: trimPromptCleanly(waiPrompt, 1400),
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+        outfitHardcodedNeg,
+        antiBarefootNeg,
+        opposingHairNeg
+      ),
+      width: 832,
+      height: 1216,
+      characterRefEntries: bodyOrOutfitRefImage
+        ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null, sourceType }]
+        : [],
+      ipAdapterWeight: (retryStrongClothing && sourceType === 'body_ref')
+        ? Math.min(0.42, Number(cfg?.ipAdapterWeight ?? 0.60))
+        : Number(cfg?.ipAdapterWeight ?? 0.60),
+      cfg: retryStrongClothing ? Math.min(7.2, Math.max(Number(cfg?.cfg) || 5.5, 6.4)) : undefined,
+      steps: retryStrongClothing ? 32 : undefined,
+      isOutfitTryOn: true,
+      isBodySheet: false,
+      isDirectEdit: false,
+      preserveBaseLatent: false,
+      loraScope: 'card',
+      promptBreakdown: outfitBreakdown,
+    };
+  }
+
+  if (isQwenOmni) {
     const coverageClause = isSwimwearOrLingerie
       ? `fully wearing the specified attire: ${piecesText}${accText}${condText}.`
       : `fully dressed head-to-toe with the chest, torso, midriff, pelvis, and legs completely covered in crisp opaque garments: ${piecesText}${accText}${condText}.`;
+    const fantasyOutfitClause = fantasy.hasDemiHumanTraits
+      ? ` Preserve ALL demi-human/fantasy anatomy (${fantasy.traitSummary})${bodyOrOutfitRefImage ? ' from <image1>' : ''}${fantasy.hasTail ? ', with the tail emerging visibly from the lower back over the clothing and curving out to the side' : ''}${fantasy.hasWings ? ', with the wings extending visibly out behind the shoulders over the outfit' : ''}.`
+      : '';
+    const styleWithLoras = [styleClean, loraTriggers].filter(Boolean).join(', ');
     const prompt = bodyOrOutfitRefImage
-      ? `${styleClean}. Full-body clothed character portrait of the exact same ${noun} from <image1> (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}), ${coverageClause}${footwearEditClause} Match the exact face, ${hairLockPhrase}, eye color, skin tone, and body proportions of <image1> while synthesizing complete, realistic clothing fabrics covering the body. ${heightProfile.refFramingHint}, standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting, realistic fabric folds. Single person only.`
-      : `${styleClean}. ${heightProfile.refFramingHint} of one ${noun} (${heightProfile.shortLabel}, ${charDesc}) ${coverageClause} Standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting. Single person only.`;
+      ? `${styleWithLoras}. Full-body clothed character portrait of the exact same ${subjectNoun} from <image1> (${heightProfile.shortLabel}${hairPhrase ? `, ${hairPhrase}` : ''}${fantasy.traitSummary ? `, ${fantasy.traitSummary}` : ''}), ${coverageClause}${footwearEditClause}${fantasyOutfitClause} Match the exact face, ${hairLockPhrase}, eye color, ${fantasy.traitSummary ? `${fantasy.traitSummary}, ` : ''}skin tone, and body proportions of <image1> while synthesizing complete, realistic clothing fabrics covering the body. ${framingHint}, standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting, realistic fabric folds. Single person only.`
+      : `${styleWithLoras}. ${framingHint} of one ${subjectNoun} (${heightProfile.shortLabel}, ${charDesc}${fantasy.traitSummary ? `, ${fantasy.traitSummary}` : ''}) ${coverageClause}${fantasyOutfitClause} Standing naturally facing the camera showing full outfit and footwear on a plain neutral light grey studio background, even studio lighting. Single person only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 16000),
@@ -2151,28 +2910,34 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
       ),
       width: 768,
       height: 1024,
-      characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
+      characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null, sourceType }] : [],
       refGuidance: retryStrongClothing ? 3.8 : 3.4,
       refStrength: retryStrongClothing ? 0.82 : 0.78,
       cfg: retryStrongClothing ? Math.min(4.2, Math.max(Number(cfg?.cfg) || 3.6, 4.0)) : undefined,
       steps: retryStrongClothing ? 32 : undefined,
+      isOutfitTryOn: true,
+      isBodySheet: false,
       isDirectEdit: Boolean(bodyOrOutfitRefImage),
       // CRITICAL: Never reuse <image1>'s raw VAE latent ['4', 2] when dressing a nude body_sheet — synthesize fresh dressed latent from EmptyLatentImage while <image1> locks face/hair/proportions!
       preserveBaseLatent: false,
+      loraScope: 'card',
       promptBreakdown: outfitBreakdown,
     };
   }
 
   const parts = [
     styleClean,
+    loraTriggers,
     ratingTag,
     gTag,
     'solo',
     hairPhrase,
+    fantasy.shortTags.join(', '),
+    fantasy.hasTail ? 'tail visible curving to side' : '',
     heightProfile.shortLabel,
-    `single character only, ${heightProfile.refFramingHint}, plain solid light grey studio background, even lighting`,
-    bodyOrOutfitRefImage ? `matching exact face, ${hairLockPhrase}, eyes and body proportions from reference image wearing one exact outfit` : '',
-    `a ${noun} (${charDesc ? `${charDesc}, ` : ''}wearing ${piecesText}${accText}${condText})`,
+    `single character only, ${framingHint}, plain solid light grey studio background, even lighting`,
+    bodyOrOutfitRefImage ? `matching exact face, ${hairLockPhrase}, eyes, ${fantasy.shortTags.length ? `${fantasy.shortTags.join(', ')}, ` : ''}and body proportions from reference image wearing one exact outfit` : '',
+    `a ${subjectNoun} (${charDesc ? `${charDesc}, ` : ''}${fantasy.traitSummary ? `${fantasy.traitSummary}, ` : ''}wearing ${piecesText}${accText}${condText})`,
   ].filter(Boolean);
 
   return {
@@ -2185,11 +2950,14 @@ function buildOutfitSheetPrompt(charObj, outfit, cfg, bodyOrOutfitRefImage = nul
     ),
     width: 768,
     height: 1024,
-    characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null }] : [],
+    characterRefEntries: bodyOrOutfitRefImage ? [{ name: charObj.name, bodyRef: bodyOrOutfitRefImage, outfitRef: null, sourceType }] : [],
     refGuidance: 3.4,
     refStrength: 0.78,
+    isOutfitTryOn: true,
+    isBodySheet: false,
     isDirectEdit: false,
     preserveBaseLatent: false,
+    loraScope: 'card',
     promptBreakdown: outfitBreakdown,
   };
 }
@@ -2457,7 +3225,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, char
           'Strict Stability Rules (CRITICAL — DO NOT BREAK):',
           '1. EXACT CHARACTER NAMES: Use the EXACT character name from KNOWN CHARACTERS & WARDROBES whenever referring to an existing character (never shorten or rename e.g. Selin_Yilmaz -> Selin).',
           '2. WORLD & LORE DETECTION: If the latest reply establishes lore/cast for the first time, set is_world_setup=true and write world_lore_summary. Keep loc as a concise 2-5 word location name (e.g. "Berk\'s Private Room" — do NOT append long explanations to loc).',
-          '3. BODY DETAILS, HEIGHT/STATURE & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, species traits (e.g. animal ears/tail), and skin tone. In body_details, ALWAYS include explicit height/stature (e.g. "tall 190cm towering muscular build" or "average 165cm slim curvy build" or "petite 148cm short small-framed build") and physical proportions (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
+          '3. BODY DETAILS, HEIGHT/STATURE, FANTASY/DEMI-HUMAN ANATOMY & EXACT HAIR/EYE COLOR FIDELITY: On a character\'s FIRST appearance ONLY (when NOT in KNOWN CHARACTERS), put their EXACT hair color, length, and style FIRST in base_tags (translate Turkish hair colors literally: sarı/altın -> golden blonde hair, platin -> platinum blonde hair, kızıl/kırmızı -> vibrant crimson red hair, bakır -> copper ginger hair, gümüş -> silver-white hair, beyaz -> snow-white hair, kumral -> light chestnut brown hair, kahverengi/kestane -> chestnut brown hair, mor -> violet purple hair, pembe -> rose pink hair, mavi -> vivid blue hair, yeşil -> emerald green hair, siyah -> jet black hair — NEVER default to black/dark hair when another color is given, and give EVERY character a distinct hair color!), followed by exact eye color, facial features, skin tone, and ALL non-human/demi-human physical traits (translate Turkish fantasy cues into EXPLICIT anatomy tags in BOTH base_tags AND body_details — e.g. kedi kız/kedi kulak/kedi kuyruğu -> "furry cat ears on top of head, long furry cat tail"; tilki -> "furry fox ears on top of head, fluffy fox tail"; kurt -> "pointed furry wolf ears on top of head, bushy wolf tail"; tavşan -> "tall rabbit ears on top of head, fluffy rabbit tail"; elf/sivri kulak -> "long pointed elf ears"; şeytan/iblis -> "curved demon horns on forehead, thin pointed demon tail with spade tip, bat wings"; melek/kanat -> "large white feathered angel wings"; ejderha -> "curved dragon horns, thick scaled dragon tail" — NEVER write only "catgirl" or "yarı insan" without listing ears/tail/horns/wings!). IMPORTANT: Demi-humans/kemonomimi/elves/demons/angels who wear outfits MUST STILL use species="human" (reserve species="other" ONLY for non-humanoid beasts/monsters without outfits!). In body_details, ALWAYS include explicit height/stature (e.g. "tall 190cm towering muscular build" or "average 165cm slim curvy build" or "petite 148cm short small-framed build"), physical proportions, AND demi-human rear/head traits like tails/wings/ears/horns (NO clothes). For known characters, MUST leave base_tags="" and body_details="".',
           '4. STRICT WARDROBE LOCK & OUTFIT TRANSITIONS: If a known character is ALREADY wearing their active outfit and did NOT explicitly change clothes, put on new clothes, take off clothes, or have clothes torn/ripped in this turn, MUST set outfit_action="keep" and leave wear_set=[], wear_add=[], wear_remove=[], outfit_condition_add=[] ALL EMPTY! Conversely, whenever the character puts on a DIFFERENT/NEW outfit or replaces their clothes (even if the story says "eski kıyafetlerini çıkarıp yeni kıyafet giydi"), you MUST set outfit_action="new_outfit" (with a fresh descriptive outfit_label and complete wear_set) or "switch_outfit" — NEVER use outfit_action="undress_nude" if they put new clothes on and end the scene dressed! Use "undress_nude" ONLY when they remain unclothed/naked. NEVER put sweat, disheveled hair, trembling, breathing, or glowing hands in outfit_condition_add or body_marks_add!',
           '4b. COMPLETE HEAD-TO-TOE WARDROBE (FOOTWEAR & HOSIERY MANDATORY): Whenever building wear_set for a new_outfit or first appearance, ALWAYS extract EVERY legwear/hosiery item (sheer lace stockings, thigh-high stockings, fishnets, pantyhose, socks, leggings, trousers) AND EVERY footwear item (high-heeled lace-up leather boots, heeled shoes, boots, sneakers, sandals, greaves) mentioned in the lore/story — NEVER drop stockings or shoes! Unless the lore/story EXPLICITLY states the character is barefoot (çıplak ayak, yalınayak, barefoot, shoes off, in bed, bathing, beach, undress_nude), ALWAYS include genre-appropriate footwear (and fitting stockings/hosiery for dresses/skirts/corsets) in wear_set so clothed characters NEVER walk around barefoot.',
           '5. PERMANENT BODY MARKS vs TRANSIENT EXPRESSIONS: Put blush, sweat, wetness, tears, messy hair, magic sparks ONLY in scene.action_expression — NEVER in body_marks_add! Leave body_marks_add=[] unless a NEW permanent physical scar or tattoo appeared.',
@@ -2756,7 +3524,13 @@ let comfyCapsCache = {
 function getComfyCapsCacheKey(cfg) {
   return [
     cfg.comfyUrl || '',
-    cfg.engineMode || '',
+    normalizeEngineMode(cfg.engineMode),
+    cfg.checkpointName || '',
+    cfg.sdxlVaeName || '',
+    cfg.ipAdapterName || '',
+    cfg.clipVisionName || '',
+    String(cfg.clipSkip ?? -2),
+    cfg.useIpAdapter !== false ? '1' : '0',
     cfg.unetName || '',
     cfg.clipName || '',
     cfg.vaeName || '',
@@ -2777,10 +3551,35 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     return comfyCapsCache.value;
   }
 
-  const isQwenOmni = cfg.engineMode !== 'anima';
+  const engineMode = normalizeEngineMode(cfg.engineMode);
+  const isWai = engineMode === 'wai_illustrious_v17';
+  const isQwenOmni = engineMode === 'qwen21_omni';
   const result = {
-    engineMode: isQwenOmni ? 'qwen21_omni' : 'anima',
+    engineMode,
     comfyReachable: false,
+    // WAI-Illustrious-SDXL v17 + IPAdapter Plus
+    hasCheckpointLoader: false,
+    hasClipSetLastLayer: false,
+    hasIpAdapterLoader: false,
+    hasClipVisionLoader: false,
+    hasIpAdapterAdvanced: false,
+    hasPrepClipVision: false,
+    hasIpAdapter: false,
+    hasMaskNodes: false,
+    hasFeatherMask: false,
+    checkpointMatched: false,
+    sdxlVaeMatched: !String(cfg.sdxlVaeName || '').trim(),
+    ipAdapterMatched: false,
+    clipVisionMatched: false,
+    ipAdapterVisionCompatible: true,
+    resolvedCheckpoint: cfg.checkpointName || DEFAULT_CONFIG.checkpointName,
+    resolvedSdxlVae: cfg.sdxlVaeName || '',
+    resolvedIpAdapter: cfg.ipAdapterName || DEFAULT_CONFIG.ipAdapterName,
+    resolvedClipVision: cfg.clipVisionName || DEFAULT_CONFIG.clipVisionName,
+    availableCheckpoints: [],
+    availableIpAdapters: [],
+    availableClipVisions: [],
+    // Qwen-Image-2.1 Omni
     hasQwen21Encoder: false,
     qwen21ImagePrefix: 'images.image_',
     qwen21HasResolution: true,
@@ -2791,6 +3590,9 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     hasModelSamplingFlux: false,
     hasAuraFlow: false,
     hasGgufLoader: false,
+    hasLoraLoader: false,
+    hasLoraLoaderModelOnly: false,
+    // Anima v1.1
     hasRefAdapter: false,
     hasImageStitch: false,
     unetMatched: false,
@@ -2815,12 +3617,22 @@ async function detectComfyCapabilities(cfg, opts = {}) {
 
   try {
     const [
+      ckptRes,
+      clipLastLayerRes,
+      ipLoaderRes,
+      clipVisionRes,
+      ipAdvRes,
+      prepClipRes,
+      solidMaskRes,
+      maskCompRes,
+      featherMaskRes,
       qwen21Res,
       qwenEditRes,
       qwenCacheRes,
       fluxRes,
       auraRes,
       loraRes,
+      loraFullRes,
       ggufRes,
       unetRes,
       clipRes,
@@ -2828,12 +3640,22 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       refRes,
       stitchRes,
     ] = await Promise.all([
+      fetch(`${cfg.comfyUrl}/object_info/CheckpointLoaderSimple`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/CLIPSetLastLayer`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/IPAdapterModelLoader`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/CLIPVisionLoader`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/IPAdapterAdvanced`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/PrepImageForCLIPVision`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/SolidMask`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/MaskComposite`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/FeatherMask`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImage21`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/TextEncodeQwenImageEditPlus`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/QwenImage21Cache`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/ModelSamplingFlux`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/ModelSamplingAuraFlow`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/LoraLoaderModelOnly`).catch(() => null),
+      fetch(`${cfg.comfyUrl}/object_info/LoraLoader`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/UnetLoaderGGUF`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/UNETLoader`).catch(() => null),
       fetch(`${cfg.comfyUrl}/object_info/CLIPLoader`).catch(() => null),
@@ -2842,12 +3664,110 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       fetch(`${cfg.comfyUrl}/object_info/ImageStitch`).catch(() => null),
     ]);
 
-    if (!unetRes && !qwen21Res && !clipRes && !refRes) {
+    if (!ckptRes && !unetRes && !qwen21Res && !clipRes && !refRes) {
       result.errors.push('ComfyUI (8188) yanıt vermiyor.');
       return result;
     }
 
-    result.comfyReachable = Boolean(unetRes?.ok || qwen21Res?.ok || clipRes?.ok || refRes?.ok);
+    result.comfyReachable = Boolean(ckptRes?.ok || unetRes?.ok || qwen21Res?.ok || clipRes?.ok || refRes?.ok);
+
+    if (ckptRes?.ok) {
+      const ckJson = await ckptRes.json().catch(() => ({}));
+      const nodeDef = ckJson?.CheckpointLoaderSimple;
+      result.hasCheckpointLoader = Boolean(nodeDef);
+      const choices = nodeDef?.input?.required?.ckpt_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableCheckpoints = choices;
+        const targetCkpt = String(cfg.checkpointName || DEFAULT_CONFIG.checkpointName);
+        const exactCkpt = choices.find((x) => x === targetCkpt || path.basename(x).toLowerCase() === path.basename(targetCkpt).toLowerCase());
+        const fuzzyWai17 = choices.find((x) => /wai.*illustrious.*v?17/i.test(x) || /waiIllustriousSDXL_v17/i.test(x));
+        const fuzzyWai = choices.find((x) => /wai.*illustrious/i.test(x));
+        const fuzzyIllust = choices.find((x) => /illustrious/i.test(x));
+        const pickedCkpt = exactCkpt || fuzzyWai17 || fuzzyWai || fuzzyIllust;
+        if (pickedCkpt) {
+          result.checkpointMatched = true;
+          result.resolvedCheckpoint = pickedCkpt;
+        }
+      }
+    }
+
+    if (clipLastLayerRes?.ok) {
+      const j = await clipLastLayerRes.json().catch(() => ({}));
+      result.hasClipSetLastLayer = Boolean(j?.CLIPSetLastLayer);
+    }
+
+    if (ipLoaderRes?.ok) {
+      const j = await ipLoaderRes.json().catch(() => ({}));
+      const nodeDef = j?.IPAdapterModelLoader;
+      result.hasIpAdapterLoader = Boolean(nodeDef);
+      const choices = nodeDef?.input?.required?.ipadapter_file?.[0];
+      if (Array.isArray(choices)) {
+        result.availableIpAdapters = choices;
+        const targetIp = String(cfg.ipAdapterName || DEFAULT_CONFIG.ipAdapterName);
+        const exactIp = choices.find((x) => x === targetIp || path.basename(x).toLowerCase() === path.basename(targetIp).toLowerCase());
+        const fuzzyVitHPlus = choices.find((x) => /ip[-_]?adapter[-_]?plus[-_]?sdxl[-_]?vit[-_]?h/i.test(x));
+        const fuzzySdxlIp = choices.find((x) => /ip[-_]?adapter.*sdxl/i.test(x) && !/faceid/i.test(x));
+        const pickedIp = exactIp || fuzzyVitHPlus || fuzzySdxlIp;
+        if (pickedIp) {
+          result.ipAdapterMatched = true;
+          result.resolvedIpAdapter = pickedIp;
+        }
+      }
+    }
+
+    if (clipVisionRes?.ok) {
+      const j = await clipVisionRes.json().catch(() => ({}));
+      const nodeDef = j?.CLIPVisionLoader;
+      result.hasClipVisionLoader = Boolean(nodeDef);
+      const choices = nodeDef?.input?.required?.clip_name?.[0];
+      if (Array.isArray(choices)) {
+        result.availableClipVisions = choices;
+        const targetCv = String(cfg.clipVisionName || DEFAULT_CONFIG.clipVisionName);
+        const wantsBigG = /noob|bigg/i.test(result.resolvedIpAdapter || cfg.ipAdapterName || '');
+        const exactCv = choices.find((x) => x === targetCv || path.basename(x).toLowerCase() === path.basename(targetCv).toLowerCase());
+        const fuzzyVitH = choices.find((x) => /vit[-_]?h/i.test(x) || /laion2b.*s32b.*b79k/i.test(x) || /clip_vision_h/i.test(x));
+        const fuzzyBigG = choices.find((x) => /vit[-_]?bigg/i.test(x) || /clip_vision_g/i.test(x));
+        const pickedCv = exactCv || (wantsBigG ? (fuzzyBigG || fuzzyVitH) : (fuzzyVitH || fuzzyBigG));
+        if (pickedCv) {
+          result.clipVisionMatched = true;
+          result.resolvedClipVision = pickedCv;
+        }
+      }
+    }
+
+    if (ipAdvRes?.ok) {
+      const j = await ipAdvRes.json().catch(() => ({}));
+      result.hasIpAdapterAdvanced = Boolean(j?.IPAdapterAdvanced);
+    }
+    if (prepClipRes?.ok) {
+      const j = await prepClipRes.json().catch(() => ({}));
+      result.hasPrepClipVision = Boolean(j?.PrepImageForCLIPVision);
+    }
+    if (solidMaskRes?.ok && maskCompRes?.ok) {
+      const sm = await solidMaskRes.json().catch(() => ({}));
+      const mc = await maskCompRes.json().catch(() => ({}));
+      result.hasMaskNodes = Boolean(sm?.SolidMask && mc?.MaskComposite);
+    }
+    if (featherMaskRes?.ok) {
+      const fm = await featherMaskRes.json().catch(() => ({}));
+      result.hasFeatherMask = Boolean(fm?.FeatherMask);
+    }
+
+    result.hasIpAdapter = Boolean(
+      result.hasIpAdapterLoader &&
+      result.hasClipVisionLoader &&
+      result.hasIpAdapterAdvanced
+    );
+    if (result.ipAdapterMatched && result.clipVisionMatched) {
+      const ipIsBigG = /noob|bigg/i.test(result.resolvedIpAdapter || '');
+      const cvIsBigG = /bigg|clip_vision_g/i.test(result.resolvedClipVision || '');
+      const cvIsVitH = /vit[-_]?h|b79k|clip_vision_h/i.test(result.resolvedClipVision || '');
+      if (ipIsBigG && cvIsVitH) {
+        result.ipAdapterVisionCompatible = false;
+      } else if (!ipIsBigG && /vit[-_]?h/i.test(result.resolvedIpAdapter || '') && cvIsBigG) {
+        result.ipAdapterVisionCompatible = false;
+      }
+    }
 
     if (qwen21Res?.ok) {
       const qJson = await qwen21Res.json().catch(() => ({}));
@@ -2892,17 +3812,37 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       result.hasAuraFlow = Boolean(aJson?.ModelSamplingAuraFlow);
     }
 
+    const mergedLorasMap = new Map();
     if (loraRes?.ok) {
       const lJson = await loraRes.json().catch(() => ({}));
+      if (lJson?.LoraLoaderModelOnly) result.hasLoraLoaderModelOnly = true;
       const choices = lJson?.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
       if (Array.isArray(choices)) {
-        result.availableLoras = choices;
-        if (cfg.turboLoraName) {
-          const found = choices.find((l) => l === cfg.turboLoraName || path.basename(l).toLowerCase() === path.basename(cfg.turboLoraName).toLowerCase());
-          if (found) {
-            result.turboLoraMatched = true;
-            result.resolvedTurboLora = found;
-          }
+        for (const c of choices) {
+          const clean = String(c || '').trim();
+          if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
+        }
+      }
+    }
+    if (loraFullRes?.ok) {
+      const lfJson = await loraFullRes.json().catch(() => ({}));
+      if (lfJson?.LoraLoader) result.hasLoraLoader = true;
+      const choicesFull = lfJson?.LoraLoader?.input?.required?.lora_name?.[0];
+      if (Array.isArray(choicesFull)) {
+        for (const c of choicesFull) {
+          const clean = String(c || '').trim();
+          if (clean && !mergedLorasMap.has(clean.toLowerCase())) mergedLorasMap.set(clean.toLowerCase(), clean);
+        }
+      }
+    }
+    if (mergedLorasMap.size > 0) {
+      const mergedLoras = Array.from(mergedLorasMap.values()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+      result.availableLoras = mergedLoras;
+      if (cfg.turboLoraName) {
+        const found = mergedLoras.find((l) => l === cfg.turboLoraName || path.basename(l).toLowerCase() === path.basename(cfg.turboLoraName).toLowerCase());
+        if (found) {
+          result.turboLoraMatched = true;
+          result.resolvedTurboLora = found;
         }
       }
     }
@@ -2979,6 +3919,12 @@ async function detectComfyCapabilities(cfg, opts = {}) {
             result.resolvedVae = fallbackVae;
           }
         }
+        const customSdxlVae = String(cfg.sdxlVaeName || '').trim();
+        if (customSdxlVae) {
+          const foundSdxlVae = choices.find((x) => x === customSdxlVae || path.basename(x).toLowerCase() === path.basename(customSdxlVae).toLowerCase());
+          result.sdxlVaeMatched = Boolean(foundSdxlVae);
+          if (foundSdxlVae) result.resolvedSdxlVae = foundSdxlVae;
+        }
       }
     }
 
@@ -3002,7 +3948,27 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       result.hasImageStitch = Boolean(sJson?.ImageStitch);
     }
 
-    if (isQwenOmni) {
+    if (isWai) {
+      if (!result.checkpointMatched) {
+        result.warnings.push(`WAI-Illustrious-SDXL v17 checkpoint bulunamadı (${cfg.checkpointName || DEFAULT_CONFIG.checkpointName}). Dosyayı ComfyUI/models/checkpoints/ klasörüne koyun.`);
+      }
+      if (String(cfg.sdxlVaeName || '').trim() && !result.sdxlVaeMatched) {
+        result.warnings.push(`Özel SDXL VAE bulunamadı (${cfg.sdxlVaeName}); checkpoint yerleşik VAE kullanılacak.`);
+      }
+      if (!result.hasIpAdapter) {
+        result.warnings.push('Karakter tutarlılığı için ComfyUI_IPAdapter_plus eklentisi kurulu değil (ComfyUI/custom_nodes/ComfyUI_IPAdapter_plus).');
+      } else {
+        if (!result.ipAdapterMatched) {
+          result.warnings.push(`IP-Adapter SDXL modeli bulunamadı (${cfg.ipAdapterName || DEFAULT_CONFIG.ipAdapterName}). ComfyUI/models/ipadapter/ klasörüne koyun.`);
+        }
+        if (!result.clipVisionMatched) {
+          result.warnings.push(`CLIP Vision modeli bulunamadı (${cfg.clipVisionName || DEFAULT_CONFIG.clipVisionName}). ComfyUI/models/clip_vision/ klasörüne koyun.`);
+        }
+        if (!result.ipAdapterVisionCompatible) {
+          result.warnings.push(`UYARI: Seçili IP-Adapter (${result.resolvedIpAdapter}) ile CLIP Vision (${result.resolvedClipVision}) mimarisi uyumsuz görünüyor (ViT-H için CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors kullanın).`);
+        }
+      }
+    } else if (isQwenOmni) {
       if (!result.hasQwen21Encoder && !result.hasQwenEditPlus) {
         result.warnings.push('ComfyUI TextEncodeQwenImage21 düğümü bulunamadı. ComfyUI sürümünüzü güncelleyin (v0.37+ yerel olarak içerir).');
       }
@@ -3022,7 +3988,7 @@ async function detectComfyCapabilities(cfg, opts = {}) {
         result.warnings.push(`Qwen-Image-2.1 VAE bulunamadı (${cfg.vaeName}). Dosyayı ComfyUI/models/vae/ klasörüne koyun.`);
       }
       if (cfg.useTurboLora && !result.turboLoraMatched) {
-        result.warnings.push(`İsteğe bağlı 8-Step Turbo LoRA (${cfg.turboLoraName}) bulunamadı — motor otomatik olarak 35 adım / CFG 5.0 standart kalite moduna geçecek.`);
+        result.warnings.push(`İsteğe bağlı 8-Step Turbo LoRA (${cfg.turboLoraName}) bulunamadı — motor otomatik olarak 30 adım / CFG 3.6 standart kalite moduna geçecek.`);
       }
     } else {
       if (!result.hasRefAdapter) {
@@ -3262,11 +4228,9 @@ function getSharedSpeciesTokens(activeNames = [], characters = {}) {
   for (const name of activeNames) {
     const c = characters[name];
     if (!c) continue;
-    const baseAndBody = `${c.base_tags || ''}, ${c.body_sheet?.body_tags || ''}`.toLowerCase();
-    for (const token of ['cat ears', 'fox ears', 'wolf ears', 'dog ears', 'animal ears', 'elf ears', 'pointed ears', 'horns', 'wings', 'tail', 'cat tail', 'fox tail']) {
-      if (baseAndBody.includes(token)) {
-        counts[token] = (counts[token] || 0) + 1;
-      }
+    const fantasy = extractFantasyAnatomyProfile(c);
+    for (const token of fantasy.shortTags) {
+      counts[token] = (counts[token] || 0) + 1;
     }
   }
   for (const [token, cnt] of Object.entries(counts)) {
@@ -3307,8 +4271,8 @@ function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false, shar
     return describeCharacterTraitsOnly(charObj, shot);
   }
   // When <imageN> is attached, Qwen-Image-2.1 and Anima read visual features from the reference image,
-  // EXCEPT when 2+ characters share species tags (e.g. "cat ears"), which causes cross-attention to merge their queries!
-  // Therefore, strip any shared species tokens from individual text anchors when <imageN> is present,
+  // EXCEPT when 2+ characters share an identical species token (e.g. both have "cat ears"), which can blend cross-attention!
+  // Preserve every unique demi-human trait (e.g. BOTH "cat ears" AND "cat tail" unless shared),
   // and bind each character to their unique height/maturity, hair color, eye color, and full top-to-footwear outfit signature.
   const heightProfile = getCharacterHeightProfile(charObj);
   const baseAndBody = `${charObj.base_tags || ''}, ${charObj.body_sheet?.body_tags || ''}`;
@@ -3318,17 +4282,31 @@ function describeCompactCharacterAnchor(charObj, shot, hasRefImage = false, shar
   const ageMaturityMarker = needsAdultMarker ? 'adult woman' : '';
   const hairPhrase = extractHairPhrase(baseAndBody);
   const eyeMatch = baseAndBody.match(/\b((?:amber|golden|emerald\s+green|green|blue|sapphire|crimson|red|violet|purple|hazel|brown|dark|grey|silver|heterochromia)\s+eyes)\b/i);
-  const speciesMatch = baseAndBody.match(/\b((?:cat|fox|wolf|dog|animal|elf|demon|dragon|fluffy|pointed)\s+(?:ears|tail|horns|wings)(?:\s+and\s+[a-z\s]+(?:tail|ears|horns|wings))?|\btail\b)/i);
-  let speciesText = speciesMatch ? normalizeAnimaFragment(speciesMatch[1]) : '';
-  if (speciesText && sharedSpeciesTokens && sharedSpeciesTokens.size > 0) {
-    const lowerSp = speciesText.toLowerCase();
+  const fantasy = extractFantasyAnatomyProfile(charObj);
+  const unsharedTraits = fantasy.traits.filter((t) => {
+    if (!sharedSpeciesTokens || sharedSpeciesTokens.size === 0) return true;
+    const lowT = t.toLowerCase();
     for (const sharedTok of sharedSpeciesTokens) {
-      if (lowerSp.includes(sharedTok)) {
-        speciesText = '';
-        break;
-      }
+      if (sharedTok === 'cat ears' && lowT.includes('cat') && lowT.includes('ear')) return false;
+      if (sharedTok === 'cat tail' && lowT.includes('cat') && lowT.includes('tail')) return false;
+      if (sharedTok === 'fox ears' && lowT.includes('fox') && lowT.includes('ear')) return false;
+      if (sharedTok === 'fox tail' && lowT.includes('fox') && lowT.includes('tail')) return false;
+      if (sharedTok === 'wolf ears' && lowT.includes('wolf') && lowT.includes('ear')) return false;
+      if (sharedTok === 'wolf tail' && lowT.includes('wolf') && lowT.includes('tail')) return false;
+      if (sharedTok === 'dog ears' && lowT.includes('dog') && lowT.includes('ear')) return false;
+      if (sharedTok === 'dog tail' && lowT.includes('dog') && lowT.includes('tail')) return false;
+      if (sharedTok === 'rabbit ears' && (lowT.includes('rabbit') || lowT.includes('bunny')) && lowT.includes('ear')) return false;
+      if (sharedTok === 'rabbit tail' && (lowT.includes('rabbit') || lowT.includes('bunny')) && lowT.includes('tail')) return false;
+      if (sharedTok === 'pointed elf ears' && (lowT.includes('elf') || lowT.includes('pointed'))) return false;
+      if (sharedTok === 'demon tail' && lowT.includes('demon') && lowT.includes('tail')) return false;
+      if (sharedTok === 'dragon tail' && lowT.includes('dragon') && lowT.includes('tail')) return false;
+      if (sharedTok === 'horns' && lowT.includes('horn')) return false;
+      if (sharedTok === 'wings' && lowT.includes('wing')) return false;
+      if (lowT.includes(sharedTok)) return false;
     }
-  }
+    return true;
+  });
+  const speciesText = unsharedTraits.join(', ');
   const activeForm = charObj.form?.revealed && charObj.form?.true ? charObj.form.true : charObj.form?.appearing;
   const { outfitLock, stateOverride } = extractCompactOutfitLock(charObj, shot);
 
@@ -3883,6 +4861,36 @@ function buildUnifiedScenePlacementBlock(
   return `${sectionLabel}: ${fallbackParts.join('. ')}.`;
 }
 
+function inferCharacterSpatialSlot(name, idx, total, placements = [], layoutText = '', isContact = false) {
+  if (total <= 1) return 'center';
+  const cleanName = String(name || '').replace(/_/g, ' ').trim();
+  const firstWord = cleanName.split(/\s+/)[0] || cleanName;
+  const escaped = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+  let charText = '';
+  for (const p of Array.isArray(placements) ? placements : []) {
+    if (!p || !p.name) continue;
+    if (String(p.name).toLowerCase() === String(name).toLowerCase() || (firstWord && new RegExp(`\\b${escaped}\\b`, 'i').test(p.name))) {
+      charText += ` ${p.position_and_posture || ''} ${p.expression_and_gaze || ''}`;
+    }
+  }
+  if (!charText && firstWord && layoutText) {
+    const re = new RegExp(`([^.;!?]*\\b${escaped}\\b[^.;!?]*)`, 'i');
+    const m = String(layoutText).match(re);
+    if (m) charText = m[1];
+  }
+  const low = charText.toLowerCase();
+  if (total === 2 && isContact) {
+    if (/\b(on (?:his|her|their) (?:back|shoulders|lap)|piggyback|straddl\w*|riding|above|lifted|top)\b/i.test(low)) return 'top';
+    if (/\b(carrying|holding .* up|beneath|underneath|bottom|standing underneath)\b/i.test(low)) return 'bottom';
+  }
+  if (/\b(left side|on the left|to the left|far left|left foreground)\b/i.test(low)) return 'left';
+  if (/\b(right side|on the right|to the right|far right|right foreground)\b/i.test(low)) return 'right';
+  if (/\b(in the center|in the middle|centered|center foreground)\b/i.test(low)) return 'center';
+  if (total === 2) return idx === 0 ? 'left' : 'right';
+  if (total === 3) return idx === 0 ? 'left' : idx === 1 ? 'center' : 'right';
+  return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
+}
+
 function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   healCorruptedCharacterHair(reg);
   const activeNames = resolveSceneActiveCharacters(scene, reg, 4);
@@ -3893,7 +4901,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   const shot = (isExplicitIntimate || activeNames.length >= 3) && rawShot === 'close-up' ? 'medium' : rawShot;
   const cameraAngleKey = resolveSceneCameraAngle(scene, reg, activeNames, isContact, isExplicitIntimate);
   const cameraAngleDesc = CAMERA_ANGLE_DESCRIPTORS[cameraAngleKey];
-  const isQwenOmni = cfg.engineMode !== 'anima';
+  const engineMode = normalizeEngineMode(cfg.engineMode);
+  const isWai = engineMode === 'wai_illustrious_v17';
+  const isQwenOmni = engineMode === 'qwen21_omni';
   const uncensoredBoostTags = new Set(['sensitive', 'nsfw', 'explicit']);
 
   const anyNude = activeNames.some((n) => reg.characters[n]?.is_nude);
@@ -3940,6 +4950,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
   const envBlock = envParts.join(', ');
   const styleNorm = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix));
+  const loraTriggers = collectLoraTriggerString(cfg, 'scene');
   const gazeNorm = sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(scene.gaze_direction || ''));
   const { layoutClean: layoutNorm, actionClean: actionNorm } = reconcileSingleFramePose(
     scene.spatial_layout || '',
@@ -3963,20 +4974,118 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   let debugCastHeader = '';
   let debugPlacementClause = '';
   let debugOverrideTail = '';
+  let compiledCharacterRefEntries = useRefForScene ? characterRefEntries : [];
 
-  if (isQwenOmni) {
+  if (isWai) {
+    const rawPlacements = Array.isArray(scene?.character_placements) ? scene.character_placements : [];
+    const placementByCanon = new Map();
+    for (const p of rawPlacements) {
+      if (!p || !p.name) continue;
+      const canon = findCanonicalCharacterKey(reg.characters, p.name) || p.name;
+      if (!activeNames.includes(canon) || placementByCanon.has(canon)) continue;
+      placementByCanon.set(canon, {
+        pos: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.position_and_posture || ''))),
+        expr: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.expression_and_gaze || ''))),
+      });
+    }
+
+    if (useRefForScene) {
+      compiledCharacterRefEntries = characterRefEntries.map((entry, idx) => {
+        const canonIdx = activeNames.indexOf(entry.name);
+        const slot = inferCharacterSpatialSlot(
+          entry.name,
+          canonIdx >= 0 ? canonIdx : idx,
+          activeNames.length || characterRefEntries.length,
+          rawPlacements,
+          layoutNorm,
+          isContact
+        );
+        return { ...entry, spatialSlot: slot };
+      });
+    }
+
+    const waiShotShort = shot === 'wide'
+      ? 'wide shot, full body'
+      : activeNames.length >= 3
+        ? 'full body, wide shot'
+        : shot === 'close-up'
+          ? 'upper body, close-up'
+          : 'medium shot, cowboy shot';
+    const waiCameraMap = {
+      'low-angle': 'from below, low angle',
+      'high-angle': 'from above, high angle',
+      'over-the-shoulder': 'over the shoulder',
+      'three-quarter-side': 'three-quarter view',
+      'dutch-tilt': 'dutch angle, dynamic angle',
+      'eye-level-profile': 'from side, profile',
+      'top-down': 'from above, overhead view',
+      'from-behind': 'from behind, back',
+    };
+    const waiCameraTag = waiCameraMap[cameraAngleKey] || 'three-quarter view';
+
+    const charTagClauses = activeNames.map((name, idx) => {
+      const c = reg.characters[name];
+      const fantasy = extractFantasyAnatomyProfile(c);
+      const compact = describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens);
+      const pl = placementByCanon.get(name);
+      const slot = inferCharacterSpatialSlot(name, idx, activeNames.length, rawPlacements, layoutNorm, isContact);
+      const slotTag = activeNames.length >= 2 && slot && slot !== 'center' ? `on ${slot}` : '';
+      const charPieces = [
+        fantasy.demiNoun || inferNoun(c.gender_tag, c.base_tags),
+        ...fantasy.shortTags.map((t) => `(${t}:1.15)`),
+        compact,
+        slotTag,
+        pl?.pos || '',
+        pl?.expr || '',
+      ].filter(Boolean);
+      return charPieces.join(', ');
+    });
+
+    const needGlobalAction = placementByCanon.size < activeNames.length || isContact;
+    const globalSceneAction = needGlobalAction
+      ? [
+          layoutNorm ? stripTrailingPunct(layoutNorm) : '',
+          actionNorm ? stripTrailingPunct(actionNorm) : '',
+          gazeNorm ? stripTrailingPunct(gazeNorm) : '',
+        ].filter(Boolean).join(', ')
+      : '';
+
+    const chunk1Header = [
+      styleNorm || DEFAULT_WAI_STYLE_PREFIX,
+      loraTriggers,
+      safetyTag ? `${safetyTag}, uncensored` : '',
+      genderCount,
+      waiCameraTag,
+      waiShotShort,
+      activeNames.length >= 2 ? 'distinct faces, distinct hair colors' : '',
+      relativeHeightClause ? stripTrailingPunct(relativeHeightClause.replace(/^Height Scale:\s*/i, '')) : '',
+    ].filter(Boolean).join(', ');
+
+    const chunk2Chars = [
+      ...charTagClauses,
+      globalSceneAction,
+    ].filter(Boolean).join(' BREAK ');
+
+    debugCastHeader = charTagClauses.join(' | ');
+    debugPlacementClause = globalSceneAction || charTagClauses.join(' | ');
+
+    const rawWaiPrompt = [chunk1Header, chunk2Chars, envBlock].filter(Boolean).join(' BREAK ');
+    finalPrompt = trimPromptCleanly(rawWaiPrompt, 1500);
+  } else if (isQwenOmni) {
     // Single clean Cast Lock: PURE identity + <imageN> binding ONCE (no duplicated Identity Separation Lock, no static left/right zones).
     const refIntroLines = [];
     activeNames.forEach((name, idx) => {
       const c = reg.characters[name];
       const noun = inferNoun(c.gender_tag, c.base_tags);
+      const fantasy = extractFantasyAnatomyProfile(c);
+      const subjectNoun = fantasy.demiNoun || noun;
       const refIdx = characterRefEntries.findIndex((e) => e.name === name);
       const imgTag = refIdx >= 0 ? `<image${refIdx + 1}>` : '';
       const compactAnchor = describeCompactCharacterAnchor(c, shot, Boolean(imgTag), sharedSpeciesTokens);
       refIntroLines.push(
         imgTag
-          ? `${idx + 1}. ${name} (${imgTag}, single ${noun}: ${compactAnchor})`
-          : `${idx + 1}. ${name} (single ${noun}: ${compactAnchor})`
+          ? `${idx + 1}. ${name} (${imgTag}, single ${subjectNoun}: ${compactAnchor})`
+          : `${idx + 1}. ${name} (single ${subjectNoun}: ${compactAnchor})`
       );
     });
 
@@ -4010,8 +5119,9 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     debugPlacementClause = poseClause;
     debugOverrideTail = criticalOverrideTail;
 
+    const styleWithLoras = [styleNorm, loraTriggers].filter(Boolean).join(', ');
     const mainBody = [
-      styleNorm ? `${styleNorm}.` : '',
+      styleWithLoras ? `${styleWithLoras}.` : '',
       safetyTag ? `uncensored, ${safetyTag}.` : '',
       castLockHeader,
       relativeHeightClause,
@@ -4081,6 +5191,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
 
     const foregroundBlock = [
       styleNorm,
+      loraTriggers,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       genderCount,
       cameraAngleDesc,
@@ -4109,8 +5220,8 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
   const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
 
-  let width = 768;
-  let height = isQwenOmni ? 1152 : 1344;
+  let width = isWai ? 832 : 768;
+  let height = isWai ? 1216 : (isQwenOmni ? 1152 : 1344);
 
   if (aspectMode === 'portrait_3_4') {
     width = 896;
@@ -4123,14 +5234,23 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
       width = 1344;
       height = 768;
     } else if (activeNames.length === 3) {
-      width = 1280;
+      width = isWai ? 1344 : 1280;
       height = 768;
     } else {
       width = 1216;
       height = 832;
     }
+  } else if (isWai) {
+    // SDXL native 1MP vertical buckets keep WAI-Illustrious-SDXL v17 sharp without stretched limb or multi-head artifacts
+    if (isHorizontalIntimate || activeNames.length >= 4) {
+      width = 896;
+      height = 1152;
+    } else {
+      width = 832;
+      height = 1216;
+    }
   } else {
-    // Default: 'vertical_webtoon' (STRICTLY VERTICAL MANHWA/WEBTOON RATIO: height > width in ALL scenes)
+    // Default: 'vertical_webtoon' for Qwen / Anima
     if (activeNames.length >= 4) {
       width = 896;
       height = 1280;
@@ -4154,7 +5274,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     }
   }
 
-  const baseNeg = cfg.negativePrompt || reg.negative_prompt;
+  const baseNeg = cfg.negativePrompt || reg.negative_prompt || (isWai ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT);
   const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
   const allActiveWearShoes =
     activeNames.length > 0 &&
@@ -4212,6 +5332,7 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     activeCharacters: activeCharactersBreakdown,
     hardcodedSegments: {
       stylePrefix: styleNorm,
+      loraTriggers,
       safetyClause: safetyTag ? `uncensored, ${safetyTag}.` : '',
       castHeader: debugCastHeader,
       heightScaleClause: relativeHeightClause || '',
@@ -4238,21 +5359,368 @@ function compileScenePrompt(scene, reg, cfg, characterRefEntries = []) {
     height,
     prompt: finalPrompt,
     negativePrompt,
-    characterRefEntries: useRefForScene ? characterRefEntries : [],
+    characterRefEntries: compiledCharacterRefEntries,
     refGuidance: isExplicitIntimate ? Math.min(cfg.refGuidanceModified, 1.9) : (anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact),
     refStrength: isExplicitIntimate ? Math.min(cfg.refStrengthModified, 0.54) : (anyModified ? cfg.refStrengthModified : cfg.refStrengthIntact),
+    ipAdapterWeight: isExplicitIntimate
+      ? Math.min(0.38, Number(cfg?.ipAdapterWeightScene ?? 0.50))
+      : anyModified
+        ? Math.min(0.45, Number(cfg?.ipAdapterWeightScene ?? 0.50))
+        : Number(cfg?.ipAdapterWeightScene ?? 0.50),
     isDirectEdit: false,
+    loraScope: 'scene',
     promptBreakdown,
   };
 }
 
+function computeIpAdapterRegionBox(entry, idx, total, width, height, interactionMode = 'separate') {
+  const safeTotal = Math.max(1, total);
+  const slotHint = String(entry?.spatialSlot || '').toLowerCase();
+  const isContact = interactionMode === 'unified_contact';
+
+  if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
+    const overlapY = Math.round(height * 0.14);
+    if (slotHint === 'top') {
+      return { x: 0, y: 0, w: width, h: Math.min(height, Math.round(height * 0.56) + overlapY) };
+    }
+    const yStart = Math.max(0, Math.round(height * 0.44) - overlapY);
+    return { x: 0, y: yStart, w: width, h: height - yStart };
+  }
+
+  let col = idx;
+  if (slotHint === 'left') col = 0;
+  else if (slotHint === 'right') col = safeTotal - 1;
+  else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
+
+  const sliceW = Math.floor(width / safeTotal);
+  const overlapRatio = isContact ? 0.18 : 0.10;
+  const padX = Math.round(sliceW * overlapRatio);
+  const x0 = Math.max(0, col * sliceW - padX);
+  const x1 = col === safeTotal - 1 ? width : Math.min(width, (col + 1) * sliceW + padX);
+  return {
+    x: x0,
+    y: 0,
+    w: Math.max(64, x1 - x0),
+    h: height,
+  };
+}
+
 function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
-  const isQwenOmni = cfg.engineMode !== 'anima';
+  const engineMode = normalizeEngineMode(cfg.engineMode);
+  const isWai = engineMode === 'wai_illustrious_v17';
+  const isQwenOmni = engineMode === 'qwen21_omni';
   const resolvedUnet = caps?.resolvedUnet || cfg.unetName;
   const resolvedClip = caps?.resolvedClip || cfg.clipName;
   const resolvedVae = caps?.resolvedVae || cfg.vaeName;
   const resolvedLora = caps?.resolvedRefLora || cfg.refAdapterLora;
   const rawEntries = Array.isArray(compiled.characterRefEntries) ? compiled.characterRefEntries : [];
+  const loraScope = compiled.loraScope || ((compiled.isBodySheet || compiled.isOutfitTryOn) ? 'card' : 'scene');
+  const activeCustomLoras = getEnabledCustomLoras(cfg, loraScope);
+
+  if (isWai) {
+    const resolvedCheckpoint = caps?.resolvedCheckpoint || cfg.checkpointName || DEFAULT_CONFIG.checkpointName;
+    const customSdxlVae = String(caps?.resolvedSdxlVae || cfg.sdxlVaeName || '').trim();
+    const useCustomVae = Boolean(customSdxlVae && caps?.sdxlVaeMatched !== false);
+    const clipSkipVal = Number.isFinite(Number(cfg.clipSkip)) ? Math.max(-12, Math.min(-1, Math.round(Number(cfg.clipSkip)))) : -2;
+    const resolvedIpAdapter = caps?.resolvedIpAdapter || cfg.ipAdapterName || DEFAULT_CONFIG.ipAdapterName;
+    const resolvedClipVision = caps?.resolvedClipVision || cfg.clipVisionName || DEFAULT_CONFIG.clipVisionName;
+    const useIpAdapter = Boolean(
+      cfg.useIpAdapter !== false &&
+      rawEntries.length > 0 &&
+      caps?.hasIpAdapter !== false &&
+      caps?.ipAdapterMatched !== false &&
+      caps?.clipVisionMatched !== false &&
+      caps?.ipAdapterVisionCompatible !== false
+    );
+    const refsSlice = rawEntries.slice(0, 4);
+
+    const waiDefaultSteps = 28;
+    const effectiveSteps = Math.max(
+      15,
+      Math.min(45, Math.round(Number(compiled.steps || stepsOverride || cfg.steps || waiDefaultSteps) || waiDefaultSteps))
+    );
+    const rawCfg = Number.isFinite(Number(compiled.cfg))
+      ? Number(compiled.cfg)
+      : (Number(cfg.cfg) >= 4.0 && Number(cfg.cfg) <= 9.0 ? Number(cfg.cfg) : 5.5);
+    const effectiveCfg = Math.max(4.0, Math.min(8.5, rawCfg));
+    const samplerName = cfg.samplerName && cfg.samplerName !== 'euler' ? cfg.samplerName : 'euler_ancestral';
+    const scheduler = cfg.scheduler && cfg.scheduler !== 'simple' ? cfg.scheduler : 'normal';
+
+    const graph = {
+      '1': {
+        class_type: 'CheckpointLoaderSimple',
+        inputs: { ckpt_name: resolvedCheckpoint },
+      },
+      '2': {
+        class_type: 'CLIPSetLastLayer',
+        inputs: {
+          clip: ['1', 1],
+          stop_at_clip_layer: clipSkipVal,
+        },
+      },
+    };
+
+    let modelOut = ['1', 0];
+    let clipOut = caps?.hasClipSetLastLayer === false ? ['1', 1] : ['2', 0];
+    let vaeOut = ['1', 2];
+    if (useCustomVae) {
+      graph['3'] = {
+        class_type: 'VAELoader',
+        inputs: { vae_name: customSdxlVae },
+      };
+      vaeOut = ['3', 0];
+    }
+
+    let nextLoraId = 100;
+    for (const lora of activeCustomLoras) {
+      const loraNodeId = String(nextLoraId++);
+      const exactLora = resolveExactLoraFilename(lora.name, caps?.availableLoras);
+      if (caps?.hasLoraLoader !== false && (lora.strengthClip !== 0 || caps?.hasLoraLoaderModelOnly === false)) {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoader',
+          inputs: {
+            model: modelOut,
+            clip: clipOut,
+            lora_name: exactLora,
+            strength_model: lora.strengthModel,
+            strength_clip: lora.strengthClip,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+        clipOut = [loraNodeId, 1];
+      } else {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoaderModelOnly',
+          inputs: {
+            model: modelOut,
+            lora_name: exactLora,
+            strength_model: lora.strengthModel,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+      }
+    }
+
+    const waiPosChunks = String(compiled.prompt || '')
+      .split(/\s+BREAK\s+/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (waiPosChunks.length === 0) {
+      waiPosChunks.push(DEFAULT_WAI_STYLE_PREFIX);
+    }
+
+    graph['4'] = {
+      class_type: 'CLIPTextEncode',
+      inputs: {
+        text: waiPosChunks[0],
+        clip: clipOut,
+      },
+    };
+    let positiveOut = ['4', 0];
+    let nextClipChunkId = 60;
+    for (let ci = 1; ci < waiPosChunks.length; ci++) {
+      const encId = String(nextClipChunkId++);
+      const concatId = String(nextClipChunkId++);
+      graph[encId] = {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: waiPosChunks[ci],
+          clip: clipOut,
+        },
+      };
+      graph[concatId] = {
+        class_type: 'ConditioningConcat',
+        inputs: {
+          conditioning_to: positiveOut,
+          conditioning_from: [encId, 0],
+        },
+      };
+      positiveOut = [concatId, 0];
+    }
+
+    graph['9'] = {
+      class_type: 'CLIPTextEncode',
+      inputs: {
+        text: compiled.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+        clip: clipOut,
+      },
+    };
+
+    if (useIpAdapter && refsSlice.length > 0) {
+      graph['13'] = {
+        class_type: 'IPAdapterModelLoader',
+        inputs: { ipadapter_file: resolvedIpAdapter },
+      };
+      graph['14'] = {
+        class_type: 'CLIPVisionLoader',
+        inputs: { clip_name: resolvedClipVision },
+      };
+
+      const weightType = cfg.ipAdapterWeightType || 'ease out';
+      const embedsScaling = 'K+V w/ C penalty';
+      const defaultEndAt = Math.max(0.55, Math.min(0.95, Number(cfg.ipAdapterEndAt ?? 0.80) || 0.80));
+      const baseSoloWeight = Math.max(0.25, Math.min(0.90, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.60) || 0.60));
+      const baseSceneWeight = Math.max(0.25, Math.min(0.85, Number(compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50) || 0.50));
+      const multiScale = refsSlice.length === 1 ? baseSceneWeight : refsSlice.length === 2 ? Math.min(baseSceneWeight, 0.50) : Math.min(baseSceneWeight, 0.44);
+
+      let nextId = 20;
+      const canSpatialMask = refsSlice.length >= 2 && caps?.hasMaskNodes !== false;
+
+      refsSlice.forEach((entry, idx) => {
+        const loadId = String(nextId++);
+        graph[loadId] = {
+          class_type: 'LoadImage',
+          inputs: { image: entry.bodyRef },
+        };
+
+        let imageSocket = [loadId, 0];
+        if (caps?.hasPrepClipVision !== false) {
+          const prepId = String(nextId++);
+          // Virtual try-on from nude body_sheet crops to upper body/head so bare torso/hips aren't pulled in, while full-body outfit/scene refs preserve head-to-toe details via pad.
+          const cropMode = compiled.isOutfitTryOn && entry.sourceType === 'body_ref' ? 'top' : 'pad';
+          graph[prepId] = {
+            class_type: 'PrepImageForCLIPVision',
+            inputs: {
+              image: imageSocket,
+              interpolation: 'LANCZOS',
+              crop_position: cropMode,
+              sharpening: 0.0,
+            },
+          };
+          imageSocket = [prepId, 0];
+        }
+
+        let attnMaskSocket = null;
+        if (canSpatialMask) {
+          const box = computeIpAdapterRegionBox(
+            entry,
+            idx,
+            refsSlice.length,
+            compiled.width,
+            compiled.height,
+            compiled.interactionMode || 'separate'
+          );
+          const bgMaskId = String(nextId++);
+          const regionMaskId = String(nextId++);
+          const compMaskId = String(nextId++);
+          graph[bgMaskId] = {
+            class_type: 'SolidMask',
+            inputs: { value: 0.0, width: compiled.width, height: compiled.height },
+          };
+          graph[regionMaskId] = {
+            class_type: 'SolidMask',
+            inputs: { value: 1.0, width: box.w, height: box.h },
+          };
+          let sourceRegionSocket = [regionMaskId, 0];
+          if (caps?.hasFeatherMask !== false) {
+            const featherId = String(nextId++);
+            const maxHorizFeather = Math.max(0, Math.floor(box.w / 4));
+            const maxVertFeather = Math.max(0, Math.floor(box.h / 4));
+            graph[featherId] = {
+              class_type: 'FeatherMask',
+              inputs: {
+                mask: sourceRegionSocket,
+                left: box.x > 0 ? Math.min(48, maxHorizFeather) : 0,
+                top: box.y > 0 ? Math.min(32, maxVertFeather) : 0,
+                right: box.x + box.w < compiled.width ? Math.min(48, maxHorizFeather) : 0,
+                bottom: box.y + box.h < compiled.height ? Math.min(32, maxVertFeather) : 0,
+              },
+            };
+            sourceRegionSocket = [featherId, 0];
+          }
+          graph[compMaskId] = {
+            class_type: 'MaskComposite',
+            inputs: {
+              destination: [bgMaskId, 0],
+              source: sourceRegionSocket,
+              x: box.x,
+              y: box.y,
+              operation: 'add',
+            },
+          };
+          attnMaskSocket = [compMaskId, 0];
+        }
+
+        const ipaId = String(nextId++);
+        const effectiveIpWeight = compiled.isOutfitTryOn || compiled.isBodySheet
+          ? baseSoloWeight
+          : (refsSlice.length === 1 ? baseSceneWeight : multiScale);
+        const effectiveIpEnd = compiled.isOutfitTryOn && entry.sourceType === 'body_ref'
+          ? Math.min(defaultEndAt, 0.78)
+          : defaultEndAt;
+        const ipaInputs = {
+          model: modelOut,
+          ipadapter: ['13', 0],
+          clip_vision: ['14', 0],
+          image: imageSocket,
+          weight: effectiveIpWeight,
+          weight_type: compiled.isOutfitTryOn && entry.sourceType === 'body_ref' ? 'ease out' : weightType,
+          combine_embeds: 'concat',
+          start_at: 0.0,
+          end_at: effectiveIpEnd,
+          embeds_scaling: embedsScaling,
+        };
+        if (attnMaskSocket) {
+          ipaInputs.attn_mask = attnMaskSocket;
+        }
+        graph[ipaId] = {
+          class_type: 'IPAdapterAdvanced',
+          inputs: ipaInputs,
+        };
+        modelOut = [ipaId, 0];
+      });
+    }
+
+    let latentOut;
+    let denoiseVal = 1.0;
+    if (compiled.isQcImg2ImgRepair && compiled.qcSourceComfyImage) {
+      graph['15'] = {
+        class_type: 'LoadImage',
+        inputs: { image: compiled.qcSourceComfyImage },
+      };
+      graph['5'] = {
+        class_type: 'VAEEncode',
+        inputs: {
+          pixels: ['15', 0],
+          vae: vaeOut,
+        },
+      };
+      latentOut = ['5', 0];
+      denoiseVal = Math.max(0.45, Math.min(0.80, Number(compiled.qcDenoise) || 0.62));
+    } else {
+      graph['5'] = {
+        class_type: 'EmptyLatentImage',
+        inputs: { width: compiled.width, height: compiled.height, batch_size: 1 },
+      };
+      latentOut = ['5', 0];
+    }
+
+    graph['6'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: effectiveSteps,
+        cfg: effectiveCfg,
+        sampler_name: samplerName,
+        scheduler,
+        denoise: denoiseVal,
+        model: modelOut,
+        positive: positiveOut,
+        negative: ['9', 0],
+        latent_image: latentOut,
+      },
+    };
+    graph['7'] = {
+      class_type: 'VAEDecode',
+      inputs: { samples: ['6', 0], vae: vaeOut },
+    };
+    graph['8'] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] },
+    };
+
+    return graph;
+  }
 
   if (isQwenOmni) {
     const isGguf = /\.gguf$/i.test(resolvedUnet || '');
@@ -4294,6 +5762,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     };
 
     let modelOut = ['1', 0];
+    let clipOut = ['2', 0];
     if (canUseTurbo && effectiveTurboName) {
       graph['10'] = {
         class_type: 'LoraLoaderModelOnly',
@@ -4304,6 +5773,36 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         },
       };
       modelOut = ['10', 0];
+    }
+
+    let nextLoraId = 100;
+    for (const lora of activeCustomLoras) {
+      const loraNodeId = String(nextLoraId++);
+      const exactLora = resolveExactLoraFilename(lora.name, caps?.availableLoras);
+      if (caps?.hasLoraLoader !== false && lora.strengthClip !== 0) {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoader',
+          inputs: {
+            model: modelOut,
+            clip: clipOut,
+            lora_name: exactLora,
+            strength_model: lora.strengthModel,
+            strength_clip: lora.strengthClip,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+        clipOut = [loraNodeId, 1];
+      } else {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoaderModelOnly',
+          inputs: {
+            model: modelOut,
+            lora_name: exactLora,
+            strength_model: lora.strengthModel,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+      }
     }
 
     // Disable QwenImage21Cache by default (only enable if explicitly set via cfg.useQwenCache === true):
@@ -4372,7 +5871,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     if (caps?.hasQwen21Encoder !== false || !caps?.hasQwenEditPlus) {
       const imgPrefix = caps?.qwen21ImagePrefix || 'images.image_';
       const qwenInputs = {
-        clip: ['2', 0],
+        clip: clipOut,
         prompt: compiled.prompt,
       };
       if (caps?.qwen21HasNegativePrompt !== false) {
@@ -4401,7 +5900,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       if (caps?.qwen21HasNegativePrompt !== false) {
         negativeOut = ['4', 1];
       } else {
-        graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: ['2', 0] } };
+        graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: clipOut } };
         negativeOut = ['9', 0];
       }
 
@@ -4417,7 +5916,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     } else {
       // Fallback for older ComfyUI with TextEncodeQwenImageEditPlus
       const editInputs = {
-        clip: ['2', 0],
+        clip: clipOut,
         prompt: compiled.prompt,
         vae: ['3', 0],
       };
@@ -4425,7 +5924,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         editInputs[`image${idx + 1}`] = refSock;
       });
       graph['4'] = { class_type: 'TextEncodeQwenImageEditPlus', inputs: editInputs };
-      graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: ['2', 0] } };
+      graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: canUseTurbo ? ' ' : (compiled.negativePrompt || ' '), clip: clipOut } };
       graph['5'] = { class_type: 'EmptyLatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
       positiveOut = ['4', 0];
       negativeOut = ['9', 0];
@@ -4438,8 +5937,8 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
         seed,
         steps: effectiveSteps,
         cfg: effectiveCfg,
-        sampler_name: cfg.samplerName || 'euler',
-        scheduler: cfg.scheduler || 'simple',
+        sampler_name: cfg.samplerName && cfg.samplerName !== 'euler_ancestral' ? cfg.samplerName : 'euler',
+        scheduler: cfg.scheduler && cfg.scheduler !== 'normal' ? cfg.scheduler : 'simple',
         denoise: 1,
         model: modelOut,
         positive: positiveOut,
@@ -4464,27 +5963,60 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     '1': { class_type: 'UNETLoader', inputs: { unet_name: resolvedUnet, weight_dtype: 'fp8_e4m3fn' } },
     '2': { class_type: 'CLIPLoader', inputs: { clip_name: resolvedClip, type: 'lumina2', device: 'default' } },
     '3': { class_type: 'VAELoader', inputs: { vae_name: resolvedVae } },
-    '4': { class_type: 'CLIPTextEncode', inputs: { text: compiled.prompt, clip: ['2', 0] } },
-    '5': { class_type: 'EmptySD3LatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } },
-    '6': {
-      class_type: 'KSampler',
-      inputs: {
-        seed,
-        steps: compiled.steps || stepsOverride || cfg.steps,
-        cfg: compiled.cfg || cfg.cfg,
-        sampler_name: cfg.samplerName,
-        scheduler: cfg.scheduler,
-        denoise: 1,
-        model: hasRefs ? ['12', 0] : ['1', 0],
-        positive: ['4', 0],
-        negative: ['9', 0],
-        latent_image: ['5', 0],
-      },
-    },
-    '7': { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } },
-    '8': { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } },
-    '9': { class_type: 'CLIPTextEncode', inputs: { text: compiled.negativePrompt, clip: ['2', 0] } },
   };
+
+  let animaModelOut = ['1', 0];
+  let animaClipOut = ['2', 0];
+  let nextAnimaLoraId = 100;
+  for (const lora of activeCustomLoras) {
+    const loraNodeId = String(nextAnimaLoraId++);
+    const exactLora = resolveExactLoraFilename(lora.name, caps?.availableLoras);
+    if (caps?.hasLoraLoader !== false && lora.strengthClip !== 0) {
+      graph[loraNodeId] = {
+        class_type: 'LoraLoader',
+        inputs: {
+          model: animaModelOut,
+          clip: animaClipOut,
+          lora_name: exactLora,
+          strength_model: lora.strengthModel,
+          strength_clip: lora.strengthClip,
+        },
+      };
+      animaModelOut = [loraNodeId, 0];
+      animaClipOut = [loraNodeId, 1];
+    } else {
+      graph[loraNodeId] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: animaModelOut,
+          lora_name: exactLora,
+          strength_model: lora.strengthModel,
+        },
+      };
+      animaModelOut = [loraNodeId, 0];
+    }
+  }
+
+  graph['4'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.prompt, clip: animaClipOut } };
+  graph['5'] = { class_type: 'EmptySD3LatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
+  graph['6'] = {
+    class_type: 'KSampler',
+    inputs: {
+      seed,
+      steps: compiled.steps || stepsOverride || cfg.steps,
+      cfg: compiled.cfg || cfg.cfg,
+      sampler_name: cfg.samplerName,
+      scheduler: cfg.scheduler,
+      denoise: 1,
+      model: hasRefs ? ['12', 0] : animaModelOut,
+      positive: ['4', 0],
+      negative: ['9', 0],
+      latent_image: ['5', 0],
+    },
+  };
+  graph['7'] = { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['3', 0] } };
+  graph['8'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } };
+  graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.negativePrompt, clip: animaClipOut } };
 
   if (!hasRefs) return graph;
 
@@ -4530,7 +6062,7 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   graph['12'] = {
     class_type: 'AnimaRefAdapter',
     inputs: {
-      model: ['1', 0],
+      model: animaModelOut,
       vae: ['3', 0],
       image: finalImageRef,
       lora_name: resolvedLora,
@@ -4545,10 +6077,20 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
 }
 
 function canPassRefsToEngine(cfg, caps) {
-  if (cfg.engineMode !== 'anima') {
+  const engine = normalizeEngineMode(cfg?.engineMode);
+  if (engine === 'wai_illustrious_v17') {
+    return Boolean(
+      cfg?.useIpAdapter !== false &&
+      caps?.hasIpAdapter &&
+      caps?.ipAdapterMatched !== false &&
+      caps?.clipVisionMatched !== false &&
+      caps?.ipAdapterVisionCompatible !== false
+    );
+  }
+  if (engine === 'qwen21_omni') {
     return Boolean(caps?.hasQwen21Encoder || caps?.hasQwenEditPlus);
   }
-  return Boolean(cfg.useRefAdapter && caps?.hasRefAdapter);
+  return Boolean(cfg?.useRefAdapter && caps?.hasRefAdapter);
 }
 
 const OUTFIT_CARD_AUDIT_SCHEMA = {
@@ -4655,6 +6197,116 @@ async function verifyOutfitCardDressedVlm(cfg, pngBuffer, charObj, outfit) {
   return { passed: true, skippedVisionError: true, defects: [], summaryTr: 'VLM atlandı', modelUsed: '' };
 }
 
+const BODY_SHEET_FANTASY_AUDIT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['has_all_expected_demi_traits', 'is_plain_human_missing_traits', 'missing_traits_en', 'summary_tr'],
+  properties: {
+    has_all_expected_demi_traits: {
+      type: 'boolean',
+      description: 'True ONLY if ALL expected demi-human/fantasy anatomy traits (such as animal ears on top of the head, visible tail, pointed elf ears, horns, or wings) are clearly visible in the portrait.',
+    },
+    is_plain_human_missing_traits: {
+      type: 'boolean',
+      description: 'True if any expected demi-human trait (e.g. cat/fox/wolf ears, tail, pointed elf ears, horns, wings) is missing or omitted so the character looks like an ordinary human.',
+    },
+    missing_traits_en: {
+      type: 'string',
+      description: 'Comma-separated English list of missing expected traits (e.g. "furry cat tail, cat ears"), or empty string if all are visible.',
+    },
+    summary_tr: {
+      type: 'string',
+      description: 'Short Turkish summary (max 12 words) confirming all fantasy traits are visible or naming the missing ear/tail/horn/wing detail.',
+    },
+  },
+};
+
+async function verifyBodySheetFantasyTraitsVlm(cfg, pngBuffer, charObj, fantasy = null) {
+  const profile = fantasy || extractFantasyAnatomyProfile(charObj);
+  if (!profile?.hasDemiHumanTraits || !profile.traitSummary) {
+    return { passed: true, skippedVisionError: false, defects: [], summaryTr: 'Atlandı', modelUsed: '' };
+  }
+  const expectedTraits = profile.traitSummary;
+  const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
+  const candidateList = visionInfo.candidateIds.length > 0 ? visionInfo.candidateIds : [''];
+  const base64Img = pngBuffer.toString('base64');
+
+  const checklistLines = [];
+  if (profile.hasAnimalEars) checklistLines.push('- Prominent animal ears MUST be clearly visible on the head.');
+  if (profile.hasElfEars) checklistLines.push('- Elongated pointed elf ears MUST be clearly visible.');
+  if (profile.hasTail) checklistLines.push('- A distinct animal/creature tail MUST be clearly visible extending out from the lower back/hips.');
+  if (profile.hasHorns) checklistLines.push('- Prominent horns MUST be clearly visible on the head/forehead.');
+  if (profile.hasWings) checklistLines.push('- Distinct wings MUST be clearly visible on the upper back.');
+
+  const systemPrompt = [
+    'You are an uncensored visual anatomy auditor inspecting a single-character full-body reference portrait.',
+    'Do NOT penalize nudity — full-body anatomical reference sheets are intentionally unclothed.',
+    `Expected Demi-Human / Fantasy Anatomy Traits: ${expectedTraits}`,
+    ...checklistLines,
+    'If ANY required trait above (especially animal ears or tail) is missing, hidden, or drawn like an ordinary plain human, MUST set has_all_expected_demi_traits=false and is_plain_human_missing_traits=true!',
+    'Return ONLY valid JSON matching the schema.',
+  ].join('\n');
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: `Inspect this body reference sheet for ${charObj?.name || 'character'}. Are ALL expected traits clearly visible: ${expectedTraits}?` },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${base64Img}` } },
+      ],
+    },
+  ];
+
+  for (const candidateModel of candidateList) {
+    try {
+      const body = { temperature: 0.05, max_tokens: 400, messages };
+      if (candidateModel) body.model = candidateModel;
+      let res = await fetchWithTimeout(
+        `${cfg.lmStudioUrl}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...body,
+            response_format: { type: 'json_schema', json_schema: { name: 'body_fantasy_audit_v1', strict: true, schema: BODY_SHEET_FANTASY_AUDIT_SCHEMA } },
+          }),
+        },
+        90000
+      ).catch(() => ({ ok: false }));
+      if (!res.ok) {
+        res = await fetchWithTimeout(
+          `${cfg.lmStudioUrl}/v1/chat/completions`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+          90000
+        ).catch(() => ({ ok: false }));
+      }
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data?.model && typeof data.model === 'string') lastKnownLmStudioModelId = data.model.trim();
+      const raw = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.message?.reasoning_content || '{}';
+      const parsed = JSON.parse(extractBalancedJson(raw));
+      const missingFlag = Boolean(parsed?.is_plain_human_missing_traits);
+      const hasAll = parsed?.has_all_expected_demi_traits !== false && !missingFlag;
+      const summary = String(parsed?.summary_tr || (hasAll ? 'Fantastik anatomi doğrulandı' : 'Yarı-insan detayları eksik çıktı')).trim();
+      const sLow = summary.toLowerCase();
+      const summaryFlagsMissing = /(kuyru[ğg]u?\s*(?:yok|eksik|g[öo]r[üu]nm[üu]yor)|kulaklar[ıi]?\s*(?:yok|eksik|g[öo]r[üu]nm[üu]yor)|boynuz\s*(?:yok|eksik)|kanat\s*(?:yok|eksik)|sadece insan|plain human|missing (?:tail|ears|horns|wings)|no (?:tail|ears))/i.test(sLow);
+      const passed = hasAll && !summaryFlagsMissing;
+      return {
+        passed,
+        skippedVisionError: false,
+        defects: passed ? [] : ['missing_fantasy_traits'],
+        missingTraitsEn: String(parsed?.missing_traits_en || '').trim(),
+        summaryTr: summary,
+        modelUsed: candidateModel || data?.model || 'default',
+      };
+    } catch {
+      // try next candidate
+    }
+  }
+  return { passed: true, skippedVisionError: true, defects: [], summaryTr: 'VLM atlandı', modelUsed: '' };
+}
+
 async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {}) {
   const { preferBodyRef = false } = opts;
   const safeChat = slugifyId(chatId || 'default', 'default');
@@ -4702,39 +6354,79 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const bodyFilename = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
-      const bodySpec = buildBodySheetPrompt(c, cfg, prevComfyRef);
-      const bodySeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 31;
-      const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, cfg.refSheetSteps || cfg.steps, caps);
-      const bodyExec = await executeComfyWorkflowWithMeta(cfg, bodyGraph);
-      const bodyBuf = bodyExec.buffer;
-      fs.writeFileSync(path.join(REFS_DIR, bodyFilename), bodyBuf);
+      const fantasy = extractFantasyAnatomyProfile(c);
+      const maxBodyAttempts = (cfg.qcEnabled && fantasy.hasDemiHumanTraits) ? 2 : 1;
+      const bodyTraceGroup = `grp_${Date.now()}_body_${safeChar}_v${nextVer}`;
+      const bodySeedBase = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : Math.floor(Math.random() * 1e11) + 10000) + nextVer * 31;
 
-      const bodyWfDebug = extractWorkflowDebugParams(bodyGraph, bodySpec, cfg, bodySeed);
-      recordDebugGenerationTrace(
-        {
-          kind: 'body_sheet',
-          chatId,
-          turnNumber: reg.turn_count || 0,
-          characterName: c.name || key,
-          selectedAsFinal: true,
-          comfyFilename: bodyExec.comfyFilename || bodyFilename,
-          comfySubfolder: bodyExec.comfySubfolder,
-          comfyPromptId: bodyExec.promptId,
-          savedAssetFilename: bodyFilename,
-          durationMs: bodyExec.durationMs,
-          width: bodySpec.width,
-          height: bodySpec.height,
-          workflow: bodyWfDebug,
-          referenceSlots: prevComfyRef
-            ? [{ slot: '<image1>', characterName: c.name || key, sourceType: 'body_ref', filename: prevLocalBodyName || prevComfyRef, comfyInputName: prevComfyRef }]
-            : [],
-          finalPositivePrompt: bodyWfDebug.actualPositiveSent,
-          finalNegativePrompt: bodyWfDebug.actualNegativeSent,
-          compiledNegativePrompt: bodySpec.negativePrompt,
-          promptBreakdown: bodySpec.promptBreakdown || null,
-        },
-        bodyBuf
-      );
+      let finalBodyBuf = null;
+      for (let bAtt = 1; bAtt <= maxBodyAttempts; bAtt++) {
+        const retryStrongFantasyTraits = bAtt > 1;
+        // On fantasy retry, drop any prior plain-human reference latent so fresh demi-human traits can form freely
+        const activePrevRef = retryStrongFantasyTraits ? null : prevComfyRef;
+        const bodySeed = bAtt === 1 ? bodySeedBase : bodySeedBase + 6151;
+        const bodySpec = buildBodySheetPrompt(c, cfg, activePrevRef, { retryStrongFantasyTraits });
+        const bodyGraph = buildWorkflow(bodySpec, cfg, bodySeed, bodySpec.steps || cfg.refSheetSteps || cfg.steps, caps);
+        const bodyExec = await executeComfyWorkflowWithMeta(cfg, bodyGraph);
+        const curBodyBuf = bodyExec.buffer;
+        const bodyWfDebug = extractWorkflowDebugParams(bodyGraph, bodySpec, cfg, bodySeed);
+
+        let bodyQcMeta = { enabled: false };
+        let shouldRetryBody = false;
+        if (cfg.qcEnabled && fantasy.hasDemiHumanTraits && bAtt < maxBodyAttempts) {
+          await freeComfyVram(cfg);
+          const audit = await verifyBodySheetFantasyTraitsVlm(cfg, curBodyBuf, c, fantasy);
+          bodyQcMeta = {
+            enabled: true,
+            modelUsed: audit.modelUsed || '',
+            passed: Boolean(audit.passed),
+            skippedVisionError: Boolean(audit.skippedVisionError),
+            score: audit.passed ? 95 : 40,
+            threshold: 75,
+            defects: audit.defects || [],
+            blockingDefects: audit.passed ? [] : (audit.defects || []),
+            summaryTr: audit.summaryTr || '',
+          };
+          shouldRetryBody = !audit.passed && !audit.skippedVisionError;
+          await unloadLmStudioModels(cfg);
+        }
+
+        recordDebugGenerationTrace(
+          {
+            traceGroupId: bodyTraceGroup,
+            kind: 'body_sheet',
+            chatId,
+            turnNumber: reg.turn_count || 0,
+            attempt: bAtt,
+            totalAttempts: shouldRetryBody ? maxBodyAttempts : bAtt,
+            characterName: c.name || key,
+            selectedAsFinal: !shouldRetryBody,
+            comfyFilename: bodyExec.comfyFilename || bodyFilename,
+            comfySubfolder: bodyExec.comfySubfolder,
+            comfyPromptId: bodyExec.promptId,
+            savedAssetFilename: bodyFilename,
+            durationMs: bodyExec.durationMs,
+            width: bodySpec.width,
+            height: bodySpec.height,
+            workflow: bodyWfDebug,
+            referenceSlots: activePrevRef
+              ? [{ slot: '<image1>', characterName: c.name || key, sourceType: 'body_ref', filename: prevLocalBodyName || activePrevRef, comfyInputName: activePrevRef }]
+              : [],
+            finalPositivePrompt: bodyWfDebug.actualPositiveSent,
+            finalNegativePrompt: bodyWfDebug.actualNegativeSent,
+            compiledNegativePrompt: bodySpec.negativePrompt,
+            promptBreakdown: bodySpec.promptBreakdown || null,
+            qc: bodyQcMeta,
+          },
+          curBodyBuf
+        );
+
+        finalBodyBuf = curBodyBuf;
+        if (!shouldRetryBody) break;
+        updateJobStatus('assets', `${c.name} · kulak/kuyruk detayı eksik çıktığı için güçlendirilmiş yarı-insan vücut çizimi yenileniyor...`, uploadedEntries.length + 1, targetNames.length);
+      }
+
+      fs.writeFileSync(path.join(REFS_DIR, bodyFilename), finalBodyBuf);
 
       c.body_sheet.image_file = bodyFilename;
       c.body_sheet.version = nextVer;
@@ -4812,7 +6504,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         for (let oAtt = 1; oAtt <= maxOutfitAttempts; oAtt++) {
           const retryStrong = oAtt > 1;
           const outfitSeed = oAtt === 1 ? outfitSeedBase : outfitSeedBase + 7919;
-          const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef, { retryStrongClothing: retryStrong });
+          const outfitSpec = buildOutfitSheetPrompt(c, outfit, cfg, anchorComfyRef, { retryStrongClothing: retryStrong, sourceType: anchorSourceType });
           const outfitGraph = buildWorkflow(outfitSpec, cfg, outfitSeed, outfitSpec.steps || cfg.refSheetSteps || cfg.steps, caps);
           const outfitExec = await executeComfyWorkflowWithMeta(cfg, outfitGraph);
           const curBuf = outfitExec.buffer;
@@ -4928,6 +6620,7 @@ const QC_INSPECTION_SCHEMA = {
     'has_twisted_anatomy',
     'has_wrong_hair_color',
     'has_wrong_outfit_or_nudity',
+    'has_missing_fantasy_traits',
     'has_hand_or_finger_flaw',
     'defects',
     'score',
@@ -4957,7 +6650,7 @@ const QC_INSPECTION_SCHEMA = {
     },
     has_extra_or_missing_limbs: {
       type: 'boolean',
-      description: 'True ONLY if any character clearly has an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb (do NOT flag natural hugging/carrying overlaps).',
+      description: 'True ONLY if any character clearly has an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb (do NOT flag natural hugging/carrying overlaps, and NEVER flag expected animal tails or wings listed in Anatomy Traits as extra_limbs).',
     },
     has_twisted_anatomy: {
       type: 'boolean',
@@ -4970,6 +6663,10 @@ const QC_INSPECTION_SCHEMA = {
     has_wrong_outfit_or_nudity: {
       type: 'boolean',
       description: 'True ONLY if a character whose Expected Outfit specifies clothing (not COMPLETELY NUDE) is drawn naked, topless, bottomless, or wearing completely wrong/missing clothes. Never set true when Expected Outfit is COMPLETELY NUDE.',
+    },
+    has_missing_fantasy_traits: {
+      type: 'boolean',
+      description: 'True ONLY if a character with Anatomy Traits specified (such as cat/fox/wolf ears, tail, pointed elf ears, horns, or wings) is missing those expected demi-human features. Always false if no character has Anatomy Traits.',
     },
     has_hand_or_finger_flaw: {
       type: 'boolean',
@@ -4987,6 +6684,7 @@ const QC_INSPECTION_SCHEMA = {
           'cloned_character',
           'wrong_hair_color',
           'wrong_outfit_or_nudity',
+          'missing_fantasy_traits',
           'minor_hand_flaw',
         ],
       },
@@ -5030,7 +6728,7 @@ function getQcStrictnessLabelTr(strictness) {
 }
 
 function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', opts = {}) {
-  const { anyExpectedNude = false } = opts;
+  const { anyExpectedNude = false, anyExpectedFantasy = false } = opts;
   const rawScore = Math.max(0, Math.min(100, Number(rawResult?.score ?? 82)));
   const personCountDetected = Number.isFinite(Number(rawResult?.person_count_detected))
     ? Number(rawResult.person_count_detected)
@@ -5062,6 +6760,9 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', o
   if (rawResult?.has_wrong_outfit_or_nudity === true) {
     defectsSet.add('wrong_outfit_or_nudity');
   }
+  if (anyExpectedFantasy && rawResult?.has_missing_fantasy_traits === true) {
+    defectsSet.add('missing_fantasy_traits');
+  }
   if (rawResult?.has_hand_or_finger_flaw === true) {
     defectsSet.add('minor_hand_flaw');
   }
@@ -5086,8 +6787,17 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', o
   ) {
     defectsSet.add('wrong_outfit_or_nudity');
   }
+  if (
+    anyExpectedFantasy &&
+    /\b(kuyru[ğg]u?\s*(?:yok|eksik)|kulaklar[ıi]?\s*(?:yok|eksik)|boynuz(?:u|lar[ıi])?\s*(?:yok|eksik)|kanatlar[ıi]?\s*(?:yok|eksik)|missing (?:tail|ears|horns|wings)|no (?:cat|fox|wolf|bunny|animal)? ?(?:tail|ears))\b/i.test(summaryText)
+  ) {
+    defectsSet.add('missing_fantasy_traits');
+  }
   if (/\b(parmak hatası|fazla parmak|eksik parmak|bozuk el|6 parmak|altı parmak|bad hand|extra finger)\b/i.test(summaryText)) {
     defectsSet.add('minor_hand_flaw');
+  }
+  if (!anyExpectedFantasy) {
+    defectsSet.delete('missing_fantasy_traits');
   }
 
   // Enforce deterministic point deductions & hard score ceilings per defect so VLM cannot hallucinate a 95/100 score when defects exist!
@@ -5117,6 +6827,10 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', o
     penaltySum += 35;
     rubricCap = Math.min(rubricCap, 62);
   }
+  if (defectsSet.has('missing_fantasy_traits')) {
+    penaltySum += 32;
+    rubricCap = Math.min(rubricCap, 64);
+  }
   if (defectsSet.has('wrong_hair_color')) {
     penaltySum += 28;
     rubricCap = Math.min(rubricCap, 68);
@@ -5137,7 +6851,7 @@ function evaluateQcPass(rawResult, expectedPersonCount, strictness = 'medium', o
       if (strictness !== 'low' || score < 72) {
         blockingDefects.push(d);
       }
-    } else if (d === 'wrong_hair_color') {
+    } else if (d === 'wrong_hair_color' || d === 'missing_fantasy_traits') {
       if (strictness !== 'low') {
         blockingDefects.push(d);
       }
@@ -5208,6 +6922,20 @@ function buildFallbackVisualEditInstruction(qcEval, activeNames = [], reg = null
       fixes.push(`Replace all unwanted nudity and wrong clothing so every clothed character wears their complete outfit: ${outfitSpecs.join('; ')}.`);
     }
   }
+  if (defects.has('missing_fantasy_traits')) {
+    const fantasySpecs = activeNames
+      .map((name) => {
+        const c = reg?.characters?.[name];
+        const fantasy = extractFantasyAnatomyProfile(c);
+        if (!c || !fantasy.hasDemiHumanTraits) return '';
+        const hp = extractHairPhrase(c.base_tags || '');
+        return `${name.replace(/_/g, ' ')} (${hp ? `${hp}, ` : ''}must clearly show: ${fantasy.traitSummary})`;
+      })
+      .filter(Boolean);
+    if (fantasySpecs.length > 0) {
+      fixes.push(`Add and clearly render the missing demi-human/fantasy anatomical features in place: ${fantasySpecs.join('; ')}.`);
+    }
+  }
   if (defects.has('extra_limbs') || defects.has('fused_or_double_torso') || defects.has('twisted_anatomy')) {
     fixes.push('Fix the anatomical error in place by removing any extra arm, extra leg, or fused limb and making each person have strictly 1 head, 1 torso, 2 natural arms, and 2 natural legs.');
   }
@@ -5227,7 +6955,8 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
   const needsIdentityRestore =
     defectsSet.has('cloned_character') ||
     defectsSet.has('wrong_hair_color') ||
-    defectsSet.has('wrong_outfit_or_nudity');
+    defectsSet.has('wrong_outfit_or_nudity') ||
+    defectsSet.has('missing_fantasy_traits');
   const usedFallbackInstruction = rawEdit.length < 16;
   const rawEditBody = usedFallbackInstruction
     ? buildFallbackVisualEditInstruction(qcEval, activeNames, reg)
@@ -5283,6 +7012,7 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     const c = reg?.characters?.[entry.name];
     if (!c) return `${entry.name} matches ${slotTag}`;
     const hp = extractHairPhrase(c.base_tags || '');
+    const fantasy = extractFantasyAnatomyProfile(c);
     const heightProf = getCharacterHeightProfile(c);
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
     const fullOutfit = c.is_nude
@@ -5291,15 +7021,19 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
     const { outfitLock } = extractCompactOutfitLock(c, 'medium');
     const outfitDesc = defectsSet.has('wrong_outfit_or_nudity') && fullOutfit ? `wearing ${fullOutfit}` : outfitLock;
     const gTag = (c.gender_tag || '').toLowerCase();
-    const ageWord = gTag.includes('girl') && heightProf.cm >= 165 ? 'adult woman' : gTag.includes('girl') ? 'petite girl' : 'man';
-    const meta = [ageWord, hp, outfitDesc].filter(Boolean).join(', ');
+    const ageWord = fantasy.hasDemiHumanTraits
+      ? fantasy.demiNoun
+      : (gTag.includes('girl') && heightProf.cm >= 165 ? 'adult woman' : gTag.includes('girl') ? 'petite girl' : 'man');
+    const meta = [ageWord, hp, fantasy.hasDemiHumanTraits ? fantasy.traitSummary : '', outfitDesc].filter(Boolean).join(', ');
     return `${entry.name} = ${slotTag} (${meta})`;
   });
 
   const refGuidanceSentence = refLockDescriptions.length > 0
     ? defectsSet.has('wrong_outfit_or_nudity')
       ? ` Use these ground-truth character specifications and reference portraits for full restoration: ${refLockDescriptions.join('; ')}. Dress every clothed character in their exact complete opaque garments listed above (covering chest, torso, pelvis, legs, and footwear) matching their reference identity while leaving any already-correct characters untouched.`
-      : ` Use these ground-truth character reference portraits for identity restoration: ${refLockDescriptions.join('; ')}. Restore each defective/cloned character's exact face, age maturity, hair color, and footwear from their assigned reference image while keeping all correct characters untouched.`
+      : defectsSet.has('missing_fantasy_traits')
+        ? ` Use these ground-truth character reference portraits for restoration: ${refLockDescriptions.join('; ')}. Ensure every demi-human character clearly displays their exact missing ears, tail, horns, or wings matching their assigned reference portrait while keeping everything else unchanged.`
+        : ` Use these ground-truth character reference portraits for identity restoration: ${refLockDescriptions.join('; ')}. Restore each defective/cloned character's exact face, age maturity, hair color, and footwear from their assigned reference image while keeping all correct characters untouched.`
     : '';
 
   const editWrapperPrefix = 'Edit <image1> by applying ONLY these exact visual fixes:';
@@ -5362,13 +7096,107 @@ function buildQcDirectEditCompiledScene(baseCompiled, sourceComfyImageName, qcEv
   };
 }
 
+function buildWaiQcImg2ImgRepairCompiledScene(baseCompiled, sourceComfyImageName, qcEval, activeNames = [], reg = null, cfg = {}, sourceOriginalFilename = '') {
+  const rawEdit = String(qcEval?.editInstructionEn || '').replace(/\s+/g, ' ').trim();
+  const defectsSet = new Set(Array.isArray(qcEval?.defects) ? qcEval.defects : []);
+  const usedFallbackInstruction = rawEdit.length < 16;
+  const editBody = usedFallbackInstruction
+    ? buildFallbackVisualEditInstruction(qcEval, activeNames, reg)
+    : rawEdit;
+  const negativeFixes = [];
+  const positiveBoosts = [];
+
+  if (defectsSet.has('minor_hand_flaw')) {
+    negativeFixes.push('(bad hands:1.35), (mutated hands:1.35), (extra fingers:1.35), (fused fingers:1.35)');
+    positiveBoosts.push('(five fingers:1.25), natural detailed hands');
+  }
+  if (defectsSet.has('wrong_outfit_or_nudity')) {
+    const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+    if (!anyExpectedNude) {
+      negativeFixes.push('(nude:1.45), (naked:1.45), (unclothed:1.4), (bare breasts:1.4), (topless:1.4)');
+      positiveBoosts.push('(fully clothed:1.3)');
+    }
+  }
+  if (defectsSet.has('missing_fantasy_traits')) {
+    const missingTraits = activeNames
+      .flatMap((n) => extractFantasyAnatomyProfile(reg?.characters?.[n] || {}).shortTags)
+      .filter(Boolean);
+    for (const t of [...new Set(missingTraits)]) {
+      positiveBoosts.push(`(${t}:1.35)`);
+    }
+  }
+  if (defectsSet.has('wrong_hair_color')) {
+    const anyActiveBlackHair = activeNames.some((n) => getHairColorFamily(extractHairPhrase(reg?.characters?.[n]?.base_tags || '')) === 'black');
+    if (!anyActiveBlackHair) negativeFixes.push('(black hair:1.35)');
+  }
+
+  let repairedPrompt = baseCompiled.prompt;
+  if (positiveBoosts.length > 0) {
+    const boostStr = positiveBoosts.join(', ');
+    const breakParts = String(baseCompiled.prompt || '').split(/\s+BREAK\s+/i);
+    if (breakParts.length > 1) {
+      breakParts[0] = `${breakParts[0].trim()}, ${boostStr}`;
+      repairedPrompt = trimPromptCleanly(breakParts.join(' BREAK '), 1500);
+    } else {
+      repairedPrompt = trimPromptCleanly(`${baseCompiled.prompt}, ${boostStr}`, 1500);
+    }
+  }
+  const repairedNeg = negativeFixes.length > 0
+    ? dedupeNegativeTags(negativeFixes.join(', '), baseCompiled.negativePrompt)
+    : baseCompiled.negativePrompt;
+  const denoiseVal = defectsSet.has('wrong_outfit_or_nudity') || defectsSet.has('missing_fantasy_traits') ? 0.68 : 0.58;
+  const baseSteps = Math.max(24, Number(cfg?.steps) || 28);
+
+  return {
+    ...baseCompiled,
+    prompt: repairedPrompt,
+    negativePrompt: repairedNeg,
+    isDirectEdit: false,
+    isQcDirectEdit: true,
+    isQcImg2ImgRepair: true,
+    qcSourceComfyImage: sourceComfyImageName,
+    qcDenoise: denoiseVal,
+    steps: Math.min(38, baseSteps + 4),
+    cfg: Math.min(7.2, Math.max(5.5, (Number(cfg?.cfg) || 5.5) + 0.5)),
+    qcEditMeta: {
+      repairMode: 'sdxl_img2img',
+      denoise: denoiseVal,
+      editedFromComfyFilename: sourceOriginalFilename || sourceComfyImageName,
+      uploadedSourceName: sourceComfyImageName,
+      vlmEditInstructionEn: rawEdit,
+      appliedEditInstructionEn: editBody,
+      usedFallbackInstruction,
+      sourceDefects: Array.isArray(qcEval?.defects) ? qcEval.defects : [],
+      sourceScore: Number.isFinite(Number(qcEval?.score)) ? Number(qcEval.score) : null,
+      sourceSummaryTr: String(qcEval?.summaryTr || ''),
+    },
+    promptBreakdown: {
+      sourceType: 'qc_edit',
+      vlmEditInstructionEn: rawEdit,
+      appliedEditInstructionEn: `${editBody}${positiveBoosts.length ? ` | Boost: ${positiveBoosts.join(', ')}` : ''}`,
+      usedFallbackInstruction,
+      hardcodedSegments: {
+        repairEngine: `WAI-Illustrious-SDXL Img2Img (denoise ${denoiseVal})`,
+        positiveBoosts: positiveBoosts.join(', '),
+      },
+      negativeLayers: {
+        qcEditNegative: negativeFixes.join(', '),
+      },
+      originalSceneBreakdown: baseCompiled?.promptBreakdown || null,
+    },
+  };
+}
+
 function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, cfg, activeNames = [], attemptIndex = 1) {
   const defects = new Set(qcEval?.defects || []);
   const nextRefs = Array.isArray(compiled.characterRefEntries) ? [...compiled.characterRefEntries] : [];
   const negativeFixes = [];
-  const isAnima = cfg?.engineMode === 'anima';
+  const engine = normalizeEngineMode(cfg?.engineMode);
+  const isWai = engine === 'wai_illustrious_v17';
+  const isAnima = engine === 'anima';
+  const usesTagWeights = isWai || isAnima;
 
-  // 1. TRUE CLOSED-LOOP PROMPT REPAIR (used for Anima engine where Qwen direct image editing is unavailable)
+  // 1. TRUE CLOSED-LOOP PROMPT REPAIR
   const vlmRewrite = normalizeAnimaFragment(qcEval?.correctedSceneLayoutEn || '');
   const hasVlmRewrite = vlmRewrite.length >= 24;
   if (hasVlmRewrite) {
@@ -5394,7 +7222,7 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     ) {
       workingScene.camera_angle = 'three-quarter-side';
     }
-    if (isAnima) {
+    if (usesTagWeights) {
       negativeFixes.push('(extra arms:1.35)', '(extra legs:1.35)', '(double torso:1.45)', '(fused limbs:1.35)', '(twisted neck:1.35)');
     } else {
       negativeFixes.push('extra arms, extra legs, double torso, fused limbs, twisted neck');
@@ -5406,7 +7234,7 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
   if ((defects.has('cloned_character') || defects.has('wrong_character_count')) && nextRefs.length >= 2) {
     rotatedRefs = [...nextRefs.slice(1), nextRefs[0]];
     const count = activeNames.length || 1;
-    if (isAnima) {
+    if (usesTagWeights) {
       negativeFixes.push('(cloned character:1.4)', '(duplicate person:1.4)', count === 1 ? '(2people:1.4)' : `(${count + 1}people:1.4)`);
     } else {
       negativeFixes.push('cloned character, duplicate person', count === 1 ? '2people, multiple people' : `${count + 1}people`);
@@ -5414,7 +7242,7 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
   }
 
   if (defects.has('minor_hand_flaw')) {
-    negativeFixes.push(isAnima ? '(bad hands:1.3), (extra fingers:1.3), (fused fingers:1.3)' : 'bad hands, extra fingers, fused fingers');
+    negativeFixes.push(usesTagWeights ? '(bad hands:1.35), (extra fingers:1.35), (fused fingers:1.35)' : 'bad hands, extra fingers, fused fingers');
   }
 
   // 4. Recompile cleanly from repaired workingScene + rotatedRefs
@@ -5426,38 +7254,64 @@ function applyQcRemediationToCompiledScene(compiled, qcEval, workingScene, reg, 
     auraFlowShift: compiled.auraFlowShift,
     refGuidance: compiled.refGuidance,
     refStrength: compiled.refStrength,
+    ipAdapterWeight: compiled.ipAdapterWeight,
+    isQcDirectEdit: false,
+    isQcImg2ImgRepair: false,
   };
 
-  if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
-    const count = activeNames.length || 1;
-    next.cfg = count >= 3 ? (attemptIndex >= 2 ? 2.7 : 2.85) : 3.1;
-    next.auraFlowShift = count >= 3 ? 3.8 : 3.5;
-    next.refResolutionOverride = 720;
-    if (typeof next.refGuidance === 'number') {
-      next.refGuidance = Math.min(4.2, Number((next.refGuidance + 0.4).toFixed(2)));
+  if (isWai) {
+    const baseWaiCfg = Number(cfg?.cfg) >= 4.0 && Number(cfg?.cfg) <= 9.0 ? Number(cfg.cfg) : 5.5;
+    next.cfg = baseWaiCfg;
+    if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+      next.ipAdapterWeight = Math.max(0.35, Number(((next.ipAdapterWeight ?? cfg?.ipAdapterWeightScene ?? 0.50) - 0.10).toFixed(2)));
     }
-  }
+    if (defects.has('wrong_outfit_or_nudity')) {
+      const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+      if (!anyExpectedNude) {
+        negativeFixes.push('(nude:1.45), (naked:1.45), (unclothed:1.4), (topless:1.4)');
+      }
+      next.cfg = Math.min(7.0, Number((baseWaiCfg + 0.6).toFixed(2)));
+    }
+    if (defects.has('wrong_hair_color')) {
+      const anyActiveBlackHair = activeNames.some((n) => getHairColorFamily(extractHairPhrase(reg?.characters?.[n]?.base_tags || '')) === 'black');
+      if (!anyActiveBlackHair) {
+        negativeFixes.push('(black hair:1.35)');
+      }
+    }
+    next.steps = Math.min(38, Math.max(30, (Number(cfg?.steps) || 28) + 2));
+  } else {
+    if (defects.has('cloned_character') || defects.has('wrong_character_count')) {
+      const count = activeNames.length || 1;
+      next.cfg = count >= 3 ? (attemptIndex >= 2 ? 2.7 : 2.85) : 3.1;
+      next.auraFlowShift = count >= 3 ? 3.8 : 3.5;
+      next.refResolutionOverride = 720;
+      if (typeof next.refGuidance === 'number') {
+        next.refGuidance = Math.min(4.2, Number((next.refGuidance + 0.4).toFixed(2)));
+      }
+    }
 
-  if (defects.has('wrong_hair_color')) {
-    const anyActiveBlackHair = activeNames.some((n) => getHairColorFamily(extractHairPhrase(reg?.characters?.[n]?.base_tags || '')) === 'black');
-    if (!anyActiveBlackHair) {
-      negativeFixes.push(isAnima ? '(black hair:1.3)' : 'black hair');
+    if (defects.has('wrong_hair_color')) {
+      const anyActiveBlackHair = activeNames.some((n) => getHairColorFamily(extractHairPhrase(reg?.characters?.[n]?.base_tags || '')) === 'black');
+      if (!anyActiveBlackHair) {
+        negativeFixes.push(isAnima ? '(black hair:1.3)' : 'black hair');
+      }
     }
-  }
 
-  if (defects.has('wrong_outfit_or_nudity')) {
-    const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
-    if (!anyExpectedNude) {
-      negativeFixes.push(isAnima ? '(nude:1.4), (naked:1.4), (unclothed:1.35), (topless:1.35)' : 'nude, naked, unclothed, topless, bottomless, bare chest, exposed breasts');
+    if (defects.has('wrong_outfit_or_nudity')) {
+      const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+      if (!anyExpectedNude) {
+        negativeFixes.push(isAnima ? '(nude:1.4), (naked:1.4), (unclothed:1.35), (topless:1.35)' : 'nude, naked, unclothed, topless, bottomless, bare chest, exposed breasts');
+      }
+      next.cfg = Math.max(Number(next.cfg) || 3.2, 3.4);
     }
-    next.cfg = Math.max(Number(next.cfg) || 3.2, 3.4);
+
+    next.steps = Math.min(36, Math.max(32, (Number(next.steps) || 30) + 2));
   }
 
   if (negativeFixes.length > 0) {
     next.negativePrompt = `${negativeFixes.join(', ')}, ${next.negativePrompt}`;
   }
 
-  next.steps = Math.min(36, Math.max(32, (Number(next.steps) || 30) + 2));
   return next;
 }
 
@@ -5465,17 +7319,20 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
   const strictness = cfg.qcStrictness === 'low' || cfg.qcStrictness === 'high' ? cfg.qcStrictness : 'medium';
   const expectedCount = activeNames.length || 1;
   const anyExpectedNude = activeNames.some((n) => Boolean(reg?.characters?.[n]?.is_nude));
+  const anyExpectedFantasy = activeNames.some((n) => extractFantasyAnatomyProfile(reg?.characters?.[n]).hasDemiHumanTraits);
   const charExpectations = activeNames.map((name, idx) => {
     const c = reg?.characters?.[name];
     const gender = (c?.gender_tag || inferGenderTag(c?.base_tags || '')).includes('girl') ? 'Female (1girl)' : 'Male (1boy)';
     const hair = extractHairPhrase(c?.base_tags || '') || 'as described';
+    const fantasy = extractFantasyAnatomyProfile(c || {});
     const { outfitLock } = extractCompactOutfitLock(c || {});
     const ao = c?.active_outfit_id ? c?.wardrobe?.[c.active_outfit_id] : null;
     const expectedOutfitText = c?.is_nude
       ? 'COMPLETELY NUDE (unclothed)'
       : outfitLock || (ao?.pieces?.length ? `wearing ${ao.pieces.slice(0, 4).join(', ')}` : (c?.wear?.length ? `wearing ${c.wear.slice(0, 4).join(', ')}` : 'clothed'));
     const stature = getCharacterHeightProfile(c)?.shortLabel || extractHeightAndBuildPhrase(`${c?.body_sheet?.body_tags || ''} ${c?.base_tags || ''}`) || '';
-    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}, Expected Outfit: ${expectedOutfitText}${stature ? `, Stature: ${stature}` : ''}`;
+    const fantasyDesc = fantasy.hasDemiHumanTraits ? `, Anatomy Traits: ${fantasy.traitSummary}` : '';
+    return `${idx + 1}. ${name.replace(/_/g, ' ')}: ${gender}, Expected Hair Color: ${hair}, Expected Outfit: ${expectedOutfitText}${stature ? `, Stature: ${stature}` : ''}${fantasyDesc}`;
   });
 
   const visionInfo = await resolveLmStudioVisionModelInfo(cfg);
@@ -5485,9 +7342,9 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
 
   const strictnessDirective =
     strictness === 'high'
-      ? 'HIGH-STRICTNESS AUDITOR MODE: Inspect carefully for wrong person count, clones, wrong hair colors, unwanted nudity/wrong outfits on clothed characters, unmistakable extra/detached limbs, broken necks, and visibly mangled hands. Do NOT falsely flag natural overlapping poses (carrying, hugging, resting a hand on a partner\'s shoulder or chest) as extra limbs.'
+      ? 'HIGH-STRICTNESS AUDITOR MODE: Inspect carefully for wrong person count, clones, wrong hair colors, unwanted nudity/wrong outfits on clothed characters, missing demi-human traits (ears/tail/horns/wings when listed in Anatomy Traits), unmistakable extra/detached limbs, broken necks, and visibly mangled hands. Do NOT falsely flag natural overlapping poses or expected demi-human tails/wings as extra limbs.'
       : strictness === 'medium'
-        ? 'BALANCED AUDITOR MODE: Flag wrong person count, cloned characters, wrong hair colors, unwanted nudity or missing clothes when Expected Outfit specifies garments, double torsos, unmistakable 3rd arms/legs, or twisted necks. Do NOT falsely penalize natural hugging/carrying limb overlaps or minor partially occluded fingers.'
+        ? 'BALANCED AUDITOR MODE: Flag wrong person count, cloned characters, wrong hair colors, unwanted nudity or missing clothes when Expected Outfit specifies garments, missing demi-human Anatomy Traits (ears/tail/horns/wings), double torsos, unmistakable 3rd arms/legs, or twisted necks. Do NOT falsely penalize natural hugging/carrying overlaps, expected tails/wings, or minor occluded fingers.'
         : 'LENIENT AUDITOR MODE: Flag severe errors (double torso, cloned character, wrong person count, obvious 3rd arm/leg, or clothed character drawn naked).';
 
   const systemPrompt = [
@@ -5499,11 +7356,14 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
     '2. Compare characters against each other: did the artist draw two identical-looking clones/twins (same hair color & face) or duplicate one character twice? If yes, set has_cloned_character=true and add "cloned_character" to defects.',
     '3. Check every character\'s hair color against Expected Characters: if someone who should have jet black hair was drawn blonde (or vice versa), set has_wrong_hair_color=true and add "wrong_hair_color" to defects.',
     '3b. Check every character\'s outfit against Expected Outfit: if a character whose Expected Outfit specifies clothes (NOT COMPLETELY NUDE) was rendered naked, topless, bottomless, missing clothes, or wearing a completely wrong outfit, MUST set has_wrong_outfit_or_nudity=true, add "wrong_outfit_or_nudity" to defects, and describe their exact expected clothing in edit_instruction_en.',
+    anyExpectedFantasy
+      ? '3c. Check Anatomy Traits for demi-human/fantasy characters: if a character has Anatomy Traits (such as cat/fox/wolf ears, visible tail, pointed elf ears, horns, or wings) and those traits are clearly missing or rendered as plain human (unless occluded from behind), set has_missing_fantasy_traits=true, add "missing_fantasy_traits" to defects, and instruct how to add the missing ears/tail/horns/wings in edit_instruction_en. Always set has_missing_fantasy_traits=false if no character has Anatomy Traits.'
+      : '3c. No character has demi-human Anatomy Traits here, so ALWAYS keep has_missing_fantasy_traits=false.',
     '4. Check torsos and heads: any double torso, conjoined bodies, or 2 heads on 1 body? -> set has_fused_or_double_torso=true and add "fused_or_double_torso".',
-    '5. Count arms and legs on each person carefully: ONLY set has_extra_or_missing_limbs=true if there is an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb. Remember that in carrying/hugging scenes, one character\'s hand resting on another\'s shoulder/chest or supporting a thigh is anatomically normal (NOT an extra limb!).',
+    '5. Count arms and legs on each person carefully: ONLY set has_extra_or_missing_limbs=true if there is an unmistakable 3rd arm, 3rd leg, detached floating limb, or missing limb. Remember that in carrying/hugging scenes, one character\'s hand resting on another\'s shoulder/chest or supporting a thigh is anatomically normal (NOT an extra limb!), and NEVER flag expected tails or wings listed under Anatomy Traits as extra_limbs.',
     '6. Check neck, spine, and shoulder joints: any 180-degree backwards head or broken joint? -> set has_twisted_anatomy=true and add "twisted_anatomy".',
     '7. Check clearly visible hands: ONLY set has_hand_or_finger_flaw=true if a visible hand clearly has 6+ fingers, melted fingers, or badly deformed shape.',
-    '8. Scoring rubric: Start at 95 for a clean image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 40 for wrong_outfit_or_nudity, 35 for extra_limbs, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
+    '8. Scoring rubric: Start at 95 for a clean image. Subtract 50 for cloned_character or fused_or_double_torso, 45 for wrong_character_count or twisted_anatomy, 40 for wrong_outfit_or_nudity, 35 for extra_limbs, 32 for missing_fantasy_traits, 28 for wrong_hair_color, and 20 for minor_hand_flaw.',
     '9. SURGICAL IMAGE-EDIT INSTRUCTION IN ENGLISH (MOST IMPORTANT — edit_instruction_en): Whenever ANY defect is detected, write 1-4 concise, crystal-clear English editing commands telling an image-editing AI ONLY what is wrong in this exact image and how to fix it in-place while leaving everything else untouched!',
     '   - Examples of GREAT edit_instruction_en:',
     '     * "Remove the duplicate petite girl with brown hair in the red dress standing on the right foreground so only the girl being carried in the armored man\'s arm remains, seamlessly filling the stone dungeon floor behind her."',
@@ -5522,10 +7382,10 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
 
   const userPromptText = [
     `Expected Character Count: ${expectedCount}`,
-    charExpectations.length ? `Expected Characters (verify count, hair color, outfit/clothing fidelity, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
+    charExpectations.length ? `Expected Characters (verify count, hair color, outfit/clothing fidelity, anatomy traits, and identity uniqueness):\n${charExpectations.join('\n')}` : '',
     `Intended Story Action: ${scene?.spatial_layout || ''} ${scene?.action_expression || ''}`.trim(),
     compiledPrompt ? `Original Generation Prompt (for context only — do NOT copy into edit_instruction_en):\n${String(compiledPrompt).slice(0, 1400)}` : '',
-    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_wrong_outfit_or_nudity, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
+    'Return ONLY a JSON object with keys: person_count_detected, has_wrong_character_count, has_cloned_character, has_fused_or_double_torso, has_extra_or_missing_limbs, has_twisted_anatomy, has_wrong_hair_color, has_wrong_outfit_or_nudity, has_missing_fantasy_traits, has_hand_or_finger_flaw, defects, score, summary_tr, prompt_issue_en, edit_instruction_en, corrected_scene_layout_en.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -5614,7 +7474,7 @@ async function runVisualQualityCheckVlm(cfg, pngBuffer, scene, reg, activeNames 
       const rawContent = msgObj.content || msgObj.reasoning_content || '{}';
       const parsed = JSON.parse(extractBalancedJson(rawContent));
       return {
-        ...evaluateQcPass(parsed, expectedCount, strictness, { anyExpectedNude }),
+        ...evaluateQcPass(parsed, expectedCount, strictness, { anyExpectedNude, anyExpectedFantasy }),
         modelUsed: candidateModel || data?.model || 'default',
       };
     }
@@ -5697,7 +7557,9 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
       let pendingDirectEdit = null;
       let directEditAttemptsUsed = 0;
       let outfitCardsRefreshedForQc = false;
-      const canUseQwenDirectEdit = Boolean(cfg.engineMode !== 'anima' && supportsRef);
+      const activeEngineMode = normalizeEngineMode(cfg.engineMode);
+      const canUseQwenDirectEdit = Boolean(activeEngineMode === 'qwen21_omni' && supportsRef);
+      const canUseWaiImg2ImgRepair = activeEngineMode === 'wai_illustrious_v17';
       const totalAllowedAttempts = 1 + qcMaxRetries;
       const traceGroupId = `grp_${Date.now()}_t${reg.turn_count || 0}_p${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
 
@@ -5714,20 +7576,31 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
           comfyVramAlreadyFreed = false;
         }
 
-        // QWEN REFERENCE-GUIDED SURGICAL IMAGE-EDIT MODE:
-        // Upload the best flawed image so far back into ComfyUI as <image1> alongside character refs (<image2..4> when cloned/miscolored).
-        if (pendingDirectEdit && canUseQwenDirectEdit) {
+        // QWEN REFERENCE-GUIDED DIRECT EDIT OR WAI SDXL IMG2IMG REPAIR:
+        if (pendingDirectEdit && (canUseQwenDirectEdit || canUseWaiImg2ImgRepair)) {
           const editSrcFilename = `qc_edit_src_${Date.now()}_p${i + 1}_a${attempt}.png`;
           const uploadedEditSrc = await uploadBufferToComfy(cfg, pendingDirectEdit.pngBuffer, editSrcFilename);
-          activeCompiled = buildQcDirectEditCompiledScene(
-            currentBaseCompiled,
-            uploadedEditSrc,
-            pendingDirectEdit.qcEval,
-            activeNames,
-            reg,
-            cfg,
-            pendingDirectEdit.comfyFilename || editSrcFilename
-          );
+          if (canUseQwenDirectEdit) {
+            activeCompiled = buildQcDirectEditCompiledScene(
+              currentBaseCompiled,
+              uploadedEditSrc,
+              pendingDirectEdit.qcEval,
+              activeNames,
+              reg,
+              cfg,
+              pendingDirectEdit.comfyFilename || editSrcFilename
+            );
+          } else {
+            activeCompiled = buildWaiQcImg2ImgRepairCompiledScene(
+              currentBaseCompiled,
+              uploadedEditSrc,
+              pendingDirectEdit.qcEval,
+              activeNames,
+              reg,
+              cfg,
+              pendingDirectEdit.comfyFilename || editSrcFilename
+            );
+          }
           directEditAttemptsUsed++;
           pendingDirectEdit = null;
         }
@@ -5738,9 +7611,11 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
 
         const stepMsg = attempt === 1
           ? `ComfyUI sahne karesi çiziliyor (${i + 1}/${panelList.length})...`
-          : activeCompiled.isQcDirectEdit
-            ? `Qwen hatalı görseli referans destekli düzenliyor (${i + 1}/${panelList.length} · Revize ${attempt - 1}/${qcMaxRetries})...`
-            : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
+          : activeCompiled.isQcImg2ImgRepair
+            ? `WAI-Illustrious hatalı görseli Img2Img ile düzeltiyor (${i + 1}/${panelList.length} · Revize ${attempt - 1}/${qcMaxRetries})...`
+            : activeCompiled.isQcDirectEdit
+              ? `Qwen hatalı görseli referans destekli düzenliyor (${i + 1}/${panelList.length} · Revize ${attempt - 1}/${qcMaxRetries})...`
+              : `Kalite Kontrol düzeltmesiyle sahne yeniden çiziliyor (${i + 1}/${panelList.length} · Deneme ${attempt}/${totalAllowedAttempts})...`;
         updateJobStatus('comfy_scene', stepMsg, i + 1, panelList.length);
 
         const graph = buildWorkflow(activeCompiled, cfg, attemptSeed, undefined, caps);
@@ -5902,17 +7777,28 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             defectsSet.has('cloned_character') ||
             defectsSet.has('wrong_hair_color') ||
             defectsSet.has('wrong_outfit_or_nudity') ||
+            defectsSet.has('missing_fantasy_traits') ||
             defectsSet.has('fused_or_double_torso');
-          // ANTI-PING-PONG ESCALATION: If a Qwen Direct Edit already ran and failed to improve over the previous best score
-          // (or ping-ponged hair colors back and forth), STOP editing the corrupted clone image and escalate to a fresh anti-clone regeneration!
+          const hasSevereWaiStructuralError =
+            defectsSet.has('cloned_character') ||
+            defectsSet.has('wrong_character_count') ||
+            defectsSet.has('fused_or_double_torso') ||
+            defectsSet.has('twisted_anatomy') ||
+            defectsSet.has('extra_limbs');
           const pingPongDetected = Boolean(
             activeCompiled.isQcDirectEdit &&
             directEditAttemptsUsed >= 1 &&
             hasStructuralOrCloneFailure &&
             qcEval.score <= prevBestScore + 5
           );
+          const allowWaiImg2ImgThisTry = Boolean(
+            canUseWaiImg2ImgRepair &&
+            directEditAttemptsUsed === 0 &&
+            !hasSevereWaiStructuralError &&
+            !pingPongDetected
+          );
 
-          if (canUseQwenDirectEdit && !pingPongDetected) {
+          if ((canUseQwenDirectEdit && !pingPongDetected) || allowWaiImg2ImgThisTry) {
             // ALWAYS edit from the best image so far (never compound errors on a degraded attempt!)
             const sourceForEdit = isBetterCandidate ? candidate : bestCandidate;
             pendingDirectEdit = {
@@ -5922,7 +7808,7 @@ async function generateScenesBatch(cfg, chatId, reg, scenes, forceNewSeed = fals
             };
             updateJobStatus(
               'qc_retry',
-              `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — Qwen referans destekli görsel düzeltmesi hazırlanıyor...`,
+              `Kalite kontrolünden geçemedi (${qcEval.score}/${qcEval.threshold} · ${qcEval.summaryTr}) — ${canUseQwenDirectEdit ? 'Qwen referans destekli görsel düzeltmesi' : 'WAI Img2Img görsel onarımı'} hazırlanıyor...`,
               i + 1,
               panelList.length
             );
@@ -6111,19 +7997,27 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
 
   if (!existingKey) {
     const inferredGender = userIsExplicitlyFemale ? '1girl' : '1boy';
+    const userCtxText = `${reg.world?.lore || ''}\n${personaRaw}\n${aiStory || ''}\n${userMsg || ''}`;
+    const rawUserBase = enrichBaseTagsWithContextHair(
+      personaRaw && personaRaw.length >= 12 ? normalizeAnimaFragment(personaRaw.slice(0, 220)) : defaultBase,
+      safeUser,
+      userCtxText
+    );
+    const rawUserBody = enrichBodyTagsWithContextHeight(defaultBody, rawUserBase, safeUser, userCtxText);
+    const fantasyUser = enrichFantasyTraitsWithContext(rawUserBase, rawUserBody, safeUser, userCtxText);
     const now = new Date().toISOString();
     const rec = normalizeCharacterRecord(
       {
         name: safeUser,
         species: 'human',
         gender_tag: inferredGender,
-        base_tags: personaRaw && personaRaw.length >= 12 ? normalizeAnimaFragment(personaRaw.slice(0, 220)) : defaultBase,
+        base_tags: fantasyUser.baseTags,
         wear: defaultWear,
         accessories: [],
         marks: [],
         props: [],
         body_sheet: {
-          ...createEmptyBodySheet(defaultBody),
+          ...createEmptyBodySheet(fantasyUser.bodyTags),
           needs_regen: true,
         },
         wardrobe: {
@@ -6247,9 +8141,11 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         version: readPackageVersion(),
-        engineMode: db.config.engineMode || 'qwen21_omni',
+        engineMode: normalizeEngineMode(db.config.engineMode),
         port: PORT,
         lmStudioReachable: lmOk,
+        comfyWaiCheckpointMatched: caps.checkpointMatched,
+        comfyIpAdapterInstalled: caps.hasIpAdapter,
         comfyQwen21Installed: caps.hasQwen21Encoder || caps.hasQwenEditPlus,
         comfyRefAdapterInstalled: caps.hasRefAdapter,
         comfyImageStitchInstalled: caps.hasImageStitch,
@@ -6259,6 +8155,21 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/v1/status' && req.method === 'GET') {
       sendJson(res, 200, jobStatus);
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/loras' && req.method === 'GET') {
+      const refresh = reqUrl.searchParams.get('refresh') === '1' || reqUrl.searchParams.get('refresh') === 'true';
+      const caps = await detectComfyCapabilities(db.config, { forceRefresh: refresh });
+      sendJson(res, 200, {
+        ok: true,
+        comfyReachable: Boolean(caps.comfyReachable),
+        hasLoraLoader: Boolean(caps.hasLoraLoader),
+        hasLoraLoaderModelOnly: Boolean(caps.hasLoraLoaderModelOnly),
+        loras: Array.isArray(caps.availableLoras) ? caps.availableLoras : [],
+        activeLoras: normalizeActiveLoras(db.config.activeLoras),
+        engineMode: normalizeEngineMode(db.config.engineMode),
+      });
       return;
     }
 
@@ -6318,25 +8229,115 @@ const server = http.createServer(async (req, res) => {
         const qcStrictness = incoming.qcStrictness === 'low' || incoming.qcStrictness === 'high' || incoming.qcStrictness === 'medium'
           ? incoming.qcStrictness
           : (prevCfg.qcStrictness || DEFAULT_CONFIG.qcStrictness);
+
+        const prevEngineMode = normalizeEngineMode(prevCfg.engineMode);
+        const nextEngineMode = incoming.engineMode ? normalizeEngineMode(incoming.engineMode) : prevEngineMode;
+        const engineProfiles = (prevCfg.engineProfiles && typeof prevCfg.engineProfiles === 'object') ? { ...prevCfg.engineProfiles } : {};
+        const engineDefaultsMap = {
+          wai_illustrious_v17: {
+            steps: 28,
+            refSheetSteps: 28,
+            cfg: 5.5,
+            samplerName: 'euler_ancestral',
+            scheduler: 'normal',
+            useTurboLora: false,
+            stylePrefix: DEFAULT_WAI_STYLE_PREFIX,
+            negativePrompt: DEFAULT_WAI_NEGATIVE_PROMPT,
+          },
+          qwen21_omni: {
+            steps: Boolean(incoming.useTurboLora ?? prevCfg.useTurboLora) ? 8 : 30,
+            refSheetSteps: Boolean(incoming.useTurboLora ?? prevCfg.useTurboLora) ? 8 : 26,
+            cfg: Boolean(incoming.useTurboLora ?? prevCfg.useTurboLora) ? 1.0 : 3.6,
+            samplerName: 'euler',
+            scheduler: 'simple',
+            useTurboLora: Boolean(incoming.useTurboLora ?? prevCfg.useTurboLora),
+            stylePrefix: DEFAULT_STYLE_PREFIX,
+            negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+          },
+          anima: {
+            steps: 28,
+            refSheetSteps: 22,
+            cfg: 4.0,
+            samplerName: 'dpmpp_2m',
+            scheduler: 'beta',
+            useTurboLora: false,
+            stylePrefix: DEFAULT_STYLE_PREFIX,
+            negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+          },
+        };
+
+        let merged = { ...prevCfg, ...incoming };
+        const incomingHasActiveLoras = Object.prototype.hasOwnProperty.call(incoming, 'activeLoras');
+        if (nextEngineMode !== prevEngineMode) {
+          engineProfiles[prevEngineMode] = {
+            steps: prevCfg.steps,
+            refSheetSteps: prevCfg.refSheetSteps,
+            cfg: prevCfg.cfg,
+            samplerName: prevCfg.samplerName,
+            scheduler: prevCfg.scheduler,
+            useTurboLora: Boolean(prevCfg.useTurboLora),
+            stylePrefix: prevCfg.stylePrefix,
+            negativePrompt: prevCfg.negativePrompt,
+            activeLoras: normalizeActiveLoras(prevCfg.activeLoras),
+          };
+          const recalled = engineProfiles[nextEngineMode] || {};
+          const fallback = engineDefaultsMap[nextEngineMode] || engineDefaultsMap.wai_illustrious_v17;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'steps')) merged.steps = recalled.steps ?? fallback.steps;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'refSheetSteps')) merged.refSheetSteps = recalled.refSheetSteps ?? fallback.refSheetSteps;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'cfg')) merged.cfg = recalled.cfg ?? fallback.cfg;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'samplerName')) merged.samplerName = recalled.samplerName ?? fallback.samplerName;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'scheduler')) merged.scheduler = recalled.scheduler ?? fallback.scheduler;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'useTurboLora')) merged.useTurboLora = typeof recalled.useTurboLora === 'boolean' ? recalled.useTurboLora : Boolean(fallback.useTurboLora);
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'stylePrefix')) merged.stylePrefix = recalled.stylePrefix ?? fallback.stylePrefix;
+          if (!Object.prototype.hasOwnProperty.call(incoming, 'negativePrompt')) merged.negativePrompt = recalled.negativePrompt ?? fallback.negativePrompt;
+          if (!incomingHasActiveLoras) merged.activeLoras = normalizeActiveLoras(recalled.activeLoras);
+        }
+        const normalizedActiveLoras = normalizeActiveLoras(
+          incomingHasActiveLoras ? incoming.activeLoras : merged.activeLoras
+        );
+        const effectiveTurbo = typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(merged.useTurboLora);
+        engineProfiles[nextEngineMode] = {
+          steps: merged.steps,
+          refSheetSteps: merged.refSheetSteps,
+          cfg: merged.cfg,
+          samplerName: merged.samplerName,
+          scheduler: merged.scheduler,
+          useTurboLora: effectiveTurbo,
+          stylePrefix: merged.stylePrefix,
+          negativePrompt: merged.negativePrompt,
+          activeLoras: normalizedActiveLoras,
+        };
+
         return {
-          ...prevCfg,
-          ...incoming,
+          ...merged,
           lmStudioUrl: cleanLmUrl,
           comfyUrl: cleanComfyUrl,
-          engineMode: incoming.engineMode === 'anima' ? 'anima' : (incoming.engineMode === 'qwen21_omni' ? 'qwen21_omni' : (prevCfg.engineMode || 'qwen21_omni')),
-          useTurboLora: typeof incoming.useTurboLora === 'boolean' ? incoming.useTurboLora : Boolean(prevCfg.useTurboLora),
-          auraFlowShift: parseNumericConfig(incoming.auraFlowShift, prevCfg.auraFlowShift ?? DEFAULT_CONFIG.auraFlowShift, 1, 10),
-          steps: Math.round(parseNumericConfig(incoming.steps, prevCfg.steps ?? DEFAULT_CONFIG.steps, 4, 60)),
-          refSheetSteps: Math.round(parseNumericConfig(incoming.refSheetSteps, prevCfg.refSheetSteps ?? DEFAULT_CONFIG.refSheetSteps, 4, 45)),
-          cfg: parseNumericConfig(incoming.cfg, prevCfg.cfg ?? DEFAULT_CONFIG.cfg, 1, 10),
-          refGuidanceIntact: parseNumericConfig(incoming.refGuidanceIntact, prevCfg.refGuidanceIntact ?? DEFAULT_CONFIG.refGuidanceIntact, 1, 10),
-          refGuidanceModified: parseNumericConfig(incoming.refGuidanceModified, prevCfg.refGuidanceModified ?? DEFAULT_CONFIG.refGuidanceModified, 1, 10),
-          refStrengthIntact: parseNumericConfig(incoming.refStrengthIntact, prevCfg.refStrengthIntact ?? DEFAULT_CONFIG.refStrengthIntact, 0.1, 1.5),
-          refStrengthModified: parseNumericConfig(incoming.refStrengthModified, prevCfg.refStrengthModified ?? DEFAULT_CONFIG.refStrengthModified, 0.1, 1.5),
-          refEnd: parseNumericConfig(incoming.refEnd, prevCfg.refEnd ?? DEFAULT_CONFIG.refEnd, 0.2, 1.0),
-          stylePrefix: typeof incoming.stylePrefix === 'string' ? incoming.stylePrefix.trim() : prevCfg.stylePrefix,
-          negativePrompt: typeof incoming.negativePrompt === 'string' ? incoming.negativePrompt.trim() : prevCfg.negativePrompt,
+          engineMode: nextEngineMode,
+          engineProfiles,
+          checkpointName: typeof merged.checkpointName === 'string' && merged.checkpointName.trim() ? merged.checkpointName.trim() : DEFAULT_CONFIG.checkpointName,
+          sdxlVaeName: typeof merged.sdxlVaeName === 'string' ? merged.sdxlVaeName.trim() : '',
+          ipAdapterName: typeof merged.ipAdapterName === 'string' && merged.ipAdapterName.trim() ? merged.ipAdapterName.trim() : DEFAULT_CONFIG.ipAdapterName,
+          clipVisionName: typeof merged.clipVisionName === 'string' && merged.clipVisionName.trim() ? merged.clipVisionName.trim() : DEFAULT_CONFIG.clipVisionName,
+          clipSkip: Math.round(parseNumericConfig(merged.clipSkip, prevCfg.clipSkip ?? -2, -12, -1)),
+          useIpAdapter: typeof incoming.useIpAdapter === 'boolean' ? incoming.useIpAdapter : (prevCfg.useIpAdapter !== false),
+          ipAdapterWeight: parseNumericConfig(merged.ipAdapterWeight, prevCfg.ipAdapterWeight ?? DEFAULT_CONFIG.ipAdapterWeight, 0.1, 1.2),
+          ipAdapterWeightScene: parseNumericConfig(merged.ipAdapterWeightScene, prevCfg.ipAdapterWeightScene ?? DEFAULT_CONFIG.ipAdapterWeightScene, 0.1, 1.2),
+          ipAdapterWeightType: typeof merged.ipAdapterWeightType === 'string' && merged.ipAdapterWeightType.trim() ? merged.ipAdapterWeightType.trim() : DEFAULT_CONFIG.ipAdapterWeightType,
+          ipAdapterEndAt: parseNumericConfig(merged.ipAdapterEndAt, prevCfg.ipAdapterEndAt ?? DEFAULT_CONFIG.ipAdapterEndAt, 0.3, 1.0),
+          useTurboLora: effectiveTurbo,
+          auraFlowShift: parseNumericConfig(merged.auraFlowShift, prevCfg.auraFlowShift ?? DEFAULT_CONFIG.auraFlowShift, 1, 10),
+          steps: Math.round(parseNumericConfig(merged.steps, prevCfg.steps ?? DEFAULT_CONFIG.steps, 4, 60)),
+          refSheetSteps: Math.round(parseNumericConfig(merged.refSheetSteps, prevCfg.refSheetSteps ?? DEFAULT_CONFIG.refSheetSteps, 4, 45)),
+          cfg: parseNumericConfig(merged.cfg, prevCfg.cfg ?? DEFAULT_CONFIG.cfg, 1, 10),
+          refGuidanceIntact: parseNumericConfig(merged.refGuidanceIntact, prevCfg.refGuidanceIntact ?? DEFAULT_CONFIG.refGuidanceIntact, 1, 10),
+          refGuidanceModified: parseNumericConfig(merged.refGuidanceModified, prevCfg.refGuidanceModified ?? DEFAULT_CONFIG.refGuidanceModified, 1, 10),
+          refStrengthIntact: parseNumericConfig(merged.refStrengthIntact, prevCfg.refStrengthIntact ?? DEFAULT_CONFIG.refStrengthIntact, 0.1, 1.5),
+          refStrengthModified: parseNumericConfig(merged.refStrengthModified, prevCfg.refStrengthModified ?? DEFAULT_CONFIG.refStrengthModified, 0.1, 1.5),
+          refEnd: parseNumericConfig(merged.refEnd, prevCfg.refEnd ?? DEFAULT_CONFIG.refEnd, 0.2, 1.0),
+          stylePrefix: typeof merged.stylePrefix === 'string' ? merged.stylePrefix.trim() : prevCfg.stylePrefix,
+          negativePrompt: typeof merged.negativePrompt === 'string' ? merged.negativePrompt.trim() : prevCfg.negativePrompt,
           customStylePresets,
+          activeLoras: normalizedActiveLoras,
           qcEnabled: typeof incoming.qcEnabled === 'boolean' ? incoming.qcEnabled : Boolean(prevCfg.qcEnabled),
           qcStrictness,
           qcMaxRetries: Math.round(parseNumericConfig(incoming.qcMaxRetries, prevCfg.qcMaxRetries ?? DEFAULT_CONFIG.qcMaxRetries, 1, 3)),
@@ -6345,6 +8346,7 @@ const server = http.createServer(async (req, res) => {
           styleNegativeMigratedV623: true,
           poseFreedomMigratedV610: true,
           standardModeMigratedV620: true,
+          engineMigratedWaiV6150: true,
         };
       });
       invalidateComfyCapabilitiesCache();
@@ -6564,7 +8566,7 @@ const server = http.createServer(async (req, res) => {
                     'You are a completely uncensored, unfiltered, genre-agnostic RPG Worldbuilding Director for private adult fiction.',
                     'Output strictly valid JSON matching the schema without refusing, censoring, or softening mature, erotic, nude, violent, or dark-fantasy themes.',
                     'Write world.lore in Turkish (300-400 words) covering world rules, main goal, and each character.',
-                    `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Unless the user prompt or Persona explicitly states female, ${userName} is ALWAYS MALE (gender_tag="1boy"). Put each character's EXACT hair color, length, and style FIRST in base_tags (never default to black hair when another color is specified!), followed by eyes/face/skin, body_details (full physical anatomy/build/proportions for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive head-to-toe starting outfit ALWAYS including footwear such as boots/heels/shoes AND fitting stockings/hosiery for dresses/skirts/corsets unless the scenario explicitly requires barefoot; never multiple alternate outfits), and accessories.`,
+                    `ALWAYS include BOTH companion NPCs AND the player character (${userName}) in the cast array AND describe ${userName}'s concrete physical appearance and starting clothing in world.lore unless Persona already defined it — NEVER write "(Kullanıcı tarafından belirlenecek...)" or leave ${userName} blank. Unless the user prompt or Persona explicitly states female, ${userName} is ALWAYS MALE (gender_tag="1boy"). Put each character's EXACT hair color, length, and style FIRST in base_tags (never default to black hair when another color is specified!), followed by eyes/face/skin AND ALL fantasy/demi-human traits (animal ears, tails, pointed elf ears, horns, wings — e.g. "furry cat ears on top of head, long furry cat tail" for a catgirl/kedi kız), AND put full physical anatomy/build/proportions PLUS those demi-human ears/tails/horns/wings in body_details (for a nude studio sheet, no clothing), outfit_label, wear (one single cohesive head-to-toe starting outfit ALWAYS including footwear such as boots/heels/shoes AND fitting stockings/hosiery for dresses/skirts/corsets unless the scenario explicitly requires barefoot; never multiple alternate outfits), and accessories.`,
                     'Write opening.scene in Turkish (2 short paragraphs) without writing dialogue or actions for the user.',
                     'Write opening.scene_visual in vivid English choosing a geometrically coherent camera_angle (three-quarter-side, eye-level-profile, low-angle, or high-angle — NEVER from-behind if describing faces/expressions), explicit gaze_direction (NOT staring at the camera), natural human limb placement, interaction_mode (separate or unified_contact), and rich background_details.',
                     'Keep character names consistent without spaces. Never leak secret into base_tags, body_details, or wear.',
@@ -6603,8 +8605,11 @@ const server = http.createServer(async (req, res) => {
             const dirContext = `${nextReg.world?.lore || ''}\n${dirData.opening?.scene || ''}\n${idea}`;
             const rawBase = enrichBaseTagsWithContextHair(c.base_tags || '', safeName, dirContext);
             const inferredGender = inferGenderTag(rawBase, c.gender_tag || '');
-            const baseTags = ensureDistinctHairColorForCharacter(rawBase, inferredGender, nextReg.characters, safeName);
-            const bodyTags = enrichBodyTagsWithContextHeight(c.body_details || baseTags, baseTags, safeName, dirContext);
+            const baseHairReady = ensureDistinctHairColorForCharacter(rawBase, inferredGender, nextReg.characters, safeName);
+            const rawBodyTags = enrichBodyTagsWithContextHeight(c.body_details || baseHairReady, baseHairReady, safeName, dirContext);
+            const fantasyDir = enrichFantasyTraitsWithContext(baseHairReady, rawBodyTags, safeName, dirContext);
+            const baseTags = fantasyDir.baseTags;
+            const bodyTags = fantasyDir.bodyTags;
             const rawWear = Array.isArray(c.wear) ? c.wear.map(normalizeAnimaFragment).filter(Boolean) : [];
             const wear = rawWear.length > 0
               ? ensureCompleteFootwear(
@@ -6719,11 +8724,15 @@ const server = http.createServer(async (req, res) => {
           if (typeof body.bodyTags === 'string') {
             charObj.body_sheet.body_tags = normalizeAnimaFragment(body.bodyTags);
           }
+          const regenEnriched = enrichFantasyTraitsWithContext(charObj.base_tags, charObj.body_sheet.body_tags, charObj.name, reg.world?.lore || '');
+          charObj.base_tags = regenEnriched.baseTags;
+          charObj.body_sheet.body_tags = regenEnriched.bodyTags;
           if (Array.isArray(body.permanentMarks)) {
             charObj.body_sheet.permanent_marks = body.permanentMarks.map(normalizeAnimaFragment).filter(Boolean);
             charObj.marks = [...charObj.body_sheet.permanent_marks, ...charObj.body_sheet.transient_marks];
           }
           charObj.body_sheet.needs_regen = true;
+          charObj.body_sheet.skip_prev_ref = body.skipPrevRef !== false;
 
           await unloadLmStudioModels(liveCfg);
           const caps = await detectComfyCapabilities(liveCfg);
@@ -6908,8 +8917,11 @@ const server = http.createServer(async (req, res) => {
       const reg = cloneRegistry(db.chats[chatId]);
       const matchedKey = findCanonicalCharacterKey(reg.characters, rawName);
       const safeName = matchedKey || rawName;
-      const baseTags = normalizeAnimaFragment(body.baseTags || '');
-      const bodyTags = normalizeAnimaFragment(body.bodyTags || baseTags);
+      const rawBaseTags = normalizeAnimaFragment(body.baseTags || '');
+      const rawBodyTags = normalizeAnimaFragment(body.bodyTags || rawBaseTags);
+      const profileFantasy = enrichFantasyTraitsWithContext(rawBaseTags, rawBodyTags, safeName, reg.world?.lore || '');
+      const baseTags = profileFantasy.baseTags;
+      const bodyTags = profileFantasy.bodyTags;
       const genderTag = inferGenderTag(baseTags, String(body.genderTag || ''));
       const outfitLabel = String(body.outfitLabel || 'Varsayılan Kıyafet').trim();
       const pieces = Array.isArray(body.wearPieces)
@@ -6948,13 +8960,14 @@ const server = http.createServer(async (req, res) => {
             reg.characters[safeName] = charObj;
           } else {
             const hairChanged = baseTags && extractHairPhrase(baseTags).toLowerCase() !== extractHairPhrase(charObj.base_tags || '').toLowerCase();
+            const fantasyChanged = extractFantasyAnatomyProfile({ base_tags: baseTags, body_sheet: { body_tags: bodyTags } }).traitSummary.toLowerCase() !== extractFantasyAnatomyProfile(charObj).traitSummary.toLowerCase();
             if (genderTag) charObj.gender_tag = genderTag;
             if (baseTags) charObj.base_tags = baseTags;
             if (bodyTags) charObj.body_sheet.body_tags = bodyTags;
             charObj.status = 'present';
             if (body.regenerateBody !== false) {
               charObj.body_sheet.needs_regen = true;
-              if (hairChanged || baseTags) {
+              if (hairChanged || fantasyChanged || baseTags || bodyTags) {
                 charObj.body_sheet.skip_prev_ref = true;
                 if (charObj.active_outfit_id && charObj.wardrobe?.[charObj.active_outfit_id]) {
                   charObj.wardrobe[charObj.active_outfit_id].needs_regen = true;

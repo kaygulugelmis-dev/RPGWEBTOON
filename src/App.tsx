@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Copy,
   Download,
@@ -14,19 +16,28 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Shirt,
+  Sliders,
   Terminal,
   Trash2,
   UploadCloud,
   User,
 } from 'lucide-react';
-import type {
-  CharacterRecord,
-  CharacterRefEntry,
-  EngineConfig,
-  OutfitAsset,
-  Pass2ExtractionResult,
-  RpRegistry,
+import {
+  DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_STYLE_PREFIX,
+  DEFAULT_WAI_NEGATIVE_PROMPT,
+  DEFAULT_WAI_STYLE_PREFIX,
+  normalizeActiveLoras,
+  type ActiveLoraItem,
+  type CharacterRecord,
+  type CharacterRefEntry,
+  type EngineConfig,
+  type EngineMode,
+  type OutfitAsset,
+  type Pass2ExtractionResult,
+  type RpRegistry,
 } from './shared/rpgEngine.ts';
 
 type ViewTab = 'akis' | 'kasa' | 'hafiza' | 'ayarlar';
@@ -45,6 +56,7 @@ interface ActivityItem {
 
 interface DiagnosticsState {
   lmStudio: { reachable: boolean; status?: number; detail?: string };
+  comfyIpAdapter?: { reachable: boolean; status?: number; detail?: string };
   comfyQwen21?: { reachable: boolean; status?: number; detail?: string };
   comfyUi: { reachable: boolean; status?: number; detail?: string };
   comfyImageStitch?: { reachable: boolean; status?: number; detail?: string };
@@ -96,7 +108,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v6.0',
+    role: 'Tek Tıkla Windows Kurulum CMD v6.15.0',
     changed: true,
   },
   {
@@ -120,7 +132,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v6.13.0 (Hata Ayıklama & Prompt Müfettişi, AI Kanıt Paketi, 0.0.0.0 Ağ Desteği · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v6.15.0 (WAI-Illustrious v17 & IP-Adapter Plus, Qwen-Image-2.1, AI Kanıt Paketi · :3848)',
     changed: true,
   },
   {
@@ -128,7 +140,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v6.13.0 (Temiz Kıyafet Kartı Giydirme, Kasa Sync Koruması & Kıyafet/Çıplaklık QC Kalkanı · :3847)',
+    role: 'Yerel Sidecar v6.15.0 (WAI-Illustrious v17 + IP-Adapter Bölgesel Maske & Qwen-Image-2.1 Çift Motor · :3847)',
     changed: true,
   },
   {
@@ -136,7 +148,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Özel Stil Kalıbı Arayüzü v6.13.0 (:3847)',
+    role: 'Sidecar Canlı Web Kasa, Kalite Kontrol (QC) & Motor Ayarları Arayüzü v6.15.0 (:3847)',
+    changed: true,
+  },
+  {
+    id: 'wai-illustrious',
+    filename: 'wai_illustrious.json',
+    url: '/st-package/wai_illustrious.json',
+    targetRelative: 'sidecar\\wai_illustrious.json',
+    role: 'ComfyUI WAI-Illustrious-SDXL v17 Varsayılan İş Akışı (CLIP Skip -2 · 28 Adım Euler a)',
     changed: true,
   },
   {
@@ -144,7 +164,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'qwen21.json',
     url: '/st-package/qwen21.json',
     targetRelative: 'sidecar\\qwen21.json',
-    role: 'ComfyUI Qwen-Image-2.1 Uncensored Omni İş Akışı (RTX 5080 FP8)',
+    role: 'ComfyUI Qwen-Image-2.1 Uncensored Omni İş Akışı (RTX 5080 FP8 / Q5_K_M)',
     changed: true,
   },
   {
@@ -168,7 +188,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.4.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v6.15.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -192,7 +212,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v6.4.0 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v6.15.0 (Telefon/LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
     changed: true,
   },
   {
@@ -200,7 +220,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v6.4.0',
+    role: 'Eklenti Bildirimi v6.15.0',
     changed: true,
   },
   {
@@ -428,7 +448,7 @@ const SAMPLE_TURNS: Array<{ id: string; label: string; delta: Pass2ExtractionRes
 function buildPsInstallScript(stRoot: string): string {
   const root = stRoot.replace(/\\+$/, '');
   const lines = [
-    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v6.0-paket"`,
+    `$pkgDir = "$env:USERPROFILE\\Downloads\\webtoon-rpg-v6.15.0-paket"`,
     `$stRoot = "${root}"`,
     `$backup = "$stRoot\\_yedek_$(Get-Date -Format 'yyyyMMdd_HHmmss')"`,
     `New-Item -ItemType Directory -Force -Path $backup, "$stRoot\\sidecar", "$stRoot\\public\\scripts\\extensions\\third-party\\state-img-injector" | Out-Null`,
@@ -587,6 +607,16 @@ export default function App() {
   const [customPresetPrefix, setCustomPresetPrefix] = useState('');
   const [customPresetNegative, setCustomPresetNegative] = useState('');
 
+  const [settingsSubTab, setSettingsSubTab] = useState<'genel' | 'lora'>('genel');
+  const [availableLoras, setAvailableLoras] = useState<string[]>([]);
+  const [loraScanLoading, setLoraScanLoading] = useState(false);
+  const [loraScanSource, setLoraScanSource] = useState<string>('');
+  const [loraComfyReachable, setLoraComfyReachable] = useState(false);
+  const [loraHasFullNode, setLoraHasFullNode] = useState(true);
+  const [loraSearch, setLoraSearch] = useState('');
+  const [loraFilter, setLoraFilter] = useState<'all' | 'active'>('all');
+  const [manualLoraInput, setManualLoraInput] = useState('');
+
   const loadState = useCallback(async () => {
     try {
       const res = await fetch('/api/state');
@@ -620,6 +650,41 @@ export default function App() {
     }
   }, [selectedSidecarChat]);
 
+  const scanLoras = useCallback(async (forceRefresh = false) => {
+    setLoraScanLoading(true);
+    try {
+      const res = await fetch(`/api/loras${forceRefresh ? '?refresh=1' : ''}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.comfyReachable) {
+          setAvailableLoras(Array.isArray(data.loras) ? data.loras : []);
+          setLoraComfyReachable(true);
+          setLoraHasFullNode(data.hasLoraLoader !== false);
+          setLoraScanSource(String(data.source || 'comfy'));
+          return;
+        }
+      }
+      // Browser fallback to local Sidecar when panel is hosted remotely
+      try {
+        const scRes = await fetch(`${SIDECAR_BASE}/v1/loras${forceRefresh ? '?refresh=1' : ''}`);
+        if (scRes.ok) {
+          const scData = await scRes.json();
+          setAvailableLoras(Array.isArray(scData.loras) ? scData.loras : []);
+          setLoraComfyReachable(Boolean(scData.comfyReachable));
+          setLoraHasFullNode(scData.hasLoraLoader !== false);
+          setLoraScanSource('sidecar-direct');
+          return;
+        }
+      } catch {
+        // Sidecar unreachable or mixed-content blocked
+      }
+      setLoraComfyReachable(false);
+      setLoraScanSource('offline');
+    } finally {
+      setLoraScanLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadState();
   }, [loadState]);
@@ -629,6 +694,12 @@ export default function App() {
       loadSidecarVault();
     }
   }, [vaultSource, loadSidecarVault]);
+
+  useEffect(() => {
+    if (tab === 'ayarlar') {
+      scanLoras(false);
+    }
+  }, [tab, scanLoras]);
 
   const selectedPkg = useMemo(
     () => PACKAGE_FILES.find((f) => f.id === selectedPkgId) || PACKAGE_FILES[0],
@@ -932,7 +1003,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v6.0-paket.zip';
+      a.download = 'webtoon-rpg-v6.15.0-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -963,6 +1034,162 @@ export default function App() {
     () => Object.values(activeVaultRegistry?.characters || {}) as CharacterRecord[],
     [activeVaultRegistry]
   );
+
+  const activeLoras = useMemo(
+    () => normalizeActiveLoras(config?.activeLoras),
+    [config?.activeLoras]
+  );
+
+  const enabledLoraCount = useMemo(
+    () => activeLoras.filter((l) => l.enabled !== false).length,
+    [activeLoras]
+  );
+
+  const libraryLoraNames = useMemo(() => {
+    const merged = Array.from(
+      new Set([
+        ...availableLoras,
+        ...activeLoras.map((l) => l.name),
+      ])
+    ).sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+    const query = loraSearch.trim().toLowerCase();
+    return merged.filter((name) => {
+      if (query && !name.toLowerCase().includes(query)) return false;
+      if (loraFilter === 'active') {
+        return activeLoras.some((l) => l.name.toLowerCase() === name.toLowerCase() && l.enabled !== false);
+      }
+      return true;
+    });
+  }, [availableLoras, activeLoras, loraSearch, loraFilter]);
+
+  const updateActiveLoras = (nextList: ActiveLoraItem[]) => {
+    if (!config) return;
+    const normalized = normalizeActiveLoras(nextList);
+    const mode = config.engineMode || 'wai_illustrious_v17';
+    setConfig({
+      ...config,
+      activeLoras: normalized,
+      engineProfiles: {
+        ...(config.engineProfiles || {}),
+        [mode]: {
+          ...(config.engineProfiles?.[mode] || {}),
+          activeLoras: normalized,
+        },
+      },
+    });
+  };
+
+  const toggleLoraByName = (loraName: string) => {
+    const clean = loraName.trim();
+    if (!clean) return;
+    const idx = activeLoras.findIndex((l) => l.name.toLowerCase() === clean.toLowerCase());
+    if (idx >= 0) {
+      const next = activeLoras.map((item, i) =>
+        i === idx ? { ...item, enabled: !(item.enabled !== false) } : item
+      );
+      updateActiveLoras(next);
+    } else {
+      updateActiveLoras([
+        ...activeLoras,
+        {
+          id: `lora_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: clean,
+          enabled: true,
+          strengthModel: 0.8,
+          strengthClip: 0.8,
+          triggerWords: '',
+          applyTo: 'all',
+        },
+      ]);
+    }
+  };
+
+  const handleAddManualLora = () => {
+    const clean = manualLoraInput.trim();
+    if (!clean) return;
+    const existingIdx = activeLoras.findIndex((l) => l.name.toLowerCase() === clean.toLowerCase());
+    if (existingIdx >= 0) {
+      const next = activeLoras.map((item, i) => (i === existingIdx ? { ...item, enabled: true } : item));
+      updateActiveLoras(next);
+    } else {
+      updateActiveLoras([
+        ...activeLoras,
+        {
+          id: `lora_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: clean,
+          enabled: true,
+          strengthModel: 0.8,
+          strengthClip: 0.8,
+          triggerWords: '',
+          applyTo: 'all',
+        },
+      ]);
+    }
+    if (!availableLoras.some((n) => n.toLowerCase() === clean.toLowerCase())) {
+      setAvailableLoras((prev) => [...prev, clean].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })));
+    }
+    setManualLoraInput('');
+  };
+
+  const moveActiveLora = (idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= activeLoras.length) return;
+    const copy = [...activeLoras];
+    const tmp = copy[targetIdx];
+    copy[targetIdx] = copy[idx];
+    copy[idx] = tmp;
+    updateActiveLoras(copy);
+  };
+
+  const snapshotCurrentProfile = (cfg: EngineConfig) => ({
+    unetName: cfg.unetName,
+    clipName: cfg.clipName,
+    vaeName: cfg.vaeName,
+    checkpointName: cfg.checkpointName,
+    sdxlVaeName: cfg.sdxlVaeName,
+    clipSkip: cfg.clipSkip,
+    useIpAdapter: cfg.useIpAdapter,
+    ipAdapterName: cfg.ipAdapterName,
+    clipVisionName: cfg.clipVisionName,
+    ipAdapterWeight: cfg.ipAdapterWeight,
+    ipAdapterWeightScene: cfg.ipAdapterWeightScene,
+    ipAdapterWeightType: cfg.ipAdapterWeightType,
+    ipAdapterEndAt: cfg.ipAdapterEndAt,
+    useTurboLora: cfg.useTurboLora,
+    turboLoraName: cfg.turboLoraName,
+    auraFlowShift: cfg.auraFlowShift,
+    steps: cfg.steps,
+    refSheetSteps: cfg.refSheetSteps,
+    cfg: cfg.cfg,
+    samplerName: cfg.samplerName,
+    scheduler: cfg.scheduler,
+    stylePrefix: cfg.stylePrefix,
+    negativePrompt: cfg.negativePrompt,
+    activeLoras: normalizeActiveLoras(cfg.activeLoras),
+  });
+
+  const applyEngineSelection = (targetMode: EngineMode, overrides: Partial<EngineConfig> = {}) => {
+    if (!config) return;
+    const currentMode = config.engineMode || 'wai_illustrious_v17';
+    const nextProfiles = {
+      ...(config.engineProfiles || {}),
+      [currentMode]: snapshotCurrentProfile(config),
+    };
+    const savedNext = nextProfiles[targetMode];
+    const nextActiveLoras =
+      currentMode === targetMode
+        ? normalizeActiveLoras(config.activeLoras)
+        : normalizeActiveLoras(savedNext?.activeLoras);
+
+    setConfig({
+      ...config,
+      engineProfiles: nextProfiles,
+      engineMode: targetMode,
+      ...(savedNext || {}),
+      ...overrides,
+      activeLoras: nextActiveLoras,
+    });
+  };
 
   return (
     <div className="min-h-screen bg-[#0b0e14] text-slate-100">
@@ -1053,25 +1280,29 @@ export default function App() {
               </p>
             </div>
             <div>
-              <span className="text-slate-400">ComfyUI Qwen-Image-2.1 (8188)</span>
+              <span className="text-slate-400">ComfyUI Görsel Motoru (8188)</span>
               <p
                 className={`mt-1 font-medium ${
-                  diagnostics.comfyQwen21?.reachable || diagnostics.comfyUi.reachable
+                  diagnostics.comfyIpAdapter?.reachable || diagnostics.comfyQwen21?.reachable || diagnostics.comfyUi.reachable
                     ? 'text-emerald-400'
                     : 'text-amber-400'
                 }`}
               >
-                {diagnostics.comfyQwen21?.reachable
-                  ? 'TextEncodeQwenImage21 OK (Yerel)'
-                  : diagnostics.comfyUi.reachable
-                  ? 'Eski Anima RefAdapter OK (ComfyUI güncelle)'
-                  : 'Yerel PC’de ComfyUI bekleniyor'}
+                {diagnostics.comfyIpAdapter?.reachable && diagnostics.comfyQwen21?.reachable
+                  ? 'WAI IP-Adapter + Qwen 2.1 OK'
+                  : diagnostics.comfyIpAdapter?.reachable
+                    ? 'WAI IPAdapterAdvanced OK'
+                    : diagnostics.comfyQwen21?.reachable
+                      ? 'Qwen-Image-2.1 OK'
+                      : diagnostics.comfyUi.reachable
+                        ? 'Anima RefAdapter OK'
+                        : 'Yerel PC’de ComfyUI bekleniyor'}
               </p>
             </div>
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v6.0)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v6.15.0)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -1088,7 +1319,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v6.0 Qwen-Image-2.1 Uncensored Omni · &lt;image1&gt; Sanal Giydirme · &lt;image1&gt;/&lt;image2&gt; Yerel Çoklu Karakter · Unified Launcher (:3848)
+                  v6.15.0 WAI-Illustrious-SDXL v17 + IP-Adapter Plus · Çift Yönlü Qwen-Image-2.1 Geçişi · Unified Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Tur Simülatörü
@@ -1193,14 +1424,16 @@ export default function App() {
                       </p>
                       <div className="border-t border-slate-800/80 pt-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
                         <span className="text-sky-400">
-                          {config?.engineMode === 'anima'
-                            ? `ref_guidance: ${item.compiled.refGuidance} · strength: ${item.compiled.refStrength}`
-                            : `Qwen-Image-2.1 Omni · ${config?.useTurboLora ? '8-Adım Turbo' : `${config?.steps || 30} Adım`}`}
+                          {config?.engineMode === 'wai_illustrious_v17' || !config?.engineMode
+                            ? `WAI-Illustrious v17 · ${config?.steps || 28} Adım · CFG ${config?.cfg || 5.5}`
+                            : config?.engineMode === 'anima'
+                              ? `ref_guidance: ${item.compiled.refGuidance} · strength: ${item.compiled.refStrength}`
+                              : `Qwen-Image-2.1 Omni · ${config?.useTurboLora ? '8-Adım Turbo' : `${config?.steps || 30} Adım`}`}
                         </span>
                         <span className="text-slate-400">
                           Ref: {(item.compiled.characterRefEntries || []).length > 0
                             ? (item.compiled.characterRefEntries || [])
-                                .map((e, ri) => `<image${ri + 1}> ${e.name}[${e.outfitRef ? 'Giyinik' : 'Vücut'}]`)
+                                .map((e, ri) => `${config?.engineMode === 'wai_illustrious_v17' ? `IP#${ri + 1}` : `<image${ri + 1}>`} ${e.name}`)
                                 .join(' + ')
                             : 'Kapalı'}
                         </span>
@@ -1321,7 +1554,7 @@ export default function App() {
                       ✓ Entegre Token Aktif
                     </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v6.13.0
+                      v6.15.0
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1377,7 +1610,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v6.13.0 — Kıyafet Kartı Giydirme, Gardırop Sync & Kıyafet/Çıplaklık QC Kalkanı"
+                      placeholder="Release v6.15.0 — WAI-Illustrious-SDXL v17 + IP-Adapter Plus & Qwen 2.1 Çift Motor"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1398,7 +1631,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v6.13.0)
+                          GitHub&apos;a Pushla (v6.15.0)
                         </>
                       )}
                     </button>
@@ -2009,7 +2242,7 @@ export default function App() {
               <div>
                 <h1 className="text-2xl font-semibold text-white">Motor ve Görsel Ayarları</h1>
                 <p className="mt-1 text-xs text-slate-400">
-                  Qwen-Image-2.1 Uncensored Omni (varsayılan) veya eski Anima v1.1 motor seçimi, model dosyaları, 8-adım Turbo LoRA ve stil ön eki.
+                  WAI-Illustrious-SDXL v17 (varsayılan) ile Qwen-Image-2.1 Omni arasında profil ayarları korunarak tek tıkla geçiş yapın.
                 </p>
               </div>
               <button
@@ -2027,43 +2260,491 @@ export default function App() {
               </div>
             )}
 
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0e14] p-1" role="tablist" aria-label="Motor Ayarları Alt Sekmeleri">
+                <button
+                  type="button"
+                  onClick={() => setSettingsSubTab('genel')}
+                  className={`inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    settingsSubTab === 'genel'
+                      ? 'bg-[#111620] text-white border border-slate-700'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Sliders className="h-3.5 w-3.5" />
+                  Genel &amp; Motor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsSubTab('lora')}
+                  className={`inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    settingsSubTab === 'lora'
+                      ? 'bg-[#111620] text-white border border-slate-700'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>LoRA Yöneticisi</span>
+                  <span className="font-mono tabular-nums text-slate-400">({enabledLoraCount} Aktif)</span>
+                </button>
+              </div>
+              <span className="text-xs text-slate-400">
+                Aktif profil:{' '}
+                <span className="font-medium text-slate-200">
+                  {config.engineMode === 'qwen21_omni'
+                    ? 'Qwen-Image-2.1 Omni'
+                    : config.engineMode === 'anima'
+                      ? 'Anima v1.1'
+                      : 'WAI-Illustrious v17'}
+                </span>
+                {' · '}Her motor kendi LoRA listesini saklar.
+              </span>
+            </div>
+
+            {settingsSubTab === 'lora' && (
+              <div className="space-y-6">
+                <section className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">Çoklu LoRA Yöneticisi &amp; Sıralı Zincir</h2>
+                      <p className="mt-1 text-xs text-slate-400">
+                        {loraScanLoading
+                          ? 'ComfyUI models/loras/ klasörü taranıyor...'
+                          : loraComfyReachable
+                            ? `ComfyUI bağlı (${loraScanSource === 'sidecar-direct' ? 'Sidecar' : 'Doğrudan'}) · ${availableLoras.length} LoRA dosyası bulundu · ${loraHasFullNode ? 'LoraLoader (Model + CLIP)' : 'LoraLoaderModelOnly'}`
+                            : 'ComfyUI erişilemiyor (port 8188). Yerel bilgisayarda ComfyUI açıkken "ComfyUI\'dan Tara"ya basın veya dosya adını manuel ekleyin.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={loraScanLoading}
+                        onClick={() => scanLoras(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/45 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${loraScanLoading ? 'animate-spin' : ''}`} />
+                        {loraScanLoading ? 'Taranıyor...' : "ComfyUI'dan Tara"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateActiveLoras(activeLoras.map((l) => ({ ...l, enabled: false })))}
+                        disabled={!enabledLoraCount}
+                        className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        Tümünü Kapat
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                      <div className="relative flex-1 min-w-[200px]">
+                        <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={loraSearch}
+                          onChange={(e) => setLoraSearch(e.target.value)}
+                          placeholder="LoRA dosya adı veya alt klasör ara..."
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] pl-8 pr-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                      <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0e14] p-1">
+                        <button
+                          type="button"
+                          onClick={() => setLoraFilter('all')}
+                          className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                            loraFilter === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Tümü
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoraFilter('active')}
+                          className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                            loraFilter === 'active' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Yalnızca Aktifler
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <input
+                        type="text"
+                        value={manualLoraInput}
+                        onChange={(e) => setManualLoraInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddManualLora();
+                          }
+                        }}
+                        placeholder="Manuel dosya (ör. detail_tweaker.safetensors)"
+                        className="min-w-[250px] rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddManualLora}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Manuel Ekle
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">Aktif Çoklu LoRA Zinciri</h2>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        Seçili LoRAlar yukarıdan aşağıya sırayla ComfyUI Model ve CLIP hattına bağlanır.
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      {enabledLoraCount} aktif · {activeLoras.length} zincirde
+                    </span>
+                  </div>
+
+                  {activeLoras.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-800 bg-[#0b0e14] p-6 text-center text-xs text-slate-500">
+                      Henüz aktif LoRA yok. Aşağıdaki ComfyUI kütüphanesinden bir veya birden fazla LoRA seçip aynı anda çalıştırabilirsiniz.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {activeLoras.map((item, idx) => {
+                        const shortName = item.name.split(/[\\/]/).pop() || item.name;
+                        const folderPart =
+                          item.name.includes('/') || item.name.includes('\\')
+                            ? item.name.slice(0, item.name.length - shortName.length).replace(/[\\/]+$/, '')
+                            : 'models/loras';
+                        const isEnabled = item.enabled !== false;
+
+                        return (
+                          <div
+                            key={`${item.id}_${item.name}`}
+                            className={`rounded-lg border border-slate-800 bg-[#0b0e14] p-4 space-y-3 ${
+                              isEnabled ? '' : 'opacity-65'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isEnabled}
+                                  onChange={(e) => {
+                                    const next = activeLoras.map((row, i) =>
+                                      i === idx ? { ...row, enabled: e.target.checked } : row
+                                    );
+                                    updateActiveLoras(next);
+                                  }}
+                                  className="rounded border-slate-700 bg-slate-900 text-sky-500 cursor-pointer"
+                                />
+                                <span className="font-mono text-xs font-semibold text-sky-400 tabular-nums">
+                                  #{idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="font-mono text-xs font-semibold text-white break-all">{shortName}</p>
+                                  <p className="font-mono text-[11px] text-slate-500">
+                                    {folderPart} · {isEnabled ? 'Aktif' : 'Pasif'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <select
+                                  value={item.applyTo === 'scenes_only' ? 'scenes_only' : 'all'}
+                                  onChange={(e) => {
+                                    const val: ActiveLoraItem['applyTo'] = e.target.value === 'scenes_only' ? 'scenes_only' : 'all';
+                                    const next = activeLoras.map((row, i) =>
+                                      i === idx ? { ...row, applyTo: val } : row
+                                    );
+                                    updateActiveLoras(next);
+                                  }}
+                                  className="rounded-md border border-slate-700 bg-[#111620] px-2.5 py-1 text-xs text-slate-200"
+                                >
+                                  <option value="all">Sahneler + Kartlar</option>
+                                  <option value="scenes_only">Yalnızca Sahneler</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => moveActiveLora(idx, -1)}
+                                  title="Yukarı Taşı"
+                                  className="rounded-md border border-slate-700 bg-[#111620] p-1.5 text-slate-300 hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === activeLoras.length - 1}
+                                  onClick={() => moveActiveLora(idx, 1)}
+                                  title="Aşağı Taşı"
+                                  className="rounded-md border border-slate-700 bg-[#111620] p-1.5 text-slate-300 hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => updateActiveLoras(activeLoras.filter((_, i) => i !== idx))}
+                                  title="Zincirden Kaldır"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#111620] px-2.5 py-1 text-xs text-rose-400 hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Kaldır
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-slate-400">
+                                  <span>Model Gücü (UNet)</span>
+                                  <span className="font-mono tabular-nums text-white">{item.strengthModel.toFixed(2)}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="range"
+                                    min={-2}
+                                    max={2}
+                                    step={0.05}
+                                    value={item.strengthModel}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      const next = activeLoras.map((row, i) =>
+                                        i === idx ? { ...row, strengthModel: val } : row
+                                      );
+                                      updateActiveLoras(next);
+                                    }}
+                                    className="w-full accent-sky-500 cursor-pointer"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={-2}
+                                    max={2}
+                                    step={0.05}
+                                    value={item.strengthModel}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      const next = activeLoras.map((row, i) =>
+                                        i === idx ? { ...row, strengthModel: Number.isFinite(val) ? val : 0.8 } : row
+                                      );
+                                      updateActiveLoras(next);
+                                    }}
+                                    className="w-16 rounded border border-slate-700 bg-[#111620] px-2 py-1 font-mono tabular-nums text-white"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-slate-400">
+                                  <span>CLIP Gücü</span>
+                                  <span className="font-mono tabular-nums text-white">{item.strengthClip.toFixed(2)}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="range"
+                                    min={-2}
+                                    max={2}
+                                    step={0.05}
+                                    value={item.strengthClip}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      const next = activeLoras.map((row, i) =>
+                                        i === idx ? { ...row, strengthClip: val } : row
+                                      );
+                                      updateActiveLoras(next);
+                                    }}
+                                    className="w-full accent-sky-500 cursor-pointer"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={-2}
+                                    max={2}
+                                    step={0.05}
+                                    value={item.strengthClip}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      const next = activeLoras.map((row, i) =>
+                                        i === idx ? { ...row, strengthClip: Number.isFinite(val) ? val : 0.8 } : row
+                                      );
+                                      updateActiveLoras(next);
+                                    }}
+                                    className="w-16 rounded border border-slate-700 bg-[#111620] px-2 py-1 font-mono tabular-nums text-white"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <label className="block text-slate-400">Trigger Words (Otomatik Prompt Eki)</label>
+                                <input
+                                  type="text"
+                                  value={item.triggerWords || ''}
+                                  onChange={(e) => {
+                                    const next = activeLoras.map((row, i) =>
+                                      i === idx ? { ...row, triggerWords: e.target.value } : row
+                                    );
+                                    updateActiveLoras(next);
+                                  }}
+                                  placeholder="ör. anime style, detailed eyes"
+                                  className="w-full rounded border border-slate-700 bg-[#111620] px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section className="border border-slate-800 rounded-xl bg-[#111620] overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">İndirilen LoRAlar (ComfyUI)</h2>
+                      <p className="text-xs text-slate-400">ComfyUI\models\loras\ klasöründeki dosyalar</p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      {libraryLoraNames.length} dosya
+                    </span>
+                  </div>
+
+                  {libraryLoraNames.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">
+                      {availableLoras.length > 0 || activeLoras.length > 0
+                        ? 'Arama veya filtreyle eşleşen LoRA bulunamadı.'
+                        : 'Henüz ComfyUI LoRA listesi alınamadı. Yukarıdan "ComfyUI\'dan Tara" veya "Manuel Ekle" kullanabilirsiniz.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-96 overflow-y-auto divide-y divide-slate-800">
+                      {libraryLoraNames.map((name) => {
+                        const stackIdx = activeLoras.findIndex((l) => l.name.toLowerCase() === name.toLowerCase());
+                        const isAdded = stackIdx >= 0;
+                        const isActive = isAdded && activeLoras[stackIdx].enabled !== false;
+                        const shortName = name.split(/[\\/]/).pop() || name;
+                        const folderPart =
+                          name.includes('/') || name.includes('\\')
+                            ? name.slice(0, name.length - shortName.length).replace(/[\\/]+$/, '')
+                            : 'Kök dizin';
+
+                        return (
+                          <div key={name} className="flex items-center justify-between gap-4 px-5 py-3 hover:bg-white/[0.02]">
+                            <div className="min-w-0">
+                              <p className={`font-mono text-xs truncate ${isActive ? 'font-semibold text-white' : 'text-slate-200'}`}>
+                                {shortName}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                                {folderPart}
+                                {isActive
+                                  ? ` · Zincirde #${stackIdx + 1} (${activeLoras[stackIdx].strengthModel.toFixed(2)})`
+                                  : isAdded
+                                    ? ' · Zincirde (Pasif)'
+                                    : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => toggleLoraByName(name)}
+                              className={`rounded-md border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                                isActive
+                                  ? 'border-sky-500 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                                  : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              {isActive ? `Aktif (#${stackIdx + 1}) · Kapat` : isAdded ? 'Etkinleştir' : 'Aktif Et'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <div className="flex justify-end border-t border-slate-800 pt-4">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-medium text-slate-950 hover:bg-sky-400 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Save className="h-4 w-4" />
+                    LoRA &amp; Motor Ayarlarını Kaydet
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {settingsSubTab === 'genel' && (
+              <>
             {/* Quick Engine Presets */}
             <div className="border border-slate-800 rounded-xl bg-[#111620] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <span className="text-slate-400">Hızlı Motor Ön Ayarları:</span>
+              <span className="text-slate-400">Hızlı Motor Geçişi:</span>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    setConfig({
-                      ...config,
-                      engineMode: 'qwen21_omni',
+                  onClick={() => {
+                    const savedWai = config.engineProfiles?.wai_illustrious_v17;
+                    applyEngineSelection('wai_illustrious_v17', {
+                      checkpointName: savedWai?.checkpointName || config.checkpointName || 'waiIllustriousSDXL_v170.safetensors',
+                      clipSkip: savedWai?.clipSkip ?? -2,
+                      useIpAdapter: savedWai?.useIpAdapter ?? true,
+                      ipAdapterName: savedWai?.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors',
+                      clipVisionName: savedWai?.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
+                      ipAdapterWeight: savedWai?.ipAdapterWeight ?? 0.60,
+                      ipAdapterWeightScene: savedWai?.ipAdapterWeightScene ?? 0.50,
+                      ipAdapterWeightType: savedWai?.ipAdapterWeightType || 'ease out',
+                      ipAdapterEndAt: savedWai?.ipAdapterEndAt ?? 0.80,
+                      steps: savedWai?.steps ?? 28,
+                      refSheetSteps: savedWai?.refSheetSteps ?? 28,
+                      cfg: savedWai?.cfg ?? 5.5,
+                      samplerName: savedWai?.samplerName || 'euler_ancestral',
+                      scheduler: savedWai?.scheduler || 'normal',
+                      stylePrefix: savedWai?.stylePrefix || DEFAULT_WAI_STYLE_PREFIX,
+                      negativePrompt: savedWai?.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+                    });
+                  }}
+                  className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                    config.engineMode === 'wai_illustrious_v17' || !config.engineMode
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                      : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  WAI-Illustrious v17 (Varsayılan · IP-Adapter)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const savedQwen = config.engineProfiles?.qwen21_omni;
+                    applyEngineSelection('qwen21_omni', {
                       unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
                       clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
                       vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
                       useTurboLora: false,
                       turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
                       auraFlowShift: 3.0,
-                      steps: 28,
+                      steps: 30,
                       refSheetSteps: 24,
-                      cfg: 4.5,
+                      cfg: 3.6,
                       samplerName: 'euler',
                       scheduler: 'simple',
-                    })
-                  }
+                      stylePrefix: savedQwen?.stylePrefix || DEFAULT_STYLE_PREFIX,
+                      negativePrompt: savedQwen?.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+                    });
+                  }}
                   className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                     config.engineMode === 'qwen21_omni' && /FP8/i.test(config.unetName) && !/NVFP4/i.test(config.unetName)
                       ? 'border-sky-500 bg-sky-500/15 text-sky-300'
                       : 'border-slate-700 bg-[#0b0e14] text-slate-300 hover:bg-slate-800'
                   }`}
                 >
-                  Qwen 2.1 · FP8 (Önerilen · Sıfır Eklenti)
+                  Qwen 2.1 · FP8 (Geri Dön)
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    setConfig({
-                      ...config,
-                      engineMode: 'qwen21_omni',
+                  onClick={() => {
+                    const savedQwen = config.engineProfiles?.qwen21_omni;
+                    applyEngineSelection('qwen21_omni', {
                       unetName: 'qwen-image-2.1-step90000-NVFP4-comfy.safetensors',
                       clipName: 'qwen3vl_8b_int8_convrot.safetensors',
                       vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
@@ -2075,8 +2756,10 @@ export default function App() {
                       cfg: 1.0,
                       samplerName: 'euler',
                       scheduler: 'simple',
-                    })
-                  }
+                      stylePrefix: savedQwen?.stylePrefix || DEFAULT_STYLE_PREFIX,
+                      negativePrompt: savedQwen?.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+                    });
+                  }}
                   className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                     config.engineMode === 'qwen21_omni' && /NVFP4/i.test(config.unetName)
                       ? 'border-sky-500 bg-sky-500/15 text-sky-300'
@@ -2087,10 +2770,9 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    setConfig({
-                      ...config,
-                      engineMode: 'qwen21_omni',
+                  onClick={() => {
+                    const savedQwen = config.engineProfiles?.qwen21_omni;
+                    applyEngineSelection('qwen21_omni', {
                       unetName: 'qwen-image-2.1-step90000-Q5_K_M.gguf',
                       clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
                       vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
@@ -2099,11 +2781,13 @@ export default function App() {
                       auraFlowShift: 3.0,
                       steps: 28,
                       refSheetSteps: 24,
-                      cfg: 4.5,
+                      cfg: 3.6,
                       samplerName: 'euler',
                       scheduler: 'simple',
-                    })
-                  }
+                      stylePrefix: savedQwen?.stylePrefix || DEFAULT_STYLE_PREFIX,
+                      negativePrompt: savedQwen?.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+                    });
+                  }}
                   className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                     config.engineMode === 'qwen21_omni' && /\.gguf$/i.test(config.unetName)
                       ? 'border-sky-500 bg-sky-500/15 text-sky-300'
@@ -2114,21 +2798,22 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    setConfig({
-                      ...config,
-                      engineMode: 'anima',
-                      unetName: 'anima-preview.safetensors',
-                      clipName: 'qwen_3_06b_base.safetensors',
-                      vaeName: 'qwen_image_vae.safetensors',
+                  onClick={() => {
+                    const savedAnima = config.engineProfiles?.anima;
+                    applyEngineSelection('anima', {
+                      unetName: savedAnima?.unetName || 'anima-preview.safetensors',
+                      clipName: savedAnima?.clipName || 'qwen_3_06b_base.safetensors',
+                      vaeName: savedAnima?.vaeName || 'qwen_image_vae.safetensors',
                       useTurboLora: false,
-                      steps: 28,
-                      refSheetSteps: 22,
-                      cfg: 4.2,
-                      samplerName: 'er_sde',
-                      scheduler: 'normal',
-                    })
-                  }
+                      steps: savedAnima?.steps ?? 28,
+                      refSheetSteps: savedAnima?.refSheetSteps ?? 22,
+                      cfg: savedAnima?.cfg ?? 4.2,
+                      samplerName: savedAnima?.samplerName || 'er_sde',
+                      scheduler: savedAnima?.scheduler || 'normal',
+                      stylePrefix: savedAnima?.stylePrefix || DEFAULT_STYLE_PREFIX,
+                      negativePrompt: savedAnima?.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+                    });
+                  }}
                   className={`rounded-md border px-3 py-1.5 font-medium cursor-pointer transition-colors ${
                     config.engineMode === 'anima'
                       ? 'border-amber-500 bg-amber-500/15 text-amber-300'
@@ -2147,44 +2832,89 @@ export default function App() {
                 <div className="space-y-1 text-xs">
                   <label className="text-slate-400">Aktif Görsel Motoru</label>
                   <select
-                    value={config.engineMode || 'qwen21_omni'}
-                    onChange={(e) => setConfig({ ...config, engineMode: e.target.value as EngineConfig['engineMode'] })}
+                    value={config.engineMode || 'wai_illustrious_v17'}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as EngineMode;
+                      const savedNext = config.engineProfiles?.[nextMode];
+                      applyEngineSelection(nextMode, {
+                        stylePrefix: savedNext?.stylePrefix || (nextMode === 'wai_illustrious_v17' ? DEFAULT_WAI_STYLE_PREFIX : DEFAULT_STYLE_PREFIX),
+                        negativePrompt: savedNext?.negativePrompt || (nextMode === 'wai_illustrious_v17' ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT),
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
                   >
-                    <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni (Önerilen · Çoklu Ref &amp; Sanal Giydirme)</option>
+                    <option value="wai_illustrious_v17">WAI-Illustrious-SDXL v17 (Varsayılan · IP-Adapter Plus &amp; Bölgesel Maske)</option>
+                    <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni (Çoklu Ref &amp; Doğal Dil)</option>
                     <option value="anima">Anima v1.1 (Eski · AnimaRefAdapter)</option>
                   </select>
                 </div>
 
-                <div className="space-y-2.5 text-xs">
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Diffusion Model (UNet / .safetensors veya .gguf)</label>
-                    <input
-                      type="text"
-                      value={config.unetName}
-                      onChange={(e) => setConfig({ ...config, unetName: e.target.value })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
-                    />
+                {config.engineMode === 'wai_illustrious_v17' || !config.engineMode ? (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="space-y-1">
+                      <label className="text-slate-400">SDXL Checkpoint (ComfyUI\models\checkpoints\)</label>
+                      <input
+                        type="text"
+                        value={config.checkpointName || 'waiIllustriousSDXL_v170.safetensors'}
+                        onChange={(e) => setConfig({ ...config, checkpointName: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Harici SDXL VAE (Boşsa Checkpoint VAE)</label>
+                        <input
+                          type="text"
+                          value={config.sdxlVaeName || ''}
+                          onChange={(e) => setConfig({ ...config, sdxlVaeName: e.target.value })}
+                          placeholder="Boş = dahili VAE"
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">CLIP Skip (Önerilen: -2)</label>
+                        <input
+                          type="number"
+                          min={-12}
+                          max={-1}
+                          value={config.clipSkip ?? -2}
+                          onChange={(e) => setConfig({ ...config, clipSkip: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">Text Encoder (CLIP / Qwen3-VL 8B)</label>
-                    <input
-                      type="text"
-                      value={config.clipName}
-                      onChange={(e) => setConfig({ ...config, clipName: e.target.value })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
-                    />
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Diffusion Model (UNet / .safetensors veya .gguf)</label>
+                      <input
+                        type="text"
+                        value={config.unetName}
+                        onChange={(e) => setConfig({ ...config, unetName: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400">Text Encoder (CLIP / Qwen3-VL 8B)</label>
+                      <input
+                        type="text"
+                        value={config.clipName}
+                        onChange={(e) => setConfig({ ...config, clipName: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-400">VAE Dosyası</label>
+                      <input
+                        type="text"
+                        value={config.vaeName}
+                        onChange={(e) => setConfig({ ...config, vaeName: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">VAE Dosyası</label>
-                    <input
-                      type="text"
-                      value={config.vaeName}
-                      onChange={(e) => setConfig({ ...config, vaeName: e.target.value })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-4 text-xs pt-1">
                   <div className="space-y-1">
@@ -2204,7 +2934,7 @@ export default function App() {
                       type="number"
                       min={4}
                       max={45}
-                      value={config.refSheetSteps ?? 8}
+                      value={config.refSheetSteps ?? 28}
                       onChange={(e) => setConfig({ ...config, refSheetSteps: Number(e.target.value) })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
                     />
@@ -2221,18 +2951,20 @@ export default function App() {
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-slate-400">AuraFlow Shift</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={1}
-                      max={8}
-                      value={config.auraFlowShift ?? 3.0}
-                      onChange={(e) => setConfig({ ...config, auraFlowShift: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
-                    />
-                  </div>
+                  {config.engineMode === 'qwen21_omni' && (
+                    <div className="space-y-1">
+                      <label className="text-slate-400">AuraFlow Shift</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={1}
+                        max={8}
+                        value={config.auraFlowShift ?? 3.0}
+                        onChange={(e) => setConfig({ ...config, auraFlowShift: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono tabular-nums text-white"
+                      />
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <label className="text-slate-400">Sampler</label>
                     <input
@@ -2255,41 +2987,127 @@ export default function App() {
               </div>
 
               <div className="space-y-6">
-                <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold text-white">Qwen-Image-2.1 Turbo LoRA &amp; Format</h2>
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                {config.engineMode === 'wai_illustrious_v17' || !config.engineMode ? (
+                  <div className="border border-sky-500/35 rounded-xl bg-[#111620] p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white">IP-Adapter Plus Karakter &amp; Gardırop Tutarlılığı</h2>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.useIpAdapter !== false}
+                          onChange={(e) => setConfig({ ...config, useIpAdapter: e.target.checked })}
+                        />
+                        IP-Adapter Aktif
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 text-xs">
+                      <div className="space-y-1">
+                        <label className="text-slate-400">IP-Adapter SDXL Modeli (ComfyUI\models\ipadapter\)</label>
+                        <input
+                          type="text"
+                          value={config.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors'}
+                          onChange={(e) => setConfig({ ...config, ipAdapterName: e.target.value })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">CLIP Vision (ComfyUI\models\clip_vision\)</label>
+                        <input
+                          type="text"
+                          value={config.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors'}
+                          onChange={(e) => setConfig({ ...config, clipVisionName: e.target.value })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Kıyafet Kartı Ağırlığı</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={0.1}
+                          max={1.0}
+                          value={config.ipAdapterWeight ?? 0.60}
+                          onChange={(e) => setConfig({ ...config, ipAdapterWeight: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Sahne Ağırlığı (Dış Poz Esnekliği)</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={0.1}
+                          max={1.0}
+                          value={config.ipAdapterWeightScene ?? 0.50}
+                          onChange={(e) => setConfig({ ...config, ipAdapterWeightScene: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Weight Type</label>
+                        <select
+                          value={config.ipAdapterWeightType || 'ease out'}
+                          onChange={(e) => setConfig({ ...config, ipAdapterWeightType: e.target.value })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-white"
+                        >
+                          <option value="ease out">ease out (Önerilen · Yüz/Kıyafet)</option>
+                          <option value="ease in-out">ease in-out</option>
+                          <option value="linear">linear</option>
+                          <option value="weak input">weak input</option>
+                          <option value="style transfer">style transfer</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">End At Eşiği</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={0.3}
+                          max={1.0}
+                          value={config.ipAdapterEndAt ?? 0.80}
+                          onChange={(e) => setConfig({ ...config, ipAdapterEndAt: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white">Qwen-Image-2.1 Turbo LoRA</h2>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(config.useTurboLora)}
+                          onChange={(e) => {
+                            const on = e.target.checked;
+                            setConfig({
+                              ...config,
+                              useTurboLora: on,
+                              steps: on ? 8 : 30,
+                              refSheetSteps: on ? 8 : 26,
+                              cfg: on ? 1.0 : 3.6,
+                            });
+                          }}
+                        />
+                        8-Adım Turbo LoRA
+                      </label>
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      <label className="text-slate-400">Turbo LoRA Dosyası (ComfyUI\models\loras\)</label>
                       <input
-                        type="checkbox"
-                        checked={Boolean(config.useTurboLora)}
-                        onChange={(e) => {
-                          const on = e.target.checked;
-                          setConfig({
-                            ...config,
-                            useTurboLora: on,
-                            steps: on ? 8 : 30,
-                            refSheetSteps: on ? 8 : 26,
-                            cfg: on ? 1.0 : 3.6,
-                          });
-                        }}
+                        type="text"
+                        value={config.turboLoraName || ''}
+                        onChange={(e) => setConfig({ ...config, turboLoraName: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
                       />
-                      8-Adım Turbo LoRA
-                    </label>
+                    </div>
                   </div>
+                )}
 
-                  <div className="space-y-1 text-xs">
-                    <label className="text-slate-400">Turbo LoRA Dosyası (ComfyUI\models\loras\)</label>
-                    <input
-                      type="text"
-                      value={config.turboLoraName || ''}
-                      onChange={(e) => setConfig({ ...config, turboLoraName: e.target.value })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
-                    />
-                    <p className="text-[11px] text-slate-500">
-                      Varsayılan mod Standart 30 adım / CFG 3.6 (çoklu karakterde otomatik CFG 3.2–3.5 ve AuraFlow shift 3.2–3.4 ile klonlama ve kıyafet karışmasını önler). Hız için 8-Adım Turbo LoRA açılabilir.
-                    </p>
-                  </div>
-
+                <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
                   <div className="space-y-1 text-xs">
                     <label className="text-slate-400">İçerik Etiketi (Sansürsüz Motor)</label>
                     <select
@@ -2313,7 +3131,7 @@ export default function App() {
                       onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
                     >
-                      <option value="vertical_webtoon">Dikey Webtoon (Önerilen · Tüm Sahnelerde Dikey: Yükseklik &gt; Genişlik)</option>
+                      <option value="vertical_webtoon">Dikey Webtoon (Önerilen · WAI 832×1216 / 896×1152 SDXL 1MP)</option>
                       <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
                       <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
                       <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
@@ -2321,64 +3139,65 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className={`border rounded-xl bg-[#111620] p-5 space-y-4 ${config.engineMode === 'anima' ? 'border-slate-700' : 'border-slate-800/70 opacity-75'}`}>
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold text-white">AnimaRefAdapter (Yalnızca Eski Anima v1.1 Modu)</h2>
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={config.useRefAdapter}
-                        onChange={(e) => setConfig({ ...config, useRefAdapter: e.target.checked })}
-                      />
-                      Aktif
-                    </label>
+                {config.engineMode === 'anima' && (
+                  <div className="border border-slate-700 rounded-xl bg-[#111620] p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white">AnimaRefAdapter (Eski Anima v1.1 Modu)</h2>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.useRefAdapter}
+                          onChange={(e) => setConfig({ ...config, useRefAdapter: e.target.checked })}
+                        />
+                        Aktif
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Normal Ref Guidance</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={config.refGuidanceIntact}
+                          onChange={(e) => setConfig({ ...config, refGuidanceIntact: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Hasar/Yırtılmada Guidance</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={config.refGuidanceModified}
+                          onChange={(e) => setConfig({ ...config, refGuidanceModified: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Normal Strength</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          value={config.refStrengthIntact}
+                          onChange={(e) => setConfig({ ...config, refStrengthIntact: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-slate-400">Ref End Eşiği</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.2"
+                          max="1.0"
+                          value={config.refEnd ?? 0.50}
+                          onChange={(e) => setConfig({ ...config, refEnd: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
+                        />
+                      </div>
+                    </div>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="space-y-1">
-                      <label className="text-slate-400">Normal Ref Guidance</label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={config.refGuidanceIntact}
-                        onChange={(e) => setConfig({ ...config, refGuidanceIntact: Number(e.target.value) })}
-                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-slate-400">Hasar/Yırtılmada Guidance</label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={config.refGuidanceModified}
-                        onChange={(e) => setConfig({ ...config, refGuidanceModified: Number(e.target.value) })}
-                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-slate-400">Normal Strength</label>
-                      <input
-                        type="number"
-                        step="0.05"
-                        value={config.refStrengthIntact}
-                        onChange={(e) => setConfig({ ...config, refStrengthIntact: Number(e.target.value) })}
-                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-slate-400">Ref End Eşiği</label>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.2"
-                        max="1.0"
-                        value={config.refEnd ?? 0.50}
-                        onChange={(e) => setConfig({ ...config, refEnd: Number(e.target.value) })}
-                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono tabular-nums text-white"
-                      />
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
 
               <div className="md:col-span-2 border border-sky-500/35 rounded-xl bg-[#111620] p-5 space-y-4 text-xs">
@@ -2446,20 +3265,20 @@ export default function App() {
                   <div className="flex flex-wrap gap-1.5 items-center">
                     {[
                       {
+                        label: 'WAI Varsayılan (Illustrious)',
+                        text: DEFAULT_WAI_STYLE_PREFIX,
+                      },
+                      {
+                        label: 'WAI Anime / Webtoon',
+                        text: 'masterpiece, best quality, amazing quality, very aesthetic, absurdres, anime coloring, cel shading, clean lineart, vibrant lighting',
+                      },
+                      {
                         label: 'Yarı-Gerçekçi Dijital',
                         text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
                       },
                       {
                         label: 'Sinematik Film Karesi',
                         text: 'photorealistic cinematic film still, 35mm anamorphic lens, natural skin pores and fabric texture, moody atmospheric lighting, shallow depth of field, ultra-detailed realism',
-                      },
-                      {
-                        label: 'Karanlık Fantezi',
-                        text: 'dark painterly fantasy concept art, rich oil brushwork and realistic anatomy, atmospheric volumetric lighting, intricate fabrics and metalwork, dramatic chiaroscuro',
-                      },
-                      {
-                        label: 'Anime / Manhwa',
-                        text: 'high-detail Korean webtoon manhwa illustration, clean expressive linework, luminous soft-cel shading, rich color depth, detailed eyes and hair strands, polished digital art',
                       },
                     ].map((preset) => (
                       <button
@@ -2621,6 +3440,8 @@ export default function App() {
                 </div>
               </div>
             </div>
+              </>
+            )}
           </form>
         )}
       </main>

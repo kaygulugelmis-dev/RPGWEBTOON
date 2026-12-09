@@ -1,8 +1,8 @@
 {
-  "version": "6.13.0",
+  "version": "6.15.0",
   "releasedAt": "2026-12-08",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v6.13.0: Kıyafet Değişimi Senkronizasyonu, Temiz Sanal Giydirme Kartı & Kıyafet/Çıplaklık QC Kalkanı — Kasa (Vault) kıyafet düzenlemelerinin eski tarayıcı snapshot'ı tarafından ezilmesi önlendi; kıyafet değişiminde yalnızca etikete bakarak eski slota dönüş kaldırılıp parça uyuşmazlığında yeni kombin slotu açıldı ve Türkçe kıyafet değişim kalıpları eklendi; kıyafet kartı üretiminde çıplak body_sheet latent'inin doğrudan KSampler'a verilmesi (EmptyLatentImage + güçlü çıplaklık negatifi) düzeltildi ve VLM kart doğrulaması eklendi; sahne Kalite Kontrolü (QC) giyinik karakterlerin çıplak çizilmesini 'wrong_outfit_or_nudity' ile yakalayıp otomatik kıyafet referanslı onarım uygularken, niyetli çıplak (is_nude) sahnelerin sansürsüz geçmesini korumaya devam eder."
+  "notes": "v6.15.0: WAI-Illustrious-SDXL v17 Ana Motor Geçişi + IP-Adapter Plus Karakter Tutarlılığı & Çift Yönlü Qwen 2.1 Geçişi — CheckpointLoaderSimple + CLIPSkip(-2) + Danbooru/BREAK prompt derleyicisi + SDXL 1MP yerel çözünürlükler + ComfyUI_IPAdapter_plus (ViT-H + bölgesel attn_mask ile 1-4 karakter kimlik/kıyafet kilidi) + QC SDXL Img2Img onarımı ve tek tıkla Qwen-Image-2.1 <-> WAI-Illustrious v17 motor geçiş profili."
 }

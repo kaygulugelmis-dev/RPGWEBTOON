@@ -1,4 +1,4 @@
-export type EngineMode = 'qwen21_omni' | 'anima';
+export type EngineMode = 'wai_illustrious_v17' | 'qwen21_omni' | 'anima';
 export type ShotType = 'wide' | 'medium' | 'close-up';
 export type SafetyMode = 'auto' | 'off' | 'safe' | 'sensitive' | 'nsfw' | 'explicit';
 export type SafetyTag = 'safe' | 'sensitive' | 'nsfw' | 'explicit';
@@ -191,11 +191,60 @@ export interface QcEvaluationResult {
   correctedSceneLayoutEn?: string;
 }
 
+export type LoraApplyScope = 'all' | 'scenes_only';
+
+export interface ActiveLoraItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  strengthModel: number;
+  strengthClip: number;
+  triggerWords?: string;
+  applyTo?: LoraApplyScope;
+}
+
+export interface EngineProfileConfig {
+  unetName?: string;
+  clipName?: string;
+  vaeName?: string;
+  checkpointName?: string;
+  sdxlVaeName?: string;
+  clipSkip?: number;
+  useIpAdapter?: boolean;
+  ipAdapterName?: string;
+  clipVisionName?: string;
+  ipAdapterWeight?: number;
+  ipAdapterWeightScene?: number;
+  ipAdapterWeightType?: string;
+  ipAdapterEndAt?: number;
+  useTurboLora?: boolean;
+  turboLoraName?: string;
+  auraFlowShift?: number;
+  steps?: number;
+  refSheetSteps?: number;
+  cfg?: number;
+  samplerName?: string;
+  scheduler?: string;
+  stylePrefix?: string;
+  negativePrompt?: string;
+  activeLoras?: ActiveLoraItem[];
+}
+
 export interface EngineConfig {
   engineMode: EngineMode;
   lmStudioUrl: string;
   lmModel: string;
   comfyUrl: string;
+  checkpointName?: string;
+  sdxlVaeName?: string;
+  clipSkip?: number;
+  useIpAdapter?: boolean;
+  ipAdapterName?: string;
+  clipVisionName?: string;
+  ipAdapterWeight?: number;
+  ipAdapterWeightScene?: number;
+  ipAdapterWeightType?: string;
+  ipAdapterEndAt?: number;
   unetName: string;
   clipName: string;
   vaeName: string;
@@ -219,11 +268,19 @@ export interface EngineConfig {
   stylePrefix: string;
   negativePrompt: string;
   customStylePresets?: CustomStylePreset[];
+  activeLoras?: ActiveLoraItem[];
   qcEnabled?: boolean;
   qcStrictness?: QcStrictness;
   qcMaxRetries?: number;
   qcVisionModel?: string;
+  engineProfiles?: Partial<Record<EngineMode, EngineProfileConfig>>;
 }
+
+export const DEFAULT_WAI_STYLE_PREFIX =
+  'masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, highres, detailed eyes, rich shading, crisp lineart';
+
+export const DEFAULT_WAI_NEGATIVE_PROMPT =
+  'worst quality, low quality, bad quality, lowres, sketch, jpeg artifacts, scan artifacts, bad anatomy, extra arms, extra legs, extra limbs, extra digits, fewer digits, bad hands, mutated hands, fused torso, double torso, cloned character, duplicate person, blurry, watermark, text, signature, username, logo, censored, mosaic censoring, bar censor';
 
 export const DEFAULT_STYLE_PREFIX =
   'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality';
@@ -256,21 +313,31 @@ function stripTrailingPunct(text: string): string {
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
-  engineMode: 'qwen21_omni',
+  engineMode: 'wai_illustrious_v17',
   lmStudioUrl: 'http://127.0.0.1:1234',
   lmModel: 'gemma 4 26b-a4b',
   comfyUrl: 'http://127.0.0.1:8188',
+  checkpointName: 'waiIllustriousSDXL_v170.safetensors',
+  sdxlVaeName: '',
+  clipSkip: -2,
+  useIpAdapter: true,
+  ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
+  clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
+  ipAdapterWeight: 0.60,
+  ipAdapterWeightScene: 0.50,
+  ipAdapterWeightType: 'ease out',
+  ipAdapterEndAt: 0.80,
   unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
   clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
   vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
   useTurboLora: false,
   turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
   auraFlowShift: 3.0,
-  steps: 30,
-  refSheetSteps: 24,
-  cfg: 3.6,
-  samplerName: 'euler',
-  scheduler: 'simple',
+  steps: 28,
+  refSheetSteps: 28,
+  cfg: 5.5,
+  samplerName: 'euler_ancestral',
+  scheduler: 'normal',
   useRefAdapter: true,
   refAdapterLora: 'anima_ref_adapter_v2_r64.safetensors',
   refGuidanceIntact: 3.5,
@@ -280,14 +347,123 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   refEnd: 0.60,
   safetyMode: 'auto',
   aspectMode: 'vertical_webtoon',
-  stylePrefix: DEFAULT_STYLE_PREFIX,
-  negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+  stylePrefix: DEFAULT_WAI_STYLE_PREFIX,
+  negativePrompt: DEFAULT_WAI_NEGATIVE_PROMPT,
   customStylePresets: [],
+  activeLoras: [],
   qcEnabled: false,
   qcStrictness: 'medium',
   qcMaxRetries: 1,
   qcVisionModel: '',
+  engineProfiles: {
+    wai_illustrious_v17: {
+      checkpointName: 'waiIllustriousSDXL_v170.safetensors',
+      sdxlVaeName: '',
+      clipSkip: -2,
+      useIpAdapter: true,
+      ipAdapterName: 'ip-adapter-plus_sdxl_vit-h.safetensors',
+      clipVisionName: 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors',
+      ipAdapterWeight: 0.60,
+      ipAdapterWeightScene: 0.50,
+      ipAdapterWeightType: 'ease out',
+      ipAdapterEndAt: 0.80,
+      steps: 28,
+      refSheetSteps: 28,
+      cfg: 5.5,
+      samplerName: 'euler_ancestral',
+      scheduler: 'normal',
+      stylePrefix: DEFAULT_WAI_STYLE_PREFIX,
+      negativePrompt: DEFAULT_WAI_NEGATIVE_PROMPT,
+      activeLoras: [],
+    },
+    qwen21_omni: {
+      unetName: 'qwen-image-2.1-step90000-FP8-comfy.safetensors',
+      clipName: 'qwen3vl_8b_fp8_scaled.safetensors',
+      vaeName: 'qwen_image_2.1_vae_bf16.safetensors',
+      useTurboLora: false,
+      turboLoraName: 'chatrlabs-omni-turbo-8step-fp32.safetensors',
+      auraFlowShift: 3.0,
+      steps: 30,
+      refSheetSteps: 24,
+      cfg: 3.6,
+      samplerName: 'euler',
+      scheduler: 'simple',
+      stylePrefix: DEFAULT_STYLE_PREFIX,
+      negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+      activeLoras: [],
+    },
+    anima: {
+      unetName: 'anima-preview.safetensors',
+      clipName: 'qwen_3_06b_base.safetensors',
+      vaeName: 'qwen_image_vae.safetensors',
+      useTurboLora: false,
+      steps: 28,
+      refSheetSteps: 22,
+      cfg: 4.2,
+      samplerName: 'er_sde',
+      scheduler: 'normal',
+      stylePrefix: DEFAULT_STYLE_PREFIX,
+      negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+      activeLoras: [],
+    },
+  },
 };
+
+function clampLoraStrength(val: unknown, fallback = 0.8): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(-2.0, Math.min(2.0, Math.round(n * 100) / 100));
+}
+
+export function normalizeActiveLoras(raw: unknown): ActiveLoraItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ActiveLoraItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i] as (Partial<ActiveLoraItem> & { loraName?: unknown }) | null | undefined;
+    if (!item) continue;
+    const rawName = typeof item.name === 'string' ? item.name : (typeof item.loraName === 'string' ? item.loraName : '');
+    const name = rawName.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `lora_${i + 1}_${key.replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+      name,
+      enabled: item.enabled !== false,
+      strengthModel: clampLoraStrength(item.strengthModel, 0.8),
+      strengthClip: clampLoraStrength(item.strengthClip, 0.8),
+      triggerWords: typeof item.triggerWords === 'string' ? item.triggerWords.trim().slice(0, 500) : '',
+      applyTo: item.applyTo === 'scenes_only' ? 'scenes_only' : 'all',
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+export function getEnabledCustomLoras(cfg: Partial<EngineConfig> | null | undefined, scope: 'scene' | 'card' = 'scene'): ActiveLoraItem[] {
+  const list = normalizeActiveLoras(cfg?.activeLoras);
+  const isQwenOmni = cfg?.engineMode === 'qwen21_omni';
+  const turboName = String(cfg?.turboLoraName || '').trim().toLowerCase();
+  const turboBase = turboName.split(/[/\\]/).pop() || '';
+  return list.filter((l) => {
+    if (!l.enabled) return false;
+    if (scope === 'card' && l.applyTo === 'scenes_only') return false;
+    if (isQwenOmni && cfg?.useTurboLora && turboBase) {
+      const lLow = l.name.toLowerCase();
+      const lBase = lLow.split(/[/\\]/).pop() || '';
+      if (lLow === turboName || lBase === turboBase) return false;
+    }
+    return true;
+  });
+}
+
+export function collectLoraTriggerString(cfg: Partial<EngineConfig> | null | undefined, scope: 'scene' | 'card' = 'scene'): string {
+  const enabled = getEnabledCustomLoras(cfg, scope);
+  if (!enabled.length) return '';
+  return dedupeNegativeTags(...enabled.map((l) => l.triggerWords || ''));
+}
 
 export function extractBalancedJson(rawText: string): string {
   const withoutThink = String(rawText || '')
@@ -1572,6 +1748,8 @@ export function buildBodySheetPrompt(
   refGuidance: number;
   refStrength: number;
   isDirectEdit?: boolean;
+  isBodySheet?: boolean;
+  loraScope?: 'scene' | 'card';
 } {
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
@@ -1590,16 +1768,65 @@ export function buildBodySheetPrompt(
   const hairPhrase = extractHairPhrase(faceDesc) || extractHairPhrase(bodyDesc);
   const opposingHairNeg = getOpposingHairNegativeTags(hairPhrase);
   const heightProfile = getCharacterHeightProfile(charObj);
+  const loraTriggers = collectLoraTriggerString(cfg, 'card');
 
-  if (cfg.engineMode !== 'anima') {
+  const isWai = cfg.engineMode === 'wai_illustrious_v17' || !cfg.engineMode;
+  const isQwenOmni = cfg.engineMode === 'qwen21_omni';
+
+  if (isWai) {
+    const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix)) || DEFAULT_WAI_STYLE_PREFIX;
+    const fantasyTags: string[] = [];
+    const lowCombined = `${faceDesc} ${bodyDesc} ${activeForm || ''}`.toLowerCase();
+    for (const tok of ['cat ears', 'fox ears', 'wolf ears', 'dog ears', 'rabbit ears', 'elf ears', 'pointed ears', 'cat tail', 'fox tail', 'wolf tail', 'tail', 'horns', 'wings']) {
+      if (lowCombined.includes(tok)) fantasyTags.push(`(${tok}:1.15)`);
+    }
+    const waiChunks = [
+      styleClean,
+      loraTriggers,
+      'nsfw, uncensored, completely nude',
+      gTag,
+      'solo',
+      hairPhrase,
+      ...fantasyTags.slice(0, 4),
+      heightProfile.shortLabel,
+      'full body, standing, facing viewer, relaxed arms at sides',
+      'simple background, grey background, studio lighting',
+    ].filter(Boolean);
+    const tailParts = [
+      faceDesc,
+      bodyDesc !== faceDesc ? bodyDesc : '',
+      activeForm ? normalizeAnimaFragment(activeForm) : '',
+      allMarks.length ? allMarks.join(', ') : '',
+    ].filter(Boolean);
+    const waiPrompt = tailParts.length ? `${waiChunks.join(', ')} BREAK ${tailParts.join(', ')}` : waiChunks.join(', ');
+    return {
+      prompt: trimPromptCleanly(waiPrompt, 1400),
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+        'clothes, clothing, dressed, outfit, underwear, lingerie, bikini, censor, mosaic censoring, bar censor, multiple views, turnaround, cropped head',
+        opposingHairNeg
+      ),
+      width: 832,
+      height: 1216,
+      refImage: existingRefImage || null,
+      refGuidance: 3.0,
+      refStrength: 0.78,
+      isDirectEdit: false,
+      isBodySheet: true,
+      loraScope: 'card',
+    };
+  }
+
+  if (isQwenOmni) {
     const marksSentence = allMarks.length ? ` Permanent body marks: ${allMarks.join(', ')}.` : '';
     const formSentence = activeForm ? ` Special traits: ${normalizeAnimaFragment(activeForm)}.` : '';
     const buildClause = bodyDesc && bodyDesc.toLowerCase() !== faceDesc.toLowerCase()
       ? ` Body build: ${bodyDesc} (${heightProfile.refFramingHint}).`
       : ` Proportions: ${heightProfile.refFramingHint}.`;
+    const stylePrefixWithLoras = [stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix)), loraTriggers].filter(Boolean).join(', ');
     const prompt = existingRefImage
-      ? `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Uncensored explicit anatomical studio reference of one ${noun} (${heightProfile.shortLabel}). Preserve exact face, ${hairPhrase || 'hair'}, eyes, skin tone, and body proportions from <image1>. Appearance: ${faceDesc}.${buildClause} Single full-body front studio portrait, standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence}`
-      : `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Uncensored explicit anatomical studio reference. Single full-body front portrait of one ${noun} (${faceDesc}, ${heightProfile.shortLabel}).${buildClause} Standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence} Single figure only, full head-to-toe framing.`;
+      ? `${stylePrefixWithLoras}. Uncensored explicit anatomical studio reference of one ${noun} (${heightProfile.shortLabel}). Preserve exact face, ${hairPhrase || 'hair'}, eyes, skin tone, and body proportions from <image1>. Appearance: ${faceDesc}.${buildClause} Single full-body front studio portrait, standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence}`
+      : `${stylePrefixWithLoras}. Uncensored explicit anatomical studio reference. Single full-body front portrait of one ${noun} (${faceDesc}, ${heightProfile.shortLabel}).${buildClause} Standing naturally facing camera, completely nude bare skin without underwear or censoring, plain solid neutral light grey studio background, clean even lighting.${marksSentence}${formSentence} Single figure only, full head-to-toe framing.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
@@ -1614,17 +1841,20 @@ export function buildBodySheetPrompt(
       refGuidance: 3.0,
       refStrength: 0.78,
       isDirectEdit: Boolean(existingRefImage),
+      isBodySheet: true,
+      loraScope: 'card',
     };
   }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
+    loraTriggers,
     'nsfw, explicit',
     gTag,
     'solo',
     heightProfile.shortLabel,
     `single full-body front studio reference portrait, standing naturally facing viewer, ${heightProfile.refFramingHint}`,
-    'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, clean even lighting',
+    'nude, completely unclothed, anatomically detailed, neutral solid grey studio background, even studio lighting',
     `a ${noun} with ${faceDesc}${bodyDesc && bodyDesc !== faceDesc ? `, ${bodyDesc}` : ''}`,
     activeForm ? normalizeAnimaFragment(activeForm) : '',
     allMarks.length ? allMarks.join(', ') : '',
@@ -1642,6 +1872,8 @@ export function buildBodySheetPrompt(
     refImage: existingRefImage || null,
     refGuidance: 3.0,
     refStrength: 0.78,
+    isBodySheet: true,
+    loraScope: 'card',
   };
 }
 
@@ -1659,6 +1891,8 @@ export function buildOutfitSheetPrompt(
   refGuidance: number;
   refStrength: number;
   isDirectEdit?: boolean;
+  isOutfitTryOn?: boolean;
+  loraScope?: 'scene' | 'card';
 } {
   const gTag = charObj.gender_tag || inferGenderTag(charObj.base_tags);
   const noun = inferNoun(gTag, charObj.base_tags);
@@ -1672,11 +1906,52 @@ export function buildOutfitSheetPrompt(
   const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeAnimaFragment).join(', ') : 'casual clothes';
   const accText = outfit.accessories?.length ? `, accessories: ${outfit.accessories.map(normalizeAnimaFragment).join(', ')}` : '';
   const condText = outfit.condition_tags?.length ? `. Condition: ${outfit.condition_tags.map(normalizeAnimaFragment).join(', ')}` : '';
+  const isWai = cfg.engineMode === 'wai_illustrious_v17' || !cfg.engineMode;
+  const isQwenOmni = cfg.engineMode === 'qwen21_omni';
+  const loraTriggers = collectLoraTriggerString(cfg, 'card');
 
-  if (cfg.engineMode !== 'anima') {
+  if (isWai) {
+    const styleClean = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix)) || DEFAULT_WAI_STYLE_PREFIX;
+    const condTags = outfit.condition_tags?.length ? outfit.condition_tags.map(normalizeAnimaFragment).join(', ') : '';
+    const accTags = outfit.accessories?.length ? outfit.accessories.map(normalizeAnimaFragment).join(', ') : '';
+    const waiChunks = [
+      styleClean,
+      loraTriggers,
+      ratingTag || 'safe',
+      gTag,
+      'solo',
+      hairPhrase,
+      heightProfile.shortLabel,
+      'fully clothed, dressed',
+      `wearing ${piecesText}`,
+      accTags,
+      condTags,
+      'full body, standing, facing viewer, simple background, grey background, studio lighting',
+    ].filter(Boolean);
+    const waiPrompt = charDesc ? `${waiChunks.join(', ')} BREAK ${charDesc}` : waiChunks.join(', ');
+    return {
+      prompt: trimPromptCleanly(waiPrompt, 1400),
+      negativePrompt: dedupeNegativeTags(
+        cfg.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT,
+        'nude, naked, unclothed, bare breasts, multiple outfits, outfit variations, grid layout, turnaround, two views',
+        opposingHairNeg
+      ),
+      width: 832,
+      height: 1216,
+      refImage: bodyLockAnchor,
+      refGuidance: 3.4,
+      refStrength: 0.78,
+      isDirectEdit: false,
+      isOutfitTryOn: Boolean(bodyLockAnchor),
+      loraScope: 'card',
+    };
+  }
+
+  if (isQwenOmni) {
+    const stylePrefixWithLoras = [stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix)), loraTriggers].filter(Boolean).join(', ');
     const prompt = bodyLockAnchor
-      ? `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Edit <image1> by dressing the exact same ${noun} (${heightProfile.shortLabel}) head-to-toe in: ${piecesText}${accText}${condText}. Strictly preserve face, ${hairLockPhrase}, eye color, skin tone, and body proportions (${heightProfile.refFramingHint}) from <image1>. Single full-body front view standing straight, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting, realistic fabric folds. Single person only.`
-      : `${stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix))}. Single full-body front studio portrait of one ${noun} (${charDesc}, ${heightProfile.shortLabel}, ${heightProfile.refFramingHint}) wearing: ${piecesText}${accText}${condText}. Standing straight facing camera, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting. Single person only.`;
+      ? `${stylePrefixWithLoras}. Edit <image1> by dressing the exact same ${noun} (${heightProfile.shortLabel}) head-to-toe in: ${piecesText}${accText}${condText}. Strictly preserve face, ${hairLockPhrase}, eye color, skin tone, and body proportions (${heightProfile.refFramingHint}) from <image1>. Single full-body front view standing straight, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting, realistic fabric folds. Single person only.`
+      : `${stylePrefixWithLoras}. Single full-body front studio portrait of one ${noun} (${charDesc}, ${heightProfile.shortLabel}, ${heightProfile.refFramingHint}) wearing: ${piecesText}${accText}${condText}. Standing straight facing camera, full head-to-toe framing showing footwear on a plain neutral light grey studio background, clean even lighting. Single person only.`;
 
     return {
       prompt: trimPromptCleanly(prompt, 3200),
@@ -1691,11 +1966,14 @@ export function buildOutfitSheetPrompt(
       refGuidance: 3.4,
       refStrength: 0.78,
       isDirectEdit: Boolean(bodyLockAnchor),
+      isOutfitTryOn: Boolean(bodyLockAnchor),
+      loraScope: 'card',
     };
   }
 
   const parts = [
     normalizeAnimaFragment(cfg.stylePrefix),
+    loraTriggers,
     ratingTag,
     gTag,
     'solo',
@@ -1717,6 +1995,8 @@ export function buildOutfitSheetPrompt(
     refImage: bodyLockAnchor,
     refGuidance: 3.4,
     refStrength: 0.78,
+    isOutfitTryOn: Boolean(bodyLockAnchor),
+    loraScope: 'card',
   };
 }
 
@@ -2413,6 +2693,8 @@ export interface CharacterRefEntry {
   name: string;
   bodyRef: string;
   outfitRef?: string | null;
+  sourceType?: 'outfit_ref' | 'body_ref';
+  spatialSlot?: 'left' | 'center' | 'right' | 'top' | 'bottom';
 }
 
 export interface CompiledScenePrompt {
@@ -2433,6 +2715,10 @@ export interface CompiledScenePrompt {
   approxTokens: number;
   isDirectEdit?: boolean;
   isQcDirectEdit?: boolean;
+  isOutfitTryOn?: boolean;
+  isBodySheet?: boolean;
+  ipAdapterWeight?: number;
+  denoise?: number;
   steps?: number;
   cfg?: number;
   auraFlowShift?: number;
@@ -2543,7 +2829,9 @@ export function compileAnimaScenePrompt(
     : (isExplicitIntimate && rawShot === 'close-up' ? 'medium' : rawShot);
   const cameraAngleKey: CameraAngle = resolveSceneCameraAngle(scene, reg, activeNames, isContact, isExplicitIntimate);
   const cameraAngleDesc = CAMERA_ANGLE_DESCRIPTORS[cameraAngleKey];
-  const isQwenOmni = cfg.engineMode !== 'anima';
+  const isWai = cfg.engineMode === 'wai_illustrious_v17' || !cfg.engineMode;
+  const isQwenOmni = cfg.engineMode === 'qwen21_omni';
+  const canUseIpAdapter = isWai ? (cfg.useIpAdapter !== false) : (hasRefAdapter || isQwenOmni);
   const uncensoredBoostTags: ReadonlySet<string> = new Set(['sensitive', 'nsfw', 'explicit']);
 
   const anyNude = activeNames.some((n) => reg.characters[n]?.is_nude);
@@ -2569,26 +2857,28 @@ export function compileAnimaScenePrompt(
           : 'medium shot framing active body language and surroundings';
 
   const charRefEntries: CharacterRefEntry[] = [];
-  if (hasRefAdapter || isQwenOmni) {
+  if (canUseIpAdapter) {
     for (const name of activeNames) {
       const c = reg.characters[name];
       const activeOutfit = !c.is_nude && c.active_outfit_id ? c.wardrobe[c.active_outfit_id] : null;
       const outfitRef = activeOutfit?.current_image_file || activeOutfit?.base_image_file || null;
       const bodyRef = c?.body_sheet?.image_file || c?.ref_image;
+      const usingOutfit = !isExplicitIntimate && !c.is_nude && Boolean(outfitRef);
       const primaryRef = (isExplicitIntimate && bodyRef)
         ? bodyRef
-        : ((!c.is_nude && outfitRef) ? outfitRef : bodyRef);
+        : (usingOutfit ? outfitRef : bodyRef);
       if (primaryRef) {
         charRefEntries.push({
           name,
           bodyRef: primaryRef,
           outfitRef: null,
+          sourceType: usingOutfit ? 'outfit_ref' : 'body_ref',
         });
       }
     }
   }
 
-  const useRefForScene = (hasRefAdapter || isQwenOmni) && charRefEntries.length > 0;
+  const useRefForScene = canUseIpAdapter && charRefEntries.length > 0;
   const anyModified = activeNames.some((n) => reg.characters[n]?.outfit_modified);
 
   const rawBg = normalizeAnimaFragment(scene.background_details || '');
@@ -2607,6 +2897,7 @@ export function compileAnimaScenePrompt(
 
   const envBlock = stripTrailingPunct(envParts.map(stripTrailingPunct).filter(Boolean).join('; '));
   const styleNorm = stripTrailingPunct(normalizeAnimaFragment(cfg.stylePrefix || reg.style_prefix));
+  const loraTriggers = collectLoraTriggerString(cfg, 'scene');
   const gazeNorm = sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(scene.gaze_direction || ''));
   const { layoutClean: layoutNorm, actionClean: actionNorm } = reconcileSingleFramePose(
     scene.spatial_layout || '',
@@ -2627,8 +2918,93 @@ export function compileAnimaScenePrompt(
   const sharedSpeciesTokens = getSharedSpeciesTokens(activeNames, reg.characters);
 
   let finalPrompt = '';
+  let compiledEntries = useRefForScene ? charRefEntries : [];
 
-  if (isQwenOmni) {
+  if (isWai) {
+    const rawPlacements = Array.isArray(scene.character_placements) ? scene.character_placements : [];
+    const placementByCanon = new Map<string, { pos: string; expr: string }>();
+    for (const p of rawPlacements) {
+      if (!p?.name) continue;
+      const canon = findCanonicalCharacterKey(reg.characters, p.name) || p.name;
+      if (!activeNames.includes(canon) || placementByCanon.has(canon)) continue;
+      placementByCanon.set(canon, {
+        pos: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.position_and_posture || ''))),
+        expr: stripTrailingPunct(sanitizeAnatomyAndLimbConflicts(normalizeAnimaFragment(p.expression_and_gaze || ''))),
+      });
+    }
+
+    const inferSlot = (name: string, idx: number, total: number): 'left' | 'center' | 'right' | 'top' | 'bottom' => {
+      if (total <= 1) return 'center';
+      const p = placementByCanon.get(name);
+      let charTxt = `${p?.pos || ''} ${p?.expr || ''}`.trim();
+      if (!charTxt && layoutNorm) {
+        const cleanName = String(name || '').replace(/_/g, ' ').trim();
+        const firstWord = cleanName.split(/\s+/)[0] || cleanName;
+        if (firstWord) {
+          const escaped = firstWord.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+          const m = layoutNorm.match(new RegExp(`([^.;!?]*\\b${escaped}\\b[^.;!?]*)`, 'i'));
+          if (m) charTxt = m[1];
+        }
+      }
+      const txt = charTxt.toLowerCase();
+      if (total === 2 && isContact) {
+        if (/\b(?:on\s+(?:his|her|their)\s+(?:back|shoulders|lap)|piggyback|straddl\w*|riding|above|lifted|top)\b/i.test(txt)) return 'top';
+        if (/\b(?:carrying|holding\s+.*\s+up|beneath|underneath|bottom|kneeling\s+below|standing\s+underneath)\b/i.test(txt)) return 'bottom';
+      }
+      if (/\b(?:left\s+side|on\s+the\s+left|to\s+the\s+left|far\s+left|left\s+foreground)\b/i.test(txt)) return 'left';
+      if (/\b(?:right\s+side|on\s+the\s+right|to\s+the\s+right|far\s+right|right\s+foreground)\b/i.test(txt)) return 'right';
+      if (/\b(?:in\s+the\s+center|in\s+the\s+middle|centered|center\s+foreground)\b/i.test(txt)) return 'center';
+      if (total === 2) return idx === 0 ? 'left' : 'right';
+      if (total === 3) return idx === 0 ? 'left' : idx === 1 ? 'center' : 'right';
+      return idx === 0 ? 'left' : idx === total - 1 ? 'right' : 'center';
+    };
+
+    if (useRefForScene) {
+      compiledEntries = charRefEntries.map((entry, idx) => {
+        const canonIdx = activeNames.indexOf(entry.name);
+        return {
+          ...entry,
+          spatialSlot: inferSlot(entry.name, canonIdx >= 0 ? canonIdx : idx, activeNames.length || charRefEntries.length),
+        };
+      });
+    }
+
+    const waiShotShort = shot === 'wide'
+      ? 'wide shot, full body'
+      : activeNames.length >= 3
+        ? 'full body, wide shot'
+        : shot === 'close-up'
+          ? 'upper body, close-up'
+          : 'medium shot, cowboy shot';
+    const charTagClauses = activeNames.map((name, idx) => {
+      const c = reg.characters[name];
+      const pl = placementByCanon.get(name);
+      const slot = inferSlot(name, idx, activeNames.length);
+      const slotTag = activeNames.length >= 2 && slot !== 'center' ? `on ${slot}` : '';
+      return [
+        inferNoun(c.gender_tag, c.base_tags),
+        describeCompactCharacterAnchor(c, shot, false, sharedSpeciesTokens),
+        slotTag,
+        pl?.pos || '',
+        pl?.expr || '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+    });
+    const chunk1Header = [
+      styleNorm || DEFAULT_WAI_STYLE_PREFIX,
+      loraTriggers,
+      safetyTag ? `${safetyTag}, uncensored` : '',
+      genderCount,
+      waiShotShort,
+      activeNames.length >= 2 ? 'distinct faces, distinct hair colors' : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const globalAction = [layoutNorm, actionNorm, gazeNorm].filter(Boolean).join(', ');
+    const chunk2 = [...charTagClauses, globalAction].filter(Boolean).join(' BREAK ');
+    finalPrompt = trimPromptCleanly([chunk1Header, chunk2, envBlock].filter(Boolean).join(' BREAK '), 1500);
+  } else if (isQwenOmni) {
     const refIntroLines: string[] = [];
     activeNames.forEach((name, idx) => {
       const c = reg.characters[name];
@@ -2670,8 +3046,9 @@ export function compileAnimaScenePrompt(
       isExplicitIntimate
     );
 
+    const styleWithLoras = [styleNorm, loraTriggers].filter(Boolean).join(', ');
     const mainBody = [
-      styleNorm ? `${styleNorm}.` : '',
+      styleWithLoras ? `${styleWithLoras}.` : '',
       safetyTag ? `Uncensored, ${safetyTag}.` : '',
       castLockHeader,
       relativeHeightClause,
@@ -2736,6 +3113,7 @@ export function compileAnimaScenePrompt(
 
     const foregroundBlock = [
       styleNorm,
+      loraTriggers,
       safetyTag ? `uncensored, ${safetyTag}` : '',
       genderCount,
       cameraAngleDesc,
@@ -2766,8 +3144,8 @@ export function compileAnimaScenePrompt(
   const aspectMode = cfg.aspectMode || 'vertical_webtoon';
   const isHorizontalIntimate = isExplicitIntimate && HORIZONTAL_INTIMATE_POSE_REGEX.test(`${layoutNorm} ${actionNorm} ${cleanLoc}`);
 
-  let width = 768;
-  let height = isQwenOmni ? 1152 : 1344;
+  let width = isWai ? 832 : 768;
+  let height = isWai ? 1216 : (isQwenOmni ? 1152 : 1344);
 
   if (aspectMode === 'portrait_3_4') {
     width = 896;
@@ -2780,11 +3158,19 @@ export function compileAnimaScenePrompt(
       width = 1344;
       height = 768;
     } else if (activeNames.length === 3) {
-      width = 1280;
+      width = isWai ? 1344 : 1280;
       height = 768;
     } else {
       width = 1216;
       height = 832;
+    }
+  } else if (isWai) {
+    if (isHorizontalIntimate || activeNames.length >= 4) {
+      width = 896;
+      height = 1152;
+    } else {
+      width = 832;
+      height = 1216;
     }
   } else {
     if (activeNames.length >= 4) {
@@ -2810,8 +3196,8 @@ export function compileAnimaScenePrompt(
     }
   }
 
-  const flatRefs = charRefEntries.map((e) => e.bodyRef);
-  const baseNeg = cfg.negativePrompt || reg.negative_prompt;
+  const flatRefs = compiledEntries.map((e) => e.bodyRef);
+  const baseNeg = cfg.negativePrompt || reg.negative_prompt || (isWai ? DEFAULT_WAI_NEGATIVE_PROMPT : DEFAULT_NEGATIVE_PROMPT);
   const countAndAnatomyNeg = buildSceneCountNegativeTags(activeNames, reg.characters, isContact);
   const sceneHairNeg = allNonBlackHair ? 'black hair, jet black hair' : '';
   const negativePrompt = dedupeNegativeTags(
@@ -2831,7 +3217,7 @@ export function compileAnimaScenePrompt(
     prompt: finalPrompt,
     negativePrompt,
     characterRefs: useRefForScene ? flatRefs : [],
-    characterRefEntries: useRefForScene ? charRefEntries : [],
+    characterRefEntries: compiledEntries,
     refGuidance: isExplicitIntimate
       ? Math.min(cfg.refGuidanceModified, 1.9)
       : (anyModified ? cfg.refGuidanceModified : cfg.refGuidanceIntact),
@@ -2845,8 +3231,8 @@ export function compileAnimaScenePrompt(
 export function buildAnimaApiWorkflow(
   compiled: Pick<
     CompiledScenePrompt,
-    'prompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs'
-  > & { isDirectEdit?: boolean; isQcDirectEdit?: boolean; cfg?: number; steps?: number; auraFlowShift?: number },
+    'prompt' | 'negativePrompt' | 'width' | 'height' | 'refGuidance' | 'refStrength' | 'characterRefEntries' | 'characterRefs' | 'interactionMode'
+  > & { isDirectEdit?: boolean; isQcDirectEdit?: boolean; isOutfitTryOn?: boolean; isBodySheet?: boolean; loraScope?: 'scene' | 'card'; ipAdapterWeight?: number; denoise?: number; cfg?: number; steps?: number; auraFlowShift?: number },
   cfg: EngineConfig,
   seed: number,
   stepsOverride?: number
@@ -2856,7 +3242,196 @@ export function buildAnimaApiWorkflow(
       ? compiled.characterRefEntries
       : (compiled.characterRefs || []).map((r, i) => ({ name: `char_${i}`, bodyRef: r, outfitRef: null }));
 
-  const isQwenOmni = cfg.engineMode !== 'anima';
+  const isWai = cfg.engineMode === 'wai_illustrious_v17' || !cfg.engineMode;
+  const isQwenOmni = cfg.engineMode === 'qwen21_omni';
+  const loraScope: 'scene' | 'card' = compiled.loraScope || ((compiled.isBodySheet || compiled.isOutfitTryOn) ? 'card' : 'scene');
+  const activeCustomLoras = getEnabledCustomLoras(cfg, loraScope);
+
+  if (isWai) {
+    const refsSlice = entries.slice(0, 4);
+    const clipSkipVal = Number.isFinite(Number(cfg.clipSkip)) ? Math.max(-12, Math.min(-1, Math.round(Number(cfg.clipSkip)))) : -2;
+    const waiCfg = Number.isFinite(Number(compiled.cfg))
+      ? Number(compiled.cfg)
+      : (Number(cfg.cfg) >= 4.0 && Number(cfg.cfg) <= 9.0 ? Number(cfg.cfg) : 5.5);
+    const graph: Record<string, unknown> = {
+      '1': {
+        class_type: 'CheckpointLoaderSimple',
+        inputs: { ckpt_name: cfg.checkpointName || 'waiIllustriousSDXL_v170.safetensors' },
+      },
+      '2': {
+        class_type: 'CLIPSetLastLayer',
+        inputs: { clip: ['1', 1], stop_at_clip_layer: clipSkipVal },
+      },
+    };
+    let vaeOut: [string, number] = ['1', 2];
+    if (cfg.sdxlVaeName?.trim()) {
+      graph['3'] = { class_type: 'VAELoader', inputs: { vae_name: cfg.sdxlVaeName.trim() } };
+      vaeOut = ['3', 0];
+    }
+
+    let modelOut: [string, number] = ['1', 0];
+    let clipOut: [string, number] = ['2', 0];
+    let nextLoraId = 100;
+    for (const lora of activeCustomLoras) {
+      const loraNodeId = String(nextLoraId++);
+      if (lora.strengthClip !== 0) {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoader',
+          inputs: {
+            model: modelOut,
+            clip: clipOut,
+            lora_name: lora.name,
+            strength_model: lora.strengthModel,
+            strength_clip: lora.strengthClip,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+        clipOut = [loraNodeId, 1];
+      } else {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoaderModelOnly',
+          inputs: {
+            model: modelOut,
+            lora_name: lora.name,
+            strength_model: lora.strengthModel,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+      }
+    }
+
+    const waiPosChunks = String(compiled.prompt || '')
+      .split(/\s+BREAK\s+/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (waiPosChunks.length === 0) {
+      waiPosChunks.push(DEFAULT_WAI_STYLE_PREFIX);
+    }
+
+    graph['4'] = { class_type: 'CLIPTextEncode', inputs: { text: waiPosChunks[0], clip: clipOut } };
+    let positiveOut: [string, number] = ['4', 0];
+    let nextClipChunkId = 60;
+    for (let ci = 1; ci < waiPosChunks.length; ci++) {
+      const encId = String(nextClipChunkId++);
+      const concatId = String(nextClipChunkId++);
+      graph[encId] = { class_type: 'CLIPTextEncode', inputs: { text: waiPosChunks[ci], clip: clipOut } };
+      graph[concatId] = {
+        class_type: 'ConditioningConcat',
+        inputs: { conditioning_to: positiveOut, conditioning_from: [encId, 0] },
+      };
+      positiveOut = [concatId, 0];
+    }
+
+    graph['9'] = { class_type: 'CLIPTextEncode', inputs: { text: compiled.negativePrompt || DEFAULT_WAI_NEGATIVE_PROMPT, clip: clipOut } };
+    graph['5'] = { class_type: 'EmptyLatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
+
+    if (cfg.useIpAdapter !== false && refsSlice.length > 0) {
+      graph['13'] = { class_type: 'IPAdapterModelLoader', inputs: { ipadapter_file: cfg.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors' } };
+      graph['14'] = { class_type: 'CLIPVisionLoader', inputs: { clip_name: cfg.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors' } };
+      let nextId = 20;
+      const isContact = compiled.interactionMode === 'unified_contact';
+      refsSlice.forEach((entry, idx) => {
+        const loadId = String(nextId++);
+        graph[loadId] = { class_type: 'LoadImage', inputs: { image: entry.bodyRef } };
+        const prepId = String(nextId++);
+        const cropMode = compiled.isOutfitTryOn && entry.sourceType === 'body_ref' ? 'top' : 'pad';
+        graph[prepId] = {
+          class_type: 'PrepImageForCLIPVision',
+          inputs: { image: [loadId, 0], interpolation: 'LANCZOS', crop_position: cropMode, sharpening: 0.0 },
+        };
+        const ipaId = String(nextId++);
+        const ipaInputs: Record<string, unknown> = {
+          model: modelOut,
+          ipadapter: ['13', 0],
+          clip_vision: ['14', 0],
+          image: [prepId, 0],
+          weight: compiled.isOutfitTryOn || compiled.isBodySheet
+            ? (compiled.ipAdapterWeight ?? cfg.ipAdapterWeight ?? 0.60)
+            : refsSlice.length === 1
+              ? (compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50)
+              : Math.min(0.48, compiled.ipAdapterWeight ?? cfg.ipAdapterWeightScene ?? 0.50),
+          weight_type: cfg.ipAdapterWeightType || 'ease out',
+          combine_embeds: 'concat',
+          start_at: 0.0,
+          end_at: compiled.isOutfitTryOn && entry.sourceType === 'body_ref'
+            ? Math.min(cfg.ipAdapterEndAt ?? 0.80, 0.78)
+            : (cfg.ipAdapterEndAt ?? 0.80),
+          embeds_scaling: 'K+V w/ C penalty',
+        };
+        if (refsSlice.length >= 2) {
+          const safeTotal = refsSlice.length;
+          const slotHint = String(entry.spatialSlot || '').toLowerCase();
+          let boxX = 0;
+          let boxY = 0;
+          let boxW = compiled.width;
+          let boxH = compiled.height;
+
+          if (safeTotal === 2 && isContact && (slotHint === 'top' || slotHint === 'bottom')) {
+            const overlapY = Math.round(compiled.height * 0.14);
+            if (slotHint === 'top') {
+              boxH = Math.min(compiled.height, Math.round(compiled.height * 0.56) + overlapY);
+            } else {
+              boxY = Math.max(0, Math.round(compiled.height * 0.44) - overlapY);
+              boxH = compiled.height - boxY;
+            }
+          } else {
+            let col = idx;
+            if (slotHint === 'left') col = 0;
+            else if (slotHint === 'right') col = safeTotal - 1;
+            else if (slotHint === 'center' && safeTotal >= 3) col = Math.floor(safeTotal / 2);
+
+            const sliceW = Math.floor(compiled.width / safeTotal);
+            const padX = Math.round(sliceW * (isContact ? 0.18 : 0.10));
+            boxX = Math.max(0, col * sliceW - padX);
+            const x1 = col === safeTotal - 1 ? compiled.width : Math.min(compiled.width, (col + 1) * sliceW + padX);
+            boxW = Math.max(64, x1 - boxX);
+          }
+
+          const bgId = String(nextId++);
+          const regId = String(nextId++);
+          const fthId = String(nextId++);
+          const compId = String(nextId++);
+          const maxHorizFeather = Math.max(0, Math.floor(boxW / 4));
+          const maxVertFeather = Math.max(0, Math.floor(boxH / 4));
+          graph[bgId] = { class_type: 'SolidMask', inputs: { value: 0.0, width: compiled.width, height: compiled.height } };
+          graph[regId] = { class_type: 'SolidMask', inputs: { value: 1.0, width: boxW, height: boxH } };
+          graph[fthId] = {
+            class_type: 'FeatherMask',
+            inputs: {
+              mask: [regId, 0],
+              left: boxX > 0 ? Math.min(48, maxHorizFeather) : 0,
+              top: boxY > 0 ? Math.min(32, maxVertFeather) : 0,
+              right: boxX + boxW < compiled.width ? Math.min(48, maxHorizFeather) : 0,
+              bottom: boxY + boxH < compiled.height ? Math.min(32, maxVertFeather) : 0,
+            },
+          };
+          graph[compId] = { class_type: 'MaskComposite', inputs: { destination: [bgId, 0], source: [fthId, 0], x: boxX, y: boxY, operation: 'add' } };
+          ipaInputs.attn_mask = [compId, 0];
+        }
+        graph[ipaId] = { class_type: 'IPAdapterAdvanced', inputs: ipaInputs };
+        modelOut = [ipaId, 0];
+      });
+    }
+
+    graph['6'] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: stepsOverride || compiled.steps || cfg.steps || 28,
+        cfg: waiCfg,
+        sampler_name: cfg.samplerName && cfg.samplerName !== 'euler' ? cfg.samplerName : 'euler_ancestral',
+        scheduler: cfg.scheduler && cfg.scheduler !== 'simple' ? cfg.scheduler : 'normal',
+        denoise: compiled.denoise ?? 1,
+        model: modelOut,
+        positive: positiveOut,
+        negative: ['9', 0],
+        latent_image: ['5', 0],
+      },
+    };
+    graph['7'] = { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: vaeOut } };
+    graph['8'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'WebtoonRP', images: ['7', 0] } };
+    return graph;
+  }
 
   if (isQwenOmni) {
     const isGguf = /\.gguf$/i.test(cfg.unetName || '');
@@ -2898,6 +3473,7 @@ export function buildAnimaApiWorkflow(
     };
 
     let modelOut: [string, number] = ['1', 0];
+    let clipOut: [string, number] = ['2', 0];
     if (useTurbo) {
       graph['10'] = {
         class_type: 'LoraLoaderModelOnly',
@@ -2908,6 +3484,35 @@ export function buildAnimaApiWorkflow(
         },
       };
       modelOut = ['10', 0];
+    }
+
+    let nextLoraId = 100;
+    for (const lora of activeCustomLoras) {
+      const loraNodeId = String(nextLoraId++);
+      if (lora.strengthClip !== 0) {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoader',
+          inputs: {
+            model: modelOut,
+            clip: clipOut,
+            lora_name: lora.name,
+            strength_model: lora.strengthModel,
+            strength_clip: lora.strengthClip,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+        clipOut = [loraNodeId, 1];
+      } else {
+        graph[loraNodeId] = {
+          class_type: 'LoraLoaderModelOnly',
+          inputs: {
+            model: modelOut,
+            lora_name: lora.name,
+            strength_model: lora.strengthModel,
+          },
+        };
+        modelOut = [loraNodeId, 0];
+      }
     }
 
     const baseAuraShift = Number.isFinite(compiled.auraFlowShift)
@@ -2932,7 +3537,7 @@ export function buildAnimaApiWorkflow(
     };
 
     const qwenEncInputs: Record<string, unknown> = {
-      clip: ['2', 0],
+      clip: clipOut,
       prompt: compiled.prompt,
       negative_prompt: useTurbo ? ' ' : (compiled.negativePrompt || ' '),
       vae: ['3', 0],
@@ -3023,56 +3628,88 @@ export function buildAnimaApiWorkflow(
         vae_name: cfg.vaeName,
       },
     },
-    '4': {
-      class_type: 'CLIPTextEncode',
-      inputs: {
-        text: compiled.prompt,
-        clip: ['2', 0],
-      },
+  };
+
+  let animaModelOut: [string, number] = ['1', 0];
+  let animaClipOut: [string, number] = ['2', 0];
+  let nextAnimaLoraId = 100;
+  for (const lora of activeCustomLoras) {
+    const loraNodeId = String(nextAnimaLoraId++);
+    if (lora.strengthClip !== 0) {
+      graph[loraNodeId] = {
+        class_type: 'LoraLoader',
+        inputs: {
+          model: animaModelOut,
+          clip: animaClipOut,
+          lora_name: lora.name,
+          strength_model: lora.strengthModel,
+          strength_clip: lora.strengthClip,
+        },
+      };
+      animaModelOut = [loraNodeId, 0];
+      animaClipOut = [loraNodeId, 1];
+    } else {
+      graph[loraNodeId] = {
+        class_type: 'LoraLoaderModelOnly',
+        inputs: {
+          model: animaModelOut,
+          lora_name: lora.name,
+          strength_model: lora.strengthModel,
+        },
+      };
+      animaModelOut = [loraNodeId, 0];
+    }
+  }
+
+  graph['4'] = {
+    class_type: 'CLIPTextEncode',
+    inputs: {
+      text: compiled.prompt,
+      clip: animaClipOut,
     },
-    '5': {
-      class_type: 'EmptySD3LatentImage',
-      inputs: {
-        width: compiled.width,
-        height: compiled.height,
-        batch_size: 1,
-      },
+  };
+  graph['5'] = {
+    class_type: 'EmptySD3LatentImage',
+    inputs: {
+      width: compiled.width,
+      height: compiled.height,
+      batch_size: 1,
     },
-    '6': {
-      class_type: 'KSampler',
-      inputs: {
-        seed,
-        steps: stepsOverride || compiled.steps || cfg.steps || 28,
-        cfg: Number.isFinite(Number(compiled.cfg)) ? Number(compiled.cfg) : (cfg.cfg || 4.0),
-        sampler_name: cfg.samplerName,
-        scheduler: cfg.scheduler,
-        denoise: 1,
-        model: hasRefs ? ['12', 0] : ['1', 0],
-        positive: ['4', 0],
-        negative: ['9', 0],
-        latent_image: ['5', 0],
-      },
+  };
+  graph['6'] = {
+    class_type: 'KSampler',
+    inputs: {
+      seed,
+      steps: stepsOverride || compiled.steps || cfg.steps || 28,
+      cfg: Number.isFinite(Number(compiled.cfg)) ? Number(compiled.cfg) : (cfg.cfg || 4.0),
+      sampler_name: cfg.samplerName,
+      scheduler: cfg.scheduler,
+      denoise: 1,
+      model: hasRefs ? ['12', 0] : animaModelOut,
+      positive: ['4', 0],
+      negative: ['9', 0],
+      latent_image: ['5', 0],
     },
-    '7': {
-      class_type: 'VAEDecode',
-      inputs: {
-        samples: ['6', 0],
-        vae: ['3', 0],
-      },
+  };
+  graph['7'] = {
+    class_type: 'VAEDecode',
+    inputs: {
+      samples: ['6', 0],
+      vae: ['3', 0],
     },
-    '8': {
-      class_type: 'SaveImage',
-      inputs: {
-        filename_prefix: 'WebtoonRP',
-        images: ['7', 0],
-      },
+  };
+  graph['8'] = {
+    class_type: 'SaveImage',
+    inputs: {
+      filename_prefix: 'WebtoonRP',
+      images: ['7', 0],
     },
-    '9': {
-      class_type: 'CLIPTextEncode',
-      inputs: {
-        text: compiled.negativePrompt,
-        clip: ['2', 0],
-      },
+  };
+  graph['9'] = {
+    class_type: 'CLIPTextEncode',
+    inputs: {
+      text: compiled.negativePrompt,
+      clip: animaClipOut,
     },
   };
 
@@ -3120,7 +3757,7 @@ export function buildAnimaApiWorkflow(
   graph['12'] = {
     class_type: 'AnimaRefAdapter',
     inputs: {
-      model: ['1', 0],
+      model: animaModelOut,
       vae: ['3', 0],
       image: finalImageRef,
       lora_name: cfg.refAdapterLora,

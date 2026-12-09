@@ -42,7 +42,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '6.13.0',
+      version: '6.15.0',
       releasedAt: '2026-12-08',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -857,7 +857,7 @@ function listFilesRecursive(dir, maxDepth = 3, depth = 0) {
 }
 
 function scanDiskComfyModels(comfyDir) {
-  const empty = { customNodes: [], unets: [], clips: [], vaes: [], loras: [] };
+  const empty = { customNodes: [], checkpoints: [], unets: [], clips: [], vaes: [], loras: [], ipadapter: [], clipVision: [] };
   if (!comfyDir || !fs.existsSync(comfyDir)) return empty;
 
   const parentDir = path.dirname(comfyDir);
@@ -882,7 +882,7 @@ function scanDiskComfyModels(comfyDir) {
       const target = path.join(baseComfy, 'models', sub);
       if (!fs.existsSync(target)) continue;
       for (const f of listFilesRecursive(target, 3)) {
-        if (/\.(safetensors|ckpt|pt|gguf)$/i.test(f)) {
+        if (/\.(safetensors|ckpt|pt|gguf|bin|pth)$/i.test(f)) {
           items.push(path.relative(target, f).replace(/\\/g, '/'));
         }
       }
@@ -890,10 +890,13 @@ function scanDiskComfyModels(comfyDir) {
     return items;
   };
 
+  empty.checkpoints = collectRel(['checkpoints']);
   empty.unets = collectRel(['diffusion_models', 'unet']);
   empty.clips = collectRel(['text_encoders', 'clip']);
   empty.vaes = collectRel(['vae']);
   empty.loras = collectRel(['loras']);
+  empty.ipadapter = collectRel(['ipadapter', 'ip_adapter']);
+  empty.clipVision = collectRel(['clip_vision']);
   return empty;
 }
 
@@ -1014,11 +1017,59 @@ async function runFullDiagnostics() {
 
   // 6. ComfyUI live OR disk check
   const localSidecarCfg = readSidecarDbConfig() || {};
-  const isQwenMode = (sidecarDiag.data?.engineMode || localSidecarCfg.engineMode || 'qwen21_omni') !== 'anima';
+  const activeEngineMode = sidecarDiag.data?.engineMode || localSidecarCfg.engineMode || 'wai_illustrious_v17';
+  const isWaiMode = activeEngineMode === 'wai_illustrious_v17';
+  const isQwenMode = activeEngineMode === 'qwen21_omni';
 
   if (sidecarDiag.ok && sidecarDiag.data?.comfyReachable) {
     const d = sidecarDiag.data;
-    if (isQwenMode) {
+    if (isWaiMode) {
+      const ipaReady = Boolean(d.hasIpAdapter && d.hasMaskNodes && d.ipAdapterVisionCompatible !== false);
+      checks.push({
+        id: 'comfy_nodes',
+        title: 'ComfyUI WAI-Illustrious v17 & IP-Adapter Plus Düğümleri',
+        status: ipaReady ? 'ok' : 'warn',
+        detail: !d.hasIpAdapter
+          ? 'ComfyUI_IPAdapter_plus kurulu değil — karakter tutarlılığı için custom_nodes içine kurun'
+          : d.ipAdapterVisionCompatible === false
+            ? 'IP-Adapter + CLIP-Vision encoder uyumsuz (ViT-H için ip-adapter-plus_sdxl_vit-h + CLIP-ViT-H-14-laion2B-s32B-b79K gerekli)'
+            : d.hasMaskNodes
+              ? 'IPAdapterAdvanced, PrepImageForCLIPVision ve Bölgesel Maske (SolidMask/MaskComposite/FeatherMask) hazır'
+              : 'IPAdapterAdvanced hazır (maske düğümleri kısmi)',
+        extraCommand: !d.hasIpAdapter ? 'git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus.git' : null,
+      });
+
+      const expectedCkpt = localSidecarCfg.checkpointName || 'waiIllustriousSDXL_v170.safetensors';
+      const expectedIpa = localSidecarCfg.ipAdapterName || 'ip-adapter-plus_sdxl_vit-h.safetensors';
+      const expectedVision = localSidecarCfg.clipVisionName || 'CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors';
+      const modelChecks = [
+        { key: 'checkpointName', label: 'WAI v17 Checkpoint', expected: expectedCkpt, matched: d.checkpointMatched, resolved: d.resolvedCheckpoint, list: d.availableCheckpoints || [], pattern: /wai.*illustrious|illustrious/i, required: true },
+        { key: 'ipAdapterName', label: 'IP-Adapter SDXL', expected: expectedIpa, matched: d.ipAdapterMatched, resolved: d.resolvedIpAdapter, list: d.availableIpAdapters || [], pattern: /ip[-_]?adapter[-_]?plus.*sdxl/i, required: localSidecarCfg.useIpAdapter !== false },
+        { key: 'clipVisionName', label: 'CLIP Vision ViT-H', expected: expectedVision, matched: d.clipVisionMatched, resolved: d.resolvedClipVision, list: d.availableClipVisions || [], pattern: /vit[-_]?h|laion2b/i, required: localSidecarCfg.useIpAdapter !== false },
+      ];
+      const missingRequired = modelChecks.filter((m) => m.required && !m.matched);
+      const fixablePayload = {};
+      for (const m of modelChecks) {
+        if (!m.matched && m.list.length > 0) {
+          const fuzzy = m.list.find((x) => m.pattern.test(x)) || m.list[0];
+          if (fuzzy) fixablePayload[m.key] = fuzzy;
+        } else if (m.matched && m.resolved && m.resolved !== m.expected) {
+          fixablePayload[m.key] = m.resolved;
+        }
+      }
+
+      checks.push({
+        id: 'comfy_models',
+        title: 'WAI-Illustrious-SDXL v17 Modelleri (Checkpoint / IP-Adapter / CLIP-ViT-H)',
+        status: missingRequired.length === 0 && d.ipAdapterVisionCompatible !== false ? 'ok' : 'warn',
+        detail: missingRequired.length === 0
+          ? `Modeller hazır (${modelChecks.filter((m) => m.matched).map((m) => `${m.label}: ${path.basename(m.resolved || m.expected)}`).join(' · ')})`
+          : `Eksik model: ${missingRequired.map((m) => `${m.label} (${m.expected})`).join(', ')}`,
+        fixAction: Object.keys(fixablePayload).length > 0 ? 'sync_comfy_models' : null,
+        fixPayload: fixablePayload,
+        fixLabel: 'Bulunan Model Adını Sidecar Ayarına Eşitle',
+      });
+    } else if (isQwenMode) {
       const hasQwenNode = Boolean(d.hasQwen21Encoder || d.hasQwenEditPlus);
       checks.push({
         id: 'comfy_nodes',
@@ -1128,22 +1179,40 @@ async function runFullDiagnostics() {
   } else {
     const disk = scanDiskComfyModels(cfg.comfyUiDir);
     const hasCustomDir = cfg.comfyUiDir && fs.existsSync(cfg.comfyUiDir);
-    const hasQwenUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1/i.test(u));
-    const hasGgufUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1.*\.gguf$/i.test(u));
-    const hasGgufNode = disk.customNodes.some((n) => /gguf/i.test(n));
-    const hasQwenClip = disk.clips.some((c) => /qwen3.*vl.*8b/i.test(c));
-    const hasQwenVae = disk.vaes.some((v) => /qwen.*2\.?1.*vae/i.test(v));
-    checks.push({
-      id: 'comfy_disk',
-      title: 'ComfyUI Klasörü & Disk Tarama (Port 8188 Kapalı)',
-      status: hasCustomDir && hasQwenUnet && hasQwenClip && hasQwenVae && (!hasGgufUnet || hasGgufNode) ? 'ok' : 'warn',
-      detail: hasCustomDir
-        ? `Klasör bulundu · Qwen 2.1 UNet: ${hasQwenUnet ? (hasGgufUnet ? (hasGgufNode ? 'GGUF + Node Hazır' : 'GGUF Var (ComfyUI-GGUF eksik!)') : 'Var') : 'Yok'} · Qwen3-VL 8B: ${hasQwenClip ? 'Var' : 'Yok'} · 2.1 VAE: ${hasQwenVae ? 'Var' : 'Yok'}`
-        : 'ComfyUI klasörü tanımlanmamış veya port 8188 kapalı',
-      extraCommand: hasGgufUnet && !hasGgufNode ? 'git clone https://github.com/city96/ComfyUI-GGUF.git' : null,
-      fixAction: hasCustomDir ? 'start_comfyui' : null,
-      fixLabel: 'ComfyUI’yi CORS Açık Başlat',
-    });
+    if (isWaiMode) {
+      const hasWaiCkpt = disk.checkpoints.some((c) => /wai.*illustrious|illustrious/i.test(c));
+      const hasIpaNode = disk.customNodes.some((n) => /ipadapter/i.test(n));
+      const hasIpaModel = disk.ipadapter.some((m) => /sdxl/i.test(m));
+      const hasVitH = disk.clipVision.some((v) => /vit[-_]?h|laion2b/i.test(v));
+      checks.push({
+        id: 'comfy_disk',
+        title: 'ComfyUI Klasörü & WAI v17 Disk Tarama (Port 8188 Kapalı)',
+        status: hasCustomDir && hasWaiCkpt && hasIpaNode && hasIpaModel && hasVitH ? 'ok' : 'warn',
+        detail: hasCustomDir
+          ? `Klasör bulundu · WAI v17 Ckpt: ${hasWaiCkpt ? 'Var' : 'Yok (models/checkpoints)'} · IPAdapter_plus: ${hasIpaNode ? 'Var' : 'Yok (custom_nodes)'} · IPA Model: ${hasIpaModel ? 'Var' : 'Yok'} · ViT-H: ${hasVitH ? 'Var' : 'Yok'}`
+          : 'ComfyUI klasörü tanımlanmamış veya port 8188 kapalı',
+        extraCommand: hasCustomDir && !hasIpaNode ? 'git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus.git' : null,
+        fixAction: hasCustomDir ? 'start_comfyui' : null,
+        fixLabel: 'ComfyUI’yi CORS Açık Başlat',
+      });
+    } else {
+      const hasQwenUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1/i.test(u));
+      const hasGgufUnet = disk.unets.some((u) => /qwen[-_]?image[-_]?2\.?1.*\.gguf$/i.test(u));
+      const hasGgufNode = disk.customNodes.some((n) => /gguf/i.test(n));
+      const hasQwenClip = disk.clips.some((c) => /qwen3.*vl.*8b/i.test(c));
+      const hasQwenVae = disk.vaes.some((v) => /qwen.*2\.?1.*vae/i.test(v));
+      checks.push({
+        id: 'comfy_disk',
+        title: 'ComfyUI Klasörü & Disk Tarama (Port 8188 Kapalı)',
+        status: hasCustomDir && hasQwenUnet && hasQwenClip && hasQwenVae && (!hasGgufUnet || hasGgufNode) ? 'ok' : 'warn',
+        detail: hasCustomDir
+          ? `Klasör bulundu · Qwen 2.1 UNet: ${hasQwenUnet ? (hasGgufUnet ? (hasGgufNode ? 'GGUF + Node Hazır' : 'GGUF Var (ComfyUI-GGUF eksik!)') : 'Var') : 'Yok'} · Qwen3-VL 8B: ${hasQwenClip ? 'Var' : 'Yok'} · 2.1 VAE: ${hasQwenVae ? 'Var' : 'Yok'}`
+          : 'ComfyUI klasörü tanımlanmamış veya port 8188 kapalı',
+        extraCommand: hasGgufUnet && !hasGgufNode ? 'git clone https://github.com/city96/ComfyUI-GGUF.git' : null,
+        fixAction: hasCustomDir ? 'start_comfyui' : null,
+        fixLabel: 'ComfyUI’yi CORS Açık Başlat',
+      });
+    }
   }
 
   return {
@@ -1284,7 +1353,7 @@ function patchSillyTavern(stRoot) {
   const sidecarDstDir = path.join(stRoot, 'sidecar');
   if (path.resolve(sidecarDstDir) !== path.resolve(__dirname)) {
     if (!fs.existsSync(sidecarDstDir)) fs.mkdirSync(sidecarDstDir, { recursive: true });
-    for (const f of [...CORE_FILES_FOR_ST_ROOT, 'RPG.json', 'Default.json', 'qwen21.json', 'anima.json', 'settings.json']) {
+    for (const f of [...CORE_FILES_FOR_ST_ROOT, 'RPG.json', 'Default.json', 'wai_illustrious.json', 'qwen21.json', 'anima.json', 'settings.json']) {
       const src = path.join(__dirname, f);
       if (fs.existsSync(src)) {
         fs.copyFileSync(src, path.join(sidecarDstDir, f));
@@ -1844,7 +1913,7 @@ function renderLauncherHtml() {
         <div class="top-bar">
           <div>
             <h1 class="page-title">Ön-Kontrol Sistem &amp; Model Teşhisi</h1>
-            <p class="page-desc">Eksik eklenti, yamalanmamış SillyTavern ayarı, LM Studio modeli ve AnimaRefAdapter/ImageStitch düğümlerini tarar.</p>
+            <p class="page-desc">Eksik eklenti, yamalanmamış SillyTavern ayarı, LM Studio modeli ve WAI-Illustrious/IP-Adapter, Qwen-Image-2.1, Anima düğümlerini tarar.</p>
           </div>
           <button type="button" id="recheck-diag-btn" class="btn btn-primary">Yeniden Tara</button>
         </div>
@@ -2402,7 +2471,10 @@ function renderLauncherHtml() {
         lines.push('- **Kaydedilen Kart Dosyası:** ' + t.savedAssetFilename);
       }
       lines.push('- **Çözünürlük & Çerçeve:** ' + (t.width || 0) + 'x' + (t.height || 0) + (t.shotType ? ' · shot=' + t.shotType : '') + (t.cameraAngle ? ' · angle=' + t.cameraAngle : '') + (t.interactionMode ? ' · interaction=' + t.interactionMode : '') + (t.safetyTag ? ' · safety=' + t.safetyTag : ''));
-      lines.push('- **Motor & Örnekleme:** engine=' + (wf.engineMode || '-') + ' · encoder=' + (wf.encoderNode || '-') + ' · unet=' + (wf.unetName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' · shift=' + wf.auraFlowShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + (wf.refResolution ? ' · refRes=' + wf.refResolution : '') + (wf.useTurboLora ? ' · TurboLoRA=' + (wf.turboLoraName || 'ON') : ''));
+      const loraStr = Array.isArray(wf.activeLoras) && wf.activeLoras.length
+        ? ' · LoRAs=' + wf.activeLoras.map((l) => (l.name || l.loraName || '') + '(' + (l.strengthModel ?? 0.8) + '/' + (l.strengthClip ?? 0.8) + ')').join('+')
+        : '';
+      lines.push('- **Motor & Örnekleme:** engine=' + (wf.engineMode || '-') + ' · encoder=' + (wf.encoderNode || '-') + ' · model=' + (wf.unetName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.denoise !== null && wf.denoise !== undefined && wf.denoise < 1 ? ' · denoise=' + wf.denoise : '') + (wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' · shift=' + wf.auraFlowShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + (wf.ipAdapterName ? ' · IPAdapter=' + wf.ipAdapterName + (wf.ipAdapterWeight ? ' (' + wf.ipAdapterWeight + ' ×' + (wf.ipAdapterCount || 1) + ')' : '') : '') + (wf.refResolution ? ' · refRes=' + wf.refResolution : '') + (wf.useTurboLora ? ' · TurboLoRA=' + (wf.turboLoraName || 'ON') : '') + loraStr);
 
       if (Array.isArray(t.referenceSlots) && t.referenceSlots.length) {
         lines.push('');
@@ -2413,9 +2485,10 @@ function renderLauncherHtml() {
       }
 
       if (t.qcEditMeta) {
+        const isSdxlRepair = t.qcEditMeta.repairMode === 'sdxl_img2img';
         lines.push('');
-        lines.push('#### QC Direct Edit Kaynağı & Komutu');
-        lines.push('- **Düzenlenen Hatalı Görsel:** ' + (t.qcEditMeta.editedFromComfyFilename || '-'));
+        lines.push(isSdxlRepair ? '#### QC Img2Img Onarım Kaynağı & Komutu' : '#### QC Direct Edit Kaynağı & Komutu');
+        lines.push('- **Düzenlenen Hatalı Görsel:** ' + (t.qcEditMeta.editedFromComfyFilename || '-') + (t.qcEditMeta.denoise ? ' · denoise=' + t.qcEditMeta.denoise : ''));
         if (t.qcEditMeta.sourceScore !== null && t.qcEditMeta.sourceScore !== undefined) {
           lines.push('- **Kaynak QC Skoru / Kusurlar:** ' + t.qcEditMeta.sourceScore + '/100 · ' + ((t.qcEditMeta.sourceDefects || []).join(', ') || 'yok'));
         }
@@ -2654,11 +2727,12 @@ function renderLauncherHtml() {
 
       let qcEditHtml = '';
       if (t.qcEditMeta) {
+        const isSdxlRepair = t.qcEditMeta.repairMode === 'sdxl_img2img';
         qcEditHtml = '<div class="dbg-section">' +
-          '<div class="dbg-sec-title"><span>QC Direct Edit (Qwen Doğrudan Görsel Düzeltme)</span><span class="warn-txt mono">Kaynak: ' + esc(t.qcEditMeta.editedFromComfyFilename || '-') + '</span></div>' +
+          '<div class="dbg-sec-title"><span>' + (isSdxlRepair ? 'QC Img2Img Onarım (SDXL Re-Denoise' + (t.qcEditMeta.denoise ? ' · ' + t.qcEditMeta.denoise : '') + ')' : 'QC Direct Edit (Qwen Doğrudan Görsel Düzeltme)') + '</span><span class="warn-txt mono">Kaynak: ' + esc(t.qcEditMeta.editedFromComfyFilename || '-') + '</span></div>' +
           '<div class="dbg-qc-box">' +
             '<div><strong>VLM Ham Edit Komutu (edit_instruction_en):</strong> <span class="mono">' + esc(t.qcEditMeta.vlmEditInstructionEn || '(boş — otomatik fallback kullanıldı)') + '</span></div>' +
-            '<div><strong>Qwen\\'e Gömülen Düzeltme Cümlesi:</strong> <span class="mono">' + esc(t.qcEditMeta.appliedEditInstructionEn || '-') + '</span></div>' +
+            '<div><strong>' + (isSdxlRepair ? 'SDXL Onarım Etiket/Komutu:' : 'Qwen\\'e Gömülen Düzeltme Cümlesi:') + '</strong> <span class="mono">' + esc(t.qcEditMeta.appliedEditInstructionEn || '-') + '</span></div>' +
             (t.qcEditMeta.sourceDefects && t.qcEditMeta.sourceDefects.length ? '<div class="muted">Kaynak Kusurlar: <span class="mono">' + esc(t.qcEditMeta.sourceDefects.join(', ')) + '</span> (Önceki Skor: ' + esc(String(t.qcEditMeta.sourceScore ?? '-')) + ')</div>' : '') +
           '</div>' +
         '</div>';
@@ -2741,9 +2815,12 @@ function renderLauncherHtml() {
               '<div><div class="dbg-metric-k">Çözünürlük</div><div class="dbg-metric-v">' + esc(String(t.width || 0)) + ' × ' + esc(String(t.height || 0)) + '</div></div>' +
               '<div><div class="dbg-metric-k">Süre</div><div class="dbg-metric-v">' + (t.durationMs ? (t.durationMs / 1000).toFixed(1) + ' sn' : '-') + '</div></div>' +
               '<div><div class="dbg-metric-k">Seed</div><div class="dbg-metric-v">' + esc(String(wf.seed ?? '-')) + '</div></div>' +
-              '<div><div class="dbg-metric-k">Steps / CFG / Shift</div><div class="dbg-metric-v">' + esc(String(wf.steps ?? '-')) + ' / ' + esc(String(wf.cfg ?? '-')) + (wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' / ' + wf.auraFlowShift : '') + '</div></div>' +
+              '<div><div class="dbg-metric-k">Steps / CFG' + (wf.denoise !== null && wf.denoise !== undefined && wf.denoise < 1 ? ' / Denoise' : wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' / Shift' : '') + '</div><div class="dbg-metric-v">' + esc(String(wf.steps ?? '-')) + ' / ' + esc(String(wf.cfg ?? '-')) + (wf.denoise !== null && wf.denoise !== undefined && wf.denoise < 1 ? ' / ' + wf.denoise : wf.auraFlowShift !== null && wf.auraFlowShift !== undefined ? ' / ' + wf.auraFlowShift : '') + '</div></div>' +
               '<div><div class="dbg-metric-k">Sampler / Sched</div><div class="dbg-metric-v">' + esc((wf.samplerName || '-') + ' · ' + (wf.scheduler || '-')) + '</div></div>' +
               '<div><div class="dbg-metric-k">Motor / RefRes</div><div class="dbg-metric-v">' + esc((wf.engineMode || '-') + (wf.refResolution ? ' · ' + wf.refResolution + 'px' : '') + (wf.useTurboLora ? ' · Turbo' : '')) + '</div></div>' +
+              (Array.isArray(wf.activeLoras) && wf.activeLoras.length
+                ? '<div><div class="dbg-metric-k">Aktif LoRA (' + wf.activeLoras.length + ')</div><div class="dbg-metric-v">' + esc(wf.activeLoras.map((l) => String(l.name || l.loraName || '').split(/[\\/]/).pop() + ' (' + (l.strengthModel ?? 0.8) + ')').join(', ')) + '</div></div>'
+                : '') +
               (t.shotType || t.cameraAngle ? '<div><div class="dbg-metric-k">Çerçeve / Açı</div><div class="dbg-metric-v">' + esc((t.shotType || '-') + ' · ' + (t.cameraAngle || '-')) + '</div></div>' : '') +
               '<div><div class="dbg-metric-k">Saat</div><div class="dbg-metric-v">' + esc(dbgTimeShort(t.createdAt)) + '</div></div>' +
             '</div>' +
@@ -3033,7 +3110,7 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/api/fix/sync-comfy-model' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const cfg = readLauncherConfig();
-      const allowed = ['engineMode', 'unetName', 'clipName', 'vaeName', 'turboLoraName', 'refAdapterLora'];
+      const allowed = ['engineMode', 'checkpointName', 'sdxlVaeName', 'ipAdapterName', 'clipVisionName', 'unetName', 'clipName', 'vaeName', 'turboLoraName', 'refAdapterLora'];
       const patch = {};
       for (const k of allowed) {
         if (typeof body[k] === 'string' && body[k].trim()) patch[k] = body[k].trim();
