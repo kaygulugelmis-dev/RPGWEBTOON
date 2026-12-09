@@ -6340,6 +6340,9 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
       },
     };
 
+    const regionalPrompts = Array.isArray(compiled.regionalCharacterPrompts)
+      ? compiled.regionalCharacterPrompts.filter((r) => r && r.prompt)
+      : [];
     const regionalExtras = Array.isArray(compiled.regionalExtraPrompts)
       ? compiled.regionalExtraPrompts.filter((r) => r && r.prompt)
       : [];
