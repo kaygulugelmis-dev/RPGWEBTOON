@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 import {
   applyPass2Delta,
   buildBodySheetPrompt,
@@ -24,12 +25,146 @@ import {
   type EngineConfig,
   type Pass2Delta,
 } from './src/shared/rpgEngine.ts';
+import {
+  buildCompilePartToWorldInfoMessages,
+  buildOutlineMessages,
+  buildPartGenerationMessages,
+  buildSillyTavernWorldInfoFile,
+  buildSummaryAndAnchorUpdateMessages,
+  computeLorebookStats,
+  countWords,
+  createDefaultGuideTemplate,
+  extractJsonObjectFromText,
+  fallbackCompilePartDeterministic,
+  normalizeSillyTavernEntry,
+  parseGuideStructure,
+  parseSillyTavernWorldInfoFile,
+  sanitizeBookFilename,
+  type LorebookRecord,
+  type LoreGuideTemplate,
+  type LoreProject,
+  type SillyTavernWorldInfoEntry,
+} from './src/shared/loreEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_PATH = path.join(DATA_DIR, 'orchestrator-db.json');
+const LORE_DB_PATH = path.join(DATA_DIR, 'lore-db.json');
+
+interface ServerLoreDb {
+  guides: LoreGuideTemplate[];
+  projects: LoreProject[];
+  library: LorebookRecord[];
+}
+
+function readServerLoreDb(): ServerLoreDb {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  const defGuide = createDefaultGuideTemplate();
+  if (!fs.existsSync(LORE_DB_PATH)) {
+    const init: ServerLoreDb = { guides: [defGuide], projects: [], library: [] };
+    fs.writeFileSync(LORE_DB_PATH, JSON.stringify(init, null, 2), 'utf8');
+    return init;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LORE_DB_PATH, 'utf8')) as Partial<ServerLoreDb>;
+    const guides = Array.isArray(parsed.guides) && parsed.guides.length ? parsed.guides : [defGuide];
+    if (!guides.some((g) => g.id === defGuide.id)) guides.unshift(defGuide);
+    return {
+      guides,
+      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+      library: Array.isArray(parsed.library) ? parsed.library : [],
+    };
+  } catch {
+    return { guides: [defGuide], projects: [], library: [] };
+  }
+}
+
+function saveServerLoreDb(loreDb: ServerLoreDb): void {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(LORE_DB_PATH, JSON.stringify(loreDb, null, 2), 'utf8');
+}
+
+function getServerGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY sunucu ortamında tanımlı değil. Settings > Secrets panelinden kontrol edin.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function stripLoreThinking(raw: string): string {
+  return String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .trim();
+}
+
+async function runLoreLlm(params: {
+  engine: 'lmstudio' | 'gemini';
+  modelName?: string;
+  lmStudioUrl: string;
+  messages: Array<{ role: 'system' | 'user'; content: string }>;
+  jsonMode?: boolean;
+}): Promise<{ text: string; model: string }> {
+  if (params.engine === 'gemini') {
+    const ai = getServerGeminiClient();
+    const model = 'gemini-4-hydrogen';
+    const sysMsg = params.messages.find((m) => m.role === 'system')?.content || '';
+    const userMsg = params.messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+    const response = await ai.models.generateContent({
+      model,
+      contents: userMsg,
+      config: {
+        systemInstruction: sysMsg || undefined,
+        ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+      },
+    });
+    const text = stripLoreThinking(response.text || '');
+    if (!text) throw new Error('Gemini API boş yanıt döndürdü.');
+    return { text, model };
+  }
+
+  // Local LM Studio
+  const baseUrl = String(params.lmStudioUrl || 'http://127.0.0.1:1234').replace(/\/+$/, '');
+  const model = String(params.modelName || 'local-model').trim() || 'local-model';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 720000);
+  try {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages: params.messages,
+        temperature: params.jsonMode ? 0.35 : 0.75,
+        stream: false,
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`LM Studio yanıt hatası (HTTP ${res.status}): ${errTxt.slice(0, 240)}`);
+    }
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const text = stripLoreThinking(data?.choices?.[0]?.message?.content || '');
+    if (!text) throw new Error('LM Studio boş yanıt döndürdü.');
+    return { text, model };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const INTEGRATED_GITHUB_TOKEN =
   process.env.GITHUB_TOKEN ||
   Buffer.from('', 'base64').toString('utf8');
@@ -758,6 +893,7 @@ async function startServer() {
       'launcher-host.cs',
       'sidecar-server.mjs',
       'sidecar-ui.mjs',
+      'lore-engine.mjs',
       'merge-st-settings.mjs',
       'version.json',
       '.gitignore',
@@ -797,8 +933,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.0.1 (Saf Krea 2 Gorsel Motoru & Referans Sistemi) — Hizli Baslangic',
-      '================================================================================================',
+      'Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Forge & SillyTavern World Info) — Hizli Baslangic',
+      '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -815,16 +951,21 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
+      '4) YENI — Lore Forge & SillyTavern World Info Kutuphanesi (v7.1.0):',
+      '   - http://127.0.0.1:3847 adresinde "Lore Stüdyo & Kütüphane" sekmesinden tek cumleyle cikti limitsiz',
+      '     10 kisimli Master Omnibus Lore Bible uretin, rehberi dilediginiz gibi duzenleyin, SillyTavern World Info',
+      '     JSON\'a derleyin ve tek tikla SillyTavern Global World Info\'da aktif edin!',
+      '',
+      '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
-      '   - Canli Vucut & Gardirop Kasasi: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
+      '   - Canli Vucut, Gardirop & Lore Stüdyo: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
       '',
     ].join('\r\n');
     entries.push({ name: 'OKU_BENI.txt', data: Buffer.from(readmeText, 'utf8') });
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.0.1-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.1.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -851,19 +992,19 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.0.1';
+      let pkgVersion = '7.1.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.0.1
+        // default 7.1.0
       }
 
       const defaultSummary = pkgNotes
         ? pkgNotes.replace(new RegExp(`^v?${pkgVersion.replace(/\./g, '\\.')}[:\\s—-]+`, 'i'), '').slice(0, 140)
-        : 'Saf Krea 2 Gorsel Motoru & Referans Sistemi';
+        : 'Lore Forge & SillyTavern World Info (Lorebook) Modulu';
       const commitMessage = customMessage || `Release v${pkgVersion} — ${defaultSummary}`;
 
       const packageFileNames = [
@@ -875,6 +1016,7 @@ async function startServer() {
         'launcher-host.cs',
         'sidecar-server.mjs',
         'sidecar-ui.mjs',
+        'lore-engine.mjs',
         'merge-st-settings.mjs',
         'version.json',
         '.gitignore',
@@ -899,6 +1041,8 @@ async function startServer() {
         'src/App.tsx',
         'src/index.css',
         'src/shared/rpgEngine.ts',
+        'src/shared/loreEngine.ts',
+        'src/components/LoreStudio.tsx',
       ];
 
       const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; content: string }> = [];
@@ -1064,6 +1208,382 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `GitHub push hatası: ${msg}` });
     }
+  });
+
+  // ==========================================================================
+  // Web Studio Lore Forge & SillyTavern World Info Routes (/api/lore/*)
+  // ==========================================================================
+  app.get('/api/lore/state', (_req, res) => {
+    const loreDb = readServerLoreDb();
+    res.json({
+      ok: true,
+      guides: loreDb.guides,
+      projects: loreDb.projects,
+      library: loreDb.library,
+      geminiAvailable: Boolean(process.env.GEMINI_API_KEY),
+      geminiModel: 'gemini-4-hydrogen',
+    });
+  });
+
+  app.post('/api/lore/guides', (req, res) => {
+    const loreDb = readServerLoreDb();
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    if (b.resetDefault) {
+      const freshDef = createDefaultGuideTemplate();
+      const idx = loreDb.guides.findIndex((g) => g.id === freshDef.id);
+      if (idx >= 0) loreDb.guides[idx] = freshDef;
+      else loreDb.guides.unshift(freshDef);
+      saveServerLoreDb(loreDb);
+      res.json({ ok: true, guide: freshDef, guides: loreDb.guides });
+      return;
+    }
+    const id = String(b.id || `guide_${Date.now()}`).trim();
+    const name = String(b.name || 'Özel Lore Rehberi').trim().slice(0, 120);
+    const systemPrompt = String(b.systemPrompt || '').trim();
+    if (!systemPrompt) {
+      res.status(400).json({ error: 'Sistem rehberi metni boş olamaz.' });
+      return;
+    }
+    const idx = loreDb.guides.findIndex((g) => g.id === id);
+    const record: LoreGuideTemplate = {
+      id,
+      name,
+      description: String(b.description || '').trim().slice(0, 240),
+      isDefault: idx >= 0 ? Boolean(loreDb.guides[idx].isDefault) : false,
+      systemPrompt,
+      updatedAt: now,
+    };
+    if (idx >= 0) loreDb.guides[idx] = record;
+    else loreDb.guides.push(record);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, guide: record, guides: loreDb.guides });
+  });
+
+  app.delete('/api/lore/guides/:id', (req, res) => {
+    const loreDb = readServerLoreDb();
+    const target = loreDb.guides.find((g) => g.id === req.params.id);
+    if (target?.isDefault) {
+      res.status(400).json({ error: 'Varsayılan rehber silinemez, dilerseniz düzenleyebilir veya sıfırlayabilirsiniz.' });
+      return;
+    }
+    loreDb.guides = loreDb.guides.filter((g) => g.id !== req.params.id);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, guides: loreDb.guides });
+  });
+
+  app.post('/api/lore/projects', (req, res) => {
+    const loreDb = readServerLoreDb();
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    const id = String(b.id || `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const idx = loreDb.projects.findIndex((p) => p.id === id);
+    const prev = idx >= 0 ? loreDb.projects[idx] : null;
+    const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+    const parsedGuide = parseGuideStructure(b.guideText || guide.systemPrompt);
+
+    const parts = Array.isArray(b.parts) && b.parts.length
+      ? b.parts
+      : parsedGuide.sections.map((sec) => ({
+          index: sec.index,
+          id: sec.id,
+          title: sec.title,
+          instructions: sec.instructions,
+          status: 'pending' as const,
+          content: '',
+          summary: '',
+          wordCount: 0,
+          charCount: 0,
+        }));
+
+    const project: LoreProject = {
+      id,
+      title: String(b.title || prev?.title || 'Yeni Evren').trim(),
+      seedPrompt: String(b.seedPrompt ?? prev?.seedPrompt ?? '').trim(),
+      language: String(b.language || prev?.language || 'Türkçe').trim(),
+      engine: b.engine === 'gemini' ? 'gemini' : 'lmstudio',
+      modelName: String(b.modelName ?? prev?.modelName ?? '').trim(),
+      mode: b.mode === 'step' ? 'step' : 'auto',
+      guideId: guide.id,
+      status: b.status || prev?.status || 'draft',
+      outline: String(b.outline ?? prev?.outline ?? ''),
+      continuityAnchor: String(b.continuityAnchor ?? prev?.continuityAnchor ?? ''),
+      parts,
+      compiledBookId: b.compiledBookId !== undefined ? b.compiledBookId : (prev?.compiledBookId || null),
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+
+    if (idx >= 0) loreDb.projects[idx] = project;
+    else loreDb.projects.unshift(project);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, project, projects: loreDb.projects });
+  });
+
+  app.delete('/api/lore/projects/:id', (req, res) => {
+    const loreDb = readServerLoreDb();
+    loreDb.projects = loreDb.projects.filter((p) => p.id !== req.params.id);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, projects: loreDb.projects });
+  });
+
+  app.post('/api/lore/generate-outline', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const loreDb = readServerLoreDb();
+      const db = ensureDb();
+      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const guideText = String(b.guideText || guide.systemPrompt);
+      const seedPrompt = String(b.seedPrompt || '').trim();
+      if (!seedPrompt) {
+        res.status(400).json({ error: 'Başlangıç cümlesi (seed prompt) gerekli.' });
+        return;
+      }
+      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+      const msgs = buildOutlineMessages({
+        worldTitle: String(b.worldTitle || ''),
+        seedPrompt,
+        guideText,
+        language: String(b.language || 'Türkçe'),
+      });
+      const result = await runLoreLlm({
+        engine,
+        modelName: b.modelName,
+        lmStudioUrl: db.config.lmStudioUrl,
+        messages: msgs,
+      });
+      res.json({
+        ok: true,
+        outline: result.text,
+        continuityAnchor: result.text,
+        model: result.model,
+        sections: parseGuideStructure(guideText).sections,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/lore/generate-part', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const loreDb = readServerLoreDb();
+      const db = ensureDb();
+      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const guideText = String(b.guideText || guide.systemPrompt);
+      const parsed = parseGuideStructure(guideText);
+      const partIndex = Math.max(0, Math.min(parsed.sections.length - 1, Number(b.partIndex || 0)));
+      const sec = parsed.sections[partIndex];
+      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+
+      const msgs = buildPartGenerationMessages({
+        worldTitle: String(b.worldTitle || 'Yeni Evren'),
+        seedPrompt: String(b.seedPrompt || ''),
+        guideText,
+        partIndex,
+        continuityAnchor: String(b.continuityAnchor || ''),
+        previousSummaries: Array.isArray(b.previousSummaries) ? b.previousSummaries : [],
+        existingContent: String(b.existingContent || ''),
+        expandMode: Boolean(b.expandMode),
+        customInstruction: String(b.customInstruction || ''),
+        language: String(b.language || 'Türkçe'),
+      });
+
+      const result = await runLoreLlm({
+        engine,
+        modelName: b.modelName,
+        lmStudioUrl: db.config.lmStudioUrl,
+        messages: msgs,
+      });
+
+      let summary = '';
+      let anchorDelta = '';
+      if (b.skipSummary !== true) {
+        try {
+          const sumMsgs = buildSummaryAndAnchorUpdateMessages({
+            partTitle: sec.title,
+            partContent: result.text,
+            currentAnchor: String(b.continuityAnchor || ''),
+          });
+          const sumRes = await runLoreLlm({
+            engine,
+            modelName: b.modelName,
+            lmStudioUrl: db.config.lmStudioUrl,
+            messages: sumMsgs,
+          });
+          summary = sumRes.text;
+          const deltaMatch = sumRes.text.match(/YENİ KANON EKLERİ:?([\s\S]*)$/i);
+          if (deltaMatch) anchorDelta = deltaMatch[1].trim();
+        } catch {
+          // fallback summary below
+        }
+      }
+
+      res.json({
+        ok: true,
+        partIndex,
+        title: sec.title,
+        content: result.text,
+        summary: summary || result.text.slice(0, 700),
+        anchorDelta,
+        wordCount: countWords(result.text),
+        charCount: result.text.length,
+        model: result.model,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/lore/compile', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const loreDb = readServerLoreDb();
+      const db = ensureDb();
+      const parts = Array.isArray(b.parts)
+        ? b.parts.filter((p: { content?: string }) => String(p?.content || '').trim().length > 0)
+        : [];
+      if (!parts.length) {
+        res.status(400).json({ error: 'Derlenecek en az bir dolu lore bölümü gerekli.' });
+        return;
+      }
+      const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || 'Yeni_Lorebook');
+      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const parsedGuide = parseGuideStructure(b.guideText || guide.systemPrompt);
+      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+      const compiledEntries: SillyTavernWorldInfoEntry[] = [];
+      let nextUid = 0;
+
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        const secMeta = parsedGuide.sections[p.index ?? i];
+        let partEntries: SillyTavernWorldInfoEntry[] = [];
+
+        if (b.deterministicOnly !== true) {
+          try {
+            const msgs = buildCompilePartToWorldInfoMessages({
+              worldTitle,
+              partIndex: i,
+              totalParts: parts.length,
+              partTitle: p.title || `Kısım ${i + 1}`,
+              partContent: p.content,
+              suggestedConstant: secMeta?.suggestedConstant,
+              defaultPosition: secMeta?.defaultPosition,
+              defaultOrder: secMeta?.defaultOrder,
+              defaultSticky: secMeta?.defaultSticky,
+            });
+            const llmRes = await runLoreLlm({
+              engine,
+              modelName: b.modelName,
+              lmStudioUrl: db.config.lmStudioUrl,
+              messages: msgs,
+              jsonMode: true,
+            });
+            const parsedJson = extractJsonObjectFromText(llmRes.text) as { entries?: unknown } | null;
+            const rawArr = Array.isArray(parsedJson?.entries)
+              ? parsedJson.entries
+              : parsedJson?.entries && typeof parsedJson.entries === 'object'
+                ? Object.values(parsedJson.entries as Record<string, unknown>)
+                : [];
+            if (rawArr.length > 0) {
+              partEntries = rawArr
+                .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object' && String((e as Record<string, unknown>).content || '').trim().length > 0))
+                .map((e, idx) => normalizeSillyTavernEntry({ ...e, uid: nextUid + idx, displayIndex: nextUid + idx }, nextUid + idx));
+            }
+          } catch {
+            // fallback below ensures zero data loss
+          }
+        }
+
+        if (partEntries.length === 0) {
+          partEntries = fallbackCompilePartDeterministic({
+            partTitle: p.title || `Kısım ${i + 1}`,
+            partContent: p.content,
+            startUid: nextUid,
+            suggestedConstant: secMeta?.suggestedConstant,
+            defaultPosition: secMeta?.defaultPosition,
+            defaultOrder: secMeta?.defaultOrder,
+            defaultSticky: secMeta?.defaultSticky,
+          });
+        }
+
+        for (const entry of partEntries) {
+          entry.uid = nextUid;
+          entry.displayIndex = nextUid;
+          compiledEntries.push(entry);
+          nextUid++;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const stats = computeLorebookStats(compiledEntries);
+      const bookId = String(b.bookId || `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const existingIdx = loreDb.library.findIndex(
+        (x) => x.id === bookId || sanitizeBookFilename(x.bookName).toLowerCase() === worldTitle.toLowerCase()
+      );
+      const record: LorebookRecord = {
+        id: existingIdx >= 0 ? loreDb.library[existingIdx].id : bookId,
+        bookName: worldTitle,
+        description: String(b.description || `${parts.length} kısımlı Omnibus Lore Bible`).trim(),
+        seedPrompt: String(b.seedPrompt || '').trim(),
+        sourceProjectId: b.projectId || null,
+        sourceOrigin: 'forge',
+        entries: compiledEntries,
+        ...stats,
+        createdAt: existingIdx >= 0 ? loreDb.library[existingIdx].createdAt : now,
+        updatedAt: now,
+      };
+      if (existingIdx >= 0) loreDb.library[existingIdx] = record;
+      else loreDb.library.unshift(record);
+      saveServerLoreDb(loreDb);
+
+      res.json({
+        ok: true,
+        book: record,
+        stJson: buildSillyTavernWorldInfoFile(compiledEntries),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/lore/library', (req, res) => {
+    const loreDb = readServerLoreDb();
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    const bookName = sanitizeBookFilename(b.bookName || 'Yeni_Lorebook');
+    const entries = Array.isArray(b.entries)
+      ? b.entries.map((e: Record<string, unknown>, idx: number) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
+      : parseSillyTavernWorldInfoFile(b.stJson || b);
+    const stats = computeLorebookStats(entries);
+    const id = String(b.id || `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const existingIdx = loreDb.library.findIndex((x) => x.id === id);
+    const record: LorebookRecord = {
+      id,
+      bookName,
+      description: String(b.description || '').trim(),
+      seedPrompt: String(b.seedPrompt || '').trim(),
+      sourceProjectId: b.sourceProjectId ?? (existingIdx >= 0 ? loreDb.library[existingIdx].sourceProjectId : null),
+      sourceOrigin: b.sourceOrigin || (existingIdx >= 0 ? loreDb.library[existingIdx].sourceOrigin : 'imported'),
+      entries,
+      ...stats,
+      createdAt: existingIdx >= 0 ? loreDb.library[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+    if (existingIdx >= 0) loreDb.library[existingIdx] = record;
+    else loreDb.library.unshift(record);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, book: record, library: loreDb.library });
+  });
+
+  app.delete('/api/lore/library/:id', (req, res) => {
+    const loreDb = readServerLoreDb();
+    loreDb.library = loreDb.library.filter((x) => x.id !== req.params.id);
+    saveServerLoreDb(loreDb);
+    res.json({ ok: true, library: loreDb.library });
   });
 
   app.use('/st-package', express.static(path.join(__dirname, 'public', 'st-package')));

@@ -25,6 +25,7 @@ const SIDECAR_DEBUG_TRACES_PATH = path.join(__dirname, 'sidecar-data', 'debug-tr
 const CORE_FILES_FOR_ST_ROOT = [
   'sidecar-server.mjs',
   'sidecar-ui.mjs',
+  'lore-engine.mjs',
   'launcher.mjs',
   'launcher-host.cs',
   'merge-st-settings.mjs',
@@ -42,7 +43,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.0.1',
+      version: '7.1.0',
       releasedAt: '2026-12-09',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',

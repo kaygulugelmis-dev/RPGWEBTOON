@@ -1,8 +1,8 @@
 {
-  "version": "7.0.1",
+  "version": "7.1.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.0.1: Normal sahnelerde gereksiz çıplaklık/explicit ifadelerinin eklenmesi durduruldu; parçalı kıyafet çıkarma ve kıyafet değişiminde yanlışlıkla tamamen soyunma hatası giderildi; korse/büstiyer/zincirli kıyafetlerin aksesuar filtresine takılması önlendi; Krea 2 Identity Edit v2 LoRA, solo 640x1152 karakter kartları ve Debug Inspector kanıt paketi iyileştirildi."
+  "notes": "v7.1.0: Sınırsız Omnibus Lore Stüdyo ve SillyTavern World Info (Lorebook) Kütüphanesi eklendi. Tek giriş cümlesinden çıktı limiti olmadan 10 bölümlü tam kapsamlı evren ansiklopedisi üretimi (LM Studio + Gemini desteği, otomatik ve adım adım onay modları, Tutarlılık Çapası), tamamen düzenlenebilir Sistem Rehberi şablonları, Türkçe kök uyumlu SillyTavern World Info derleyicisi, canlı tetikleme simülatörü, tek tıkla globalSelect aktivasyonu ve SillyTavern içi canlı yenileme bildirimi (/lore komutu) devreye alındı."
 }

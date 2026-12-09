@@ -29,10 +29,12 @@ function resolveSidecarUrl() {
 const SIDECAR_URL = resolveSidecarUrl();
 
 const inFlightMessages = new Set();
-let sidecarVersion = '7.0.1';
+let sidecarVersion = '7.1.0';
 let contextSyncSeq = 0;
 let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
+let lastKnownLoreActivationRev = null;
+let lastLoreCheckAt = 0;
 
 function getContextSafe() {
   if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
@@ -708,10 +710,76 @@ function registerSlashCommands() {
         },
         helpString: 'Aktif kilitli karakter, vücut sayfası, gardırop ve mekan durumunu gösterir.'
       }));
+
+      Parser.addCommandObject(Cmd.fromProps({
+        name: 'lore',
+        callback: async () => {
+          try {
+            const res = await fetch(`${SIDECAR_URL}/v1/lore/active-meta`);
+            const meta = res.ok ? await res.json() : null;
+            const activeList = Array.isArray(meta?.activeGlobalWorlds) && meta.activeGlobalWorlds.length
+              ? meta.activeGlobalWorlds.map((w) => escapeHtml(w)).join(', ')
+              : 'Aktif global lorebook yok';
+            const studioUrl = `${SIDECAR_URL}/vault#lore`;
+            window.toastr?.info(
+              `<b>Aktif Global Lorebook:</b> ${activeList}<br><b>Lore Stüdyo:</b> <a href="${studioUrl}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">${studioUrl}</a>`,
+              `Lore Stüdyo v${sidecarVersion}`,
+              { timeOut: 14000, escapeHtml: false }
+            );
+          } catch {
+            window.toastr?.warning(`Sidecar (${SIDECAR_URL}) bağlantısı kurulamadı.`, 'Lore Stüdyo');
+          }
+          return '';
+        },
+        helpString: 'Aktif SillyTavern Lorebook durumunu ve Lore Stüdyo bağlantısını gösterir.'
+      }));
     } catch (err) {
       console.warn(`[${EXT_ID}] Slash komut kaydı uyarısı:`, err);
     }
   }
+}
+
+function showLoreReloadBanner(bookName) {
+  try {
+    const id = 'webtoon-rpg-lore-reload-banner';
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = id;
+      el.style.cssText = 'position:fixed;top:14px;right:14px;z-index:99999;max-width:360px;background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;padding:12px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;font-size:13px;';
+      document.body.appendChild(el);
+    }
+    el.innerHTML =
+      `<div style="font-weight:700;margin-bottom:4px;color:#38bdf8;">Yeni Lorebook Aktif Edildi</div>` +
+      `<div style="color:#cbd5e1;margin-bottom:10px;line-height:1.4;"><b>${escapeHtml(bookName || 'World Info')}</b> SillyTavern ayarlarına işlendi. Değişikliğin sohbete anında yansıması için sayfayı yenileyin.</div>` +
+      `<div style="display:flex;gap:8px;justify-content:flex-end;">` +
+        `<button type="button" id="${id}-dismiss" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px;">Kapat</button>` +
+        `<button type="button" id="${id}-reload" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;border-radius:6px;padding:6px 10px;cursor:pointer;font-weight:600;font-size:12px;">Yenile ve Yükle</button>` +
+      `</div>`;
+    document.getElementById(`${id}-dismiss`)?.addEventListener('click', () => el.remove());
+    document.getElementById(`${id}-reload`)?.addEventListener('click', () => window.location.reload());
+  } catch {}
+}
+
+async function checkSidecarLoreActivation(initial = false) {
+  const now = Date.now();
+  if (!initial && now - lastLoreCheckAt < 5000) return;
+  lastLoreCheckAt = now;
+  try {
+    const res = await fetch(`${SIDECAR_URL}/v1/lore/active-meta`);
+    if (!res.ok) return;
+    const meta = await res.json();
+    const rev = Number(meta?.activationRev || 0);
+    if (lastKnownLoreActivationRev === null) {
+      lastKnownLoreActivationRev = rev;
+      return;
+    }
+    if (rev > lastKnownLoreActivationRev) {
+      lastKnownLoreActivationRev = rev;
+      const label = meta?.lastActivatedBookName || (Array.isArray(meta?.activeGlobalWorlds) ? meta.activeGlobalWorlds.join(', ') : '');
+      showLoreReloadBanner(label);
+    }
+  } catch {}
 }
 
 function initExtension() {
@@ -741,6 +809,14 @@ function initExtension() {
       lastSyncedContextKey = '';
       await syncHistoryToSidecar();
       await syncContextInjection({ force: true });
+      checkSidecarLoreActivation(false);
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', () => checkSidecarLoreActivation(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkSidecarLoreActivation(false);
     });
   }
 
@@ -782,6 +858,7 @@ function initExtension() {
         if (info.version) sidecarVersion = String(info.version);
         console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (Engine=${info.engine || 'krea2'}, Krea2Ready=${Boolean(info.comfyKrea2Ready)}, Krea2Ref=${Boolean(info.comfyKrea2RefInstalled)}, RefLoRA=${Boolean(info.comfyKrea2RefLoraMatched)}${info.clipIsFp8Warning ? ', UYARI: CLIP FP8!' : ''}).`);
         syncContextInjection({ force: true });
+        checkSidecarLoreActivation(true);
       } else {
         console.warn(`[${EXT_ID}] Sidecar (${SIDECAR_URL}) yanıt vermedi. WebtoonRPG_Launcher.cmd çalışıyor mu?`);
       }

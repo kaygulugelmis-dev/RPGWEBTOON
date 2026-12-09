@@ -1,6 +1,6 @@
 /**
- * Sidecar Canlı Vücut, Gardırop Kasası & Krea 2 Motor Paneli (http://127.0.0.1:3847/vault)
- * v7.0.1 — Saf Krea 2 Görsel Motoru & Yerel Referans Sistemi
+ * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
+ * v7.1.0 — Saf Krea 2 Görsel Motoru + Sınırsız Omnibus Lore Stüdyo & SillyTavern World Info Kütüphanesi
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -8,7 +8,7 @@ export function renderSidecarHtml() {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Webtoon RPG Studio — Krea 2 Kasa &amp; Motor Paneli</title>
+<title>Webtoon RPG Studio — Krea 2 &amp; Lore Stüdyo Paneli</title>
 <style>
   :root {
     --bg: #0b0e14; --panel: #111620; --panel2: #161c28; --border: #232c3d;
@@ -64,7 +64,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.0.1</span>
+    <span class="tag ok" id="hdrVersion">v7.1.0</span>
     <span class="tag" id="hdrJob">Hazır</span>
   </div>
   <div class="row">
@@ -76,12 +76,14 @@ export function renderSidecarHtml() {
 <div class="tabs">
   <button type="button" class="tab active" data-tab="vault">Karakter &amp; Gardırop Kasası</button>
   <button type="button" class="tab" data-tab="memory">Hafıza &amp; Olaylar</button>
+  <button type="button" class="tab" data-tab="lore">Lore Stüdyo &amp; Kütüphane</button>
   <button type="button" class="tab" data-tab="settings">Krea 2 Motor &amp; LoRA</button>
 </div>
 
 <main>
   <section id="tab-vault"></section>
   <section id="tab-memory" style="display:none;"></section>
+  <section id="tab-lore" style="display:none;"></section>
   <section id="tab-settings" style="display:none;"></section>
 </main>
 
@@ -96,7 +98,7 @@ const STYLE_PRESETS = [
 ];
 
 const state = {
-  tab: 'vault',
+  tab: (typeof location !== 'undefined' && location.hash === '#lore') ? 'lore' : 'vault',
   settingsSubtab: 'engine',
   chats: {},
   chatId: '',
@@ -104,6 +106,21 @@ const state = {
   diag: null,
   loras: [],
   busy: false,
+  loreSubtab: 'forge',
+  loreData: null,
+  loreProjectId: '',
+  lorePartIndex: 0,
+  loreBookId: '',
+  loreEntryUid: null,
+  loreGuideId: '',
+  loreSearch: '',
+  loreTestText: '',
+  loreSimResult: null,
+  loreMode: 'step',
+  loreLmModel: '',
+  loreRunning: false,
+  loreStopFlag: false,
+  loreStatus: '',
 };
 
 function esc(s) {
@@ -129,13 +146,36 @@ async function api(url, opts = {}) {
   return data;
 }
 
+async function loadLoreData() {
+  try {
+    const res = await api('/v1/lore/state');
+    state.loreData = res;
+    if (!state.loreGuideId || !(res.guides || []).some((g) => g.id === state.loreGuideId)) {
+      state.loreGuideId = (res.guides && res.guides[0]?.id) || 'default_omnibus_v1';
+    }
+    if (!state.loreProjectId || !(res.projects || []).some((p) => p.id === state.loreProjectId)) {
+      state.loreProjectId = (res.projects && res.projects[0]?.id) || '';
+      state.lorePartIndex = 0;
+    }
+    if (!state.loreBookId || !(res.library || []).some((b) => b.id === state.loreBookId)) {
+      state.loreBookId = (res.library && res.library[0]?.id) || '';
+    }
+    if (!state.loreLmModel && res.lmModels?.length) {
+      state.loreLmModel = res.lmModels[0];
+    }
+  } catch (e) {
+    console.warn('Lore state yüklenemedi:', e);
+  }
+}
+
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.0.1' })),
+    api('/health').catch(() => ({ version: '7.1.0' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
     api('/v1/loras').catch(() => ({ loras: [] })),
+    loadLoreData(),
   ]);
   if (health?.version) document.getElementById('hdrVersion').textContent = 'v' + health.version + ' · Krea 2';
   state.chats = chatsRes.chats || {};
@@ -144,6 +184,7 @@ async function loadAll() {
   state.config = cfgRes.config || {};
   state.diag = diagRes;
   state.loras = loraRes.loras || diagRes?.availableLoras || [];
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   renderChatSelect();
   renderActiveTab();
 }
@@ -161,9 +202,11 @@ function renderChatSelect() {
 function renderActiveTab() {
   document.getElementById('tab-vault').style.display = state.tab === 'vault' ? 'block' : 'none';
   document.getElementById('tab-memory').style.display = state.tab === 'memory' ? 'block' : 'none';
+  document.getElementById('tab-lore').style.display = state.tab === 'lore' ? 'block' : 'none';
   document.getElementById('tab-settings').style.display = state.tab === 'settings' ? 'block' : 'none';
   if (state.tab === 'vault') renderVault();
   else if (state.tab === 'memory') renderMemory();
+  else if (state.tab === 'lore') renderLore();
   else renderSettings();
 }
 
@@ -615,6 +658,808 @@ function bindSettingsEvents() {
       renderSettings();
       toast('Krea 2 ayarları kaydedildi.');
     } catch (e) { toast('Kaydetme hatası: ' + e.message, 5000); }
+  });
+}
+
+/* ===================== LORE STÜDYO & SILLYTAVERN WORLD INFO ===================== */
+const ST_POSITIONS = [
+  [0, '0 · Karakter Öncesi (Before Char)'],
+  [1, '1 · Karakter Sonrası (After Char)'],
+  [2, '2 · AN Üstü (ANTop)'],
+  [3, '3 · AN Altı (ANBottom)'],
+  [4, '4 · Belirli Derinlikte (@Depth)'],
+  [5, '5 · Örnek Diyalog Üstü (EMTop)'],
+  [6, '6 · Örnek Diyalog Altı (EMBottom)'],
+  [7, '7 · Outlet'],
+];
+
+const ST_SELECTIVE_LOGIC = [
+  [0, '0 · AND ANY (İkincilden biri)'],
+  [1, '1 · NOT ALL (Hepsi yoksa)'],
+  [2, '2 · NOT ANY (Hiçbiri yoksa)'],
+  [3, '3 · AND ALL (Hepsi varsa)'],
+];
+
+function loreWordCount(t) {
+  return String(t || '').trim() ? String(t || '').trim().split(/\\s+/).length : 0;
+}
+
+function loreEstTokens(t) {
+  return Math.ceil(String(t || '').length / 3.8);
+}
+
+function parseLoreGuideSectionsLocal(content) {
+  const lines = String(content || '').split(/\\r?\\n/);
+  const found = [];
+  const re = /^(?:#{1,4}\\s*)?(?:BÖLÜM|BOLUM|PART|SECTION)\\s+(\\d+)\\s*[:\\-–—.]\\s*(.+)$/i;
+  for (const line of lines) {
+    const m = line.trim().match(re);
+    if (m) found.push({ index: found.length, code: 'BÖLÜM ' + m[1], title: m[2].trim() });
+  }
+  return found;
+}
+
+function simulateSTTriggersLocal(entriesObj, testText) {
+  const entries = Object.values(entriesObj || {});
+  const textLower = String(testText || '').toLowerCase();
+  const matchedUids = new Set();
+  const reasons = {};
+  const matchKey = (hay, k, whole, cs) => {
+    const kw = String(k || '').trim();
+    if (!kw) return false;
+    const h = cs ? hay : hay.toLowerCase();
+    const n = cs ? kw : kw.toLowerCase();
+    if (!whole) return h.includes(n);
+    const escRe = n.replace(/[.*+?^\\$\\{\\}()|[\\]\\\\]/g, '\\\\$&');
+    return new RegExp('(^|[^\\\\p{L}\\\\p{N}_])' + escRe + '($|[^\\\\p{L}\\\\p{N}_])', 'iu').test(h);
+  };
+  const passesSecondary = (hay, entry) => {
+    const sec = (entry.keysecondary || []).filter((x) => String(x || '').trim());
+    if (!entry.selective || !sec.length) return true;
+    const hits = sec.map((k) => matchKey(hay, k, Boolean(entry.matchWholeWords), Boolean(entry.caseSensitive)));
+    const logic = Number(entry.selectiveLogic || 0);
+    if (logic === 0) return hits.some(Boolean);
+    if (logic === 1) return !hits.every(Boolean);
+    if (logic === 2) return !hits.some(Boolean);
+    if (logic === 3) return hits.every(Boolean);
+    return true;
+  };
+  for (const e of entries) {
+    if (e.disable) continue;
+    if (e.constant) {
+      matchedUids.add(e.uid);
+      reasons[e.uid] = 'Sabit (Constant)';
+    } else if (textLower) {
+      const hit = (e.key || []).find((k) => matchKey(testText, k, Boolean(e.matchWholeWords), Boolean(e.caseSensitive)));
+      if (hit && passesSecondary(testText, e)) {
+        matchedUids.add(e.uid);
+        reasons[e.uid] = 'Anahtar: "' + hit + '"';
+      }
+    }
+  }
+  for (let pass = 1; pass <= 3; pass++) {
+    let added = false;
+    const corpus = entries
+      .filter((e) => matchedUids.has(e.uid) && !e.preventRecursion)
+      .map((e) => e.content || '')
+      .join('\\n');
+    if (!corpus) break;
+    for (const e of entries) {
+      if (e.disable || matchedUids.has(e.uid) || e.excludeRecursion) continue;
+      const hit = (e.key || []).find((k) => matchKey(corpus, k, Boolean(e.matchWholeWords), Boolean(e.caseSensitive)));
+      if (hit && passesSecondary(corpus, e)) {
+        matchedUids.add(e.uid);
+        reasons[e.uid] = 'Özyineleme Tur ' + pass + ' ("' + hit + '")';
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  const active = entries.filter((e) => matchedUids.has(e.uid)).sort((a, b) => (Number(a.order) || 100) - (Number(b.order) || 100));
+  const totalTokens = active.reduce((acc, e) => acc + loreEstTokens(e.content), 0);
+  return { active, reasons, totalTokens };
+}
+
+function downloadJsonFile(filename, dataObj) {
+  const blob = new Blob([JSON.stringify(dataObj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function renderLore() {
+  const root = document.getElementById('tab-lore');
+  const data = state.loreData;
+  if (!data) {
+    root.innerHTML = '<div class="panel muted">Lore veritabanı yükleniyor... <button type="button" id="btnReloadLoreInit">Yenile</button></div>';
+    document.getElementById('btnReloadLoreInit')?.addEventListener('click', async () => { await loadLoreData(); renderLore(); });
+    return;
+  }
+  const stInfo = data.stWorldsInfo || {};
+  const activeBooks = Array.isArray(stInfo.activeGlobalWorlds) ? stInfo.activeGlobalWorlds : [];
+  const guides = data.guides || [];
+  const projects = data.projects || [];
+  const library = data.library || [];
+  const lmModels = data.lmModels || [];
+
+  let html = '<div class="panel"><div class="row" style="justify-content:space-between;">' +
+    '<div><strong>Sınırsız Omnibus Lore Stüdyo &amp; SillyTavern World Info</strong>' +
+    '<div class="muted">Çıktı limiti olmadan çok bölümlü evren ansiklopedisi üretin, SillyTavern World Info JSON&#39;una derleyin ve tek tıkla <span class="mono">globalSelect</span> olarak aktif edin.</div></div>' +
+    '<div class="row">' +
+      '<span class="tag ' + (activeBooks.length ? 'ok' : 'warn') + '">ST Aktif: ' + (activeBooks.length ? esc(activeBooks.join(', ')) : 'Yok') + '</span>' +
+      '<button type="button" id="btnRefreshLore">Lore Verisini Yenile</button>' +
+    '</div>' +
+  '</div></div>';
+
+  html += '<div class="subtabs">' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'forge' ? 'active' : '') + '" data-lsub="forge">1. Üretim Atölyesi (' + projects.length + ')</button>' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'inspector' ? 'active' : '') + '" data-lsub="inspector">2. ST Girdi Denetleyici &amp; Test</button>' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'library' ? 'active' : '') + '" data-lsub="library">3. Lore Kütüphanesi (' + library.length + ')</button>' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'guide' ? 'active' : '') + '" data-lsub="guide">4. Sistem Rehberi (' + guides.length + ')</button>' +
+  '</div>';
+
+  if (state.loreStatus) {
+    html += '<div class="alert info">' + esc(state.loreStatus) + '</div>';
+  }
+
+  if (state.loreSubtab === 'forge') {
+    const proj = projects.find((p) => p.id === state.loreProjectId) || null;
+    const part = proj?.parts?.[state.lorePartIndex] || proj?.parts?.[0] || null;
+    const totalWords = (proj?.parts || []).reduce((acc, p) => acc + loreWordCount(p.content), 0);
+    const doneCount = (proj?.parts || []).filter((p) => p.content && p.content.trim().length > 40).length;
+
+    html += '<div class="panel"><details ' + (!proj ? 'open' : '') + '><summary>+ Yeni Evren / Lore Projesi Başlat</summary>' +
+      '<div class="grid2" style="margin-top:8px;">' +
+        '<div><label>Evren / Lorebook Adı</label><input type="text" id="newLoreTitle" placeholder="Örn: Eldoria Gölgeleri" /></div>' +
+        '<div><label>Sistem Rehberi Şablonu</label><select id="newLoreGuide">' +
+          guides.map((g) => '<option value="' + esc(g.id) + '"' + (g.id === state.loreGuideId ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('') +
+        '</select></div>' +
+      '</div>' +
+      '<div style="margin-top:8px;"><label>Giriş Cümlesi / Çekirdek Fikir (Seed Prompt)</label>' +
+        '<textarea id="newLoreSeed" style="min-height:85px;" placeholder="Tek cümle veya uzun bir konsept yazın. Örn: Büyünün kan ve borçla ödendiği, yarı insan loncalarının yasak zindanları yağmaladığı karanlık feodal evren..."></textarea></div>' +
+      '<div class="row" style="margin-top:8px;">' +
+        '<button type="button" class="primary" id="btnCreateLoreProject" ' + (state.loreRunning ? 'disabled' : '') + '>Projeyi Oluştur &amp; 10 Bölümlük Plan Çıkar</button>' +
+        '<button type="button" id="btnCreateLoreProjectFast" ' + (state.loreRunning ? 'disabled' : '') + '>Hızlı Oluştur (Ön Plan Atla)</button>' +
+      '</div>' +
+    '</details></div>';
+
+    if (proj) {
+      html += '<div class="panel"><div class="row" style="justify-content:space-between;">' +
+        '<div class="row">' +
+          '<select id="selLoreProject" style="width:auto;min-width:210px;">' +
+            projects.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === proj.id ? ' selected' : '') + '>' + esc(p.title) + ' (' + (p.parts || []).filter((x) => x.content).length + '/' + (p.parts || []).length + ')</option>').join('') +
+          '</select>' +
+          '<select id="selLoreLmModel" style="width:auto;min-width:190px;">' +
+            (lmModels.length ? lmModels.map((m) => '<option value="' + esc(m) + '"' + (m === state.loreLmModel ? ' selected' : '') + '>LM: ' + esc(m) + '</option>').join('') : '<option value="">LM Studio (Aktif Model)</option>') +
+          '</select>' +
+          '<select id="selLoreMode" style="width:auto;">' +
+            '<option value="step"' + (state.loreMode === 'step' ? ' selected' : '') + '>Adım Adım Onay Modu</option>' +
+            '<option value="auto"' + (state.loreMode === 'auto' ? ' selected' : '') + '>Tam Otomatik (Tüm Bölümler)</option>' +
+          '</select>' +
+        '</div>' +
+        '<div class="row">' +
+          '<span class="tag ok">' + doneCount + '/' + (proj.parts?.length || 0) + ' Bölüm · ~' + totalWords + ' kelime</span>' +
+          (state.loreRunning
+            ? '<button type="button" class="danger" id="btnStopLoreRun">Duraklat</button>'
+            : '<button type="button" class="primary" id="btnRunAllParts">Kalan Tüm Bölümleri Üret</button>') +
+          '<button type="button" id="btnCompileLoreLlm" ' + (state.loreRunning || !doneCount ? 'disabled' : '') + '>ST Lorebook Derle (LLM)</button>' +
+          '<button type="button" id="btnCompileLoreFast" ' + (state.loreRunning || !doneCount ? 'disabled' : '') + '>Hızlı Derle</button>' +
+          '<button type="button" class="danger" id="btnDeleteLoreProject" ' + (state.loreRunning ? 'disabled' : '') + '>Projeyi Sil</button>' +
+        '</div>' +
+      '</div>' +
+      '<details style="margin-top:8px;"><summary>Tutarlılık Çapası (Continuity Anchor) &amp; Giriş Cümlesi</summary>' +
+        '<div class="grid2" style="margin-top:8px;">' +
+          '<div><label>Giriş Cümlesi</label><textarea id="editProjSeed">' + esc(proj.seedPrompt || '') + '</textarea></div>' +
+          '<div><label>Tutarlılık Çapası (İsimler, Kurallar, Tarihçe)</label><textarea id="editProjAnchor">' + esc(proj.continuityAnchor || '') + '</textarea></div>' +
+        '</div>' +
+        '<div style="margin-top:6px;"><button type="button" id="btnSaveProjMeta">Proje Bilgilerini Kaydet</button></div>' +
+      '</details></div>';
+
+      html += '<div style="display:grid;gap:10px;grid-template-columns:270px 1fr;align-items:start;">' +
+        '<div class="panel" style="padding:8px;">' +
+          '<label style="margin:4px 4px 8px;">Bölüm Haritası (' + (proj.parts?.length || 0) + ')</label>' +
+          (proj.parts || []).map((p, idx) => {
+            const active = idx === state.lorePartIndex;
+            const stTag = p.status === 'approved' ? '<span class="tag ok">Onaylı</span>' : (p.content ? '<span class="tag warn">Taslak</span>' : '<span class="tag">Bekliyor</span>');
+            return '<div class="outfit-row ' + (active ? 'active' : '') + '" data-pidx="' + idx + '" style="margin-bottom:6px;cursor:pointer;flex-direction:column;gap:4px;">' +
+              '<div class="row" style="justify-content:space-between;width:100%;"><strong>' + esc(p.code || ('Bölüm ' + (idx + 1))) + '</strong>' + stTag + '</div>' +
+              '<div class="muted" style="font-size:11px;">' + esc(p.title) + '</div>' +
+              (p.content ? '<div class="muted" style="font-size:10px;">' + loreWordCount(p.content) + ' kelime</div>' : '') +
+            '</div>';
+          }).join('') +
+        '</div>' +
+        '<div class="panel">' +
+          (part ? (
+            '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+              '<div><strong>' + esc(part.code) + ' — ' + esc(part.title) + '</strong>' +
+              '<div class="muted">' + loreWordCount(part.content) + ' kelime · ~' + loreEstTokens(part.content) + ' token · Durum: ' + esc(part.status || 'pending') + '</div></div>' +
+              '<div class="row">' +
+                '<button type="button" class="primary" id="btnGenThisPart" ' + (state.loreRunning ? 'disabled' : '') + '>' + (part.content ? 'Yeniden Üret' : 'Bu Bölümü Üret') + '</button>' +
+                '<button type="button" id="btnExpandThisPart" ' + (state.loreRunning || !part.content ? 'disabled' : '') + '>2x Derinleştir</button>' +
+                '<button type="button" id="btnApproveNextPart" ' + (state.loreRunning || !part.content ? 'disabled' : '') + '>Onayla &amp; Sonraki</button>' +
+              '</div>' +
+            '</div>' +
+            '<div style="margin-bottom:8px;"><label>Bu Bölüm İçin Ek Yönlendirme (İsteğe Bağlı)</label>' +
+              '<input type="text" id="inPartCustomNote" placeholder="Örn: Yeraltı köle ticareti ve büyü bedelini ekstra ayrıntılandır..." /></div>' +
+            '<label>Bölüm İçeriği (Serbestçe Düzenleyebilirsiniz)</label>' +
+            '<textarea id="txtPartContent" style="min-height:380px;line-height:1.5;">' + esc(part.content || '') + '</textarea>' +
+            '<div class="row" style="margin-top:8px;justify-content:space-between;">' +
+              '<span class="muted">Çıktı uzunluk limiti kapalıdır; her bölüm bağımsız tam kapasiteyle üretilir.</span>' +
+              '<button type="button" id="btnSavePartText">Metni Kaydet</button>' +
+            '</div>'
+          ) : '<div class="muted">Bölüm seçin.</div>') +
+        '</div>' +
+      '</div>';
+    } else {
+      html += '<div class="panel muted">Henüz Lore projesi yok. Yukarıdan giriş cümlesini yazıp yeni proje oluşturun.</div>';
+    }
+  } else if (state.loreSubtab === 'inspector') {
+    const book = library.find((b) => b.id === state.loreBookId) || library[0] || null;
+    if (!book) {
+      html += '<div class="panel muted">Kütüphanede henüz derlenmiş SillyTavern Lorebook yok. Önce Üretim Atölyesinde lore üretip derleyin veya Kütüphaneden JSON içe aktarın.</div>';
+    } else {
+      const entriesArr = Object.values(book.worldInfo?.entries || {}).sort((a, b) => (Number(a.order) || 100) - (Number(b.order) || 100));
+      const q = state.loreSearch.trim().toLowerCase();
+      const filtered = q
+        ? entriesArr.filter((e) => (e.comment || '').toLowerCase().includes(q) || (e.key || []).join(' ').toLowerCase().includes(q) || (e.content || '').toLowerCase().includes(q))
+        : entriesArr;
+      let curEntry = entriesArr.find((e) => String(e.uid) === String(state.loreEntryUid)) || filtered[0] || entriesArr[0] || null;
+      if (curEntry) state.loreEntryUid = curEntry.uid;
+      const isActive = activeBooks.includes(book.fileBaseName || book.name);
+
+      html += '<div class="panel"><div class="row" style="justify-content:space-between;">' +
+        '<div class="row">' +
+          '<select id="selInspBook" style="width:auto;min-width:220px;">' +
+            library.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === book.id ? ' selected' : '') + '>' + esc(b.name) + ' (' + Object.keys(b.worldInfo?.entries || {}).length + ' girdi)</option>').join('') +
+          '</select>' +
+          (isActive ? '<span class="tag ok">ST&#39;de Aktif</span>' : '<span class="tag">Pasif</span>') +
+        '</div>' +
+        '<div class="row">' +
+          '<button type="button" class="primary" id="btnInspActivate">SillyTavern&#39;da Tek Tıkla Aktif Et</button>' +
+          '<button type="button" id="btnInspAddEntry">+ Yeni Girdi</button>' +
+          '<button type="button" id="btnInspExportJson">JSON İndir</button>' +
+          '<button type="button" id="btnInspSaveBook">Kitabı Kaydet</button>' +
+        '</div>' +
+      '</div></div>';
+
+      html += '<div style="display:grid;gap:10px;grid-template-columns:280px 1fr;align-items:start;">' +
+        '<div class="panel" style="padding:8px;">' +
+          '<input type="text" id="inInspSearch" value="' + esc(state.loreSearch) + '" placeholder="Girdi / anahtar ara..." style="margin-bottom:8px;" />' +
+          '<div style="max-height:540px;overflow-y:auto;">' +
+            filtered.map((e) => {
+              const sel = curEntry && String(curEntry.uid) === String(e.uid);
+              return '<div class="outfit-row ' + (sel ? 'active' : '') + '" data-euid="' + esc(e.uid) + '" style="margin-bottom:5px;cursor:pointer;flex-direction:column;gap:3px;">' +
+                '<div class="row" style="justify-content:space-between;width:100%;"><strong>' + esc(e.comment || ('Girdi #' + e.uid)) + '</strong>' +
+                  (e.constant ? '<span class="tag ok">Sabit</span>' : '<span class="tag">O:' + esc(e.order) + '</span>') +
+                '</div>' +
+                '<div class="muted" style="font-size:11px;word-break:break-word;">' + esc((e.key || []).slice(0, 5).join(', ') || '(Anahtarsız)') + '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="panel">' +
+          (curEntry ? (
+            '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+              '<strong>Girdi #' + esc(curEntry.uid) + ' Düzenleyici</strong>' +
+              '<button type="button" class="danger" id="btnInspDelEntry">Bu Girdiyi Sil</button>' +
+            '</div>' +
+            '<div class="grid2">' +
+              '<div><label>Başlık (comment)</label><input type="text" id="efComment" value="' + esc(curEntry.comment || '') + '" /></div>' +
+              '<div><label>Sıra (order) / Derinlik (depth)</label><div class="row"><input type="number" id="efOrder" value="' + esc(curEntry.order ?? 100) + '" style="width:90px;" /><input type="number" id="efDepth" value="' + esc(curEntry.depth ?? 4) + '" style="width:80px;" /></div></div>' +
+              '<div><label>Birincil Anahtarlar (key · virgülle, Türkçe kök önerilir)</label><input type="text" id="efKeys" value="' + esc((curEntry.key || []).join(', ')) + '" /></div>' +
+              '<div><label>İkincil Anahtarlar (keysecondary)</label><input type="text" id="efKeys2" value="' + esc((curEntry.keysecondary || []).join(', ')) + '" /></div>' +
+              '<div><label>Enjeksiyon Konumu (position 0-7)</label><select id="efPosition">' +
+                ST_POSITIONS.map(([v, lbl]) => '<option value="' + v + '"' + (Number(curEntry.position) === v ? ' selected' : '') + '>' + esc(lbl) + '</option>').join('') +
+              '</select></div>' +
+              '<div><label>Seçici Mantık (selectiveLogic)</label><select id="efSelLogic">' +
+                ST_SELECTIVE_LOGIC.map(([v, lbl]) => '<option value="' + v + '"' + (Number(curEntry.selectiveLogic) === v ? ' selected' : '') + '>' + esc(lbl) + '</option>').join('') +
+              '</select></div>' +
+              '<div><label>Sticky / Cooldown / Olasılık (%)</label><div class="row">' +
+                '<input type="number" id="efSticky" value="' + esc(curEntry.sticky ?? 0) + '" style="width:70px;" title="Sticky" />' +
+                '<input type="number" id="efCooldown" value="' + esc(curEntry.cooldown ?? 0) + '" style="width:70px;" title="Cooldown" />' +
+                '<input type="number" id="efProb" value="' + esc(curEntry.probability ?? 100) + '" style="width:70px;" title="Probability" />' +
+              '</div></div>' +
+              '<div><label>Rol (@Depth Role)</label><select id="efRole">' +
+                '<option value="0"' + (Number(curEntry.role) === 0 ? ' selected' : '') + '>0 · System</option>' +
+                '<option value="1"' + (Number(curEntry.role) === 1 ? ' selected' : '') + '>1 · User</option>' +
+                '<option value="2"' + (Number(curEntry.role) === 2 ? ' selected' : '') + '>2 · Assistant</option>' +
+              '</select></div>' +
+            '</div>' +
+            '<div class="row" style="margin:8px 0;">' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="efConstant" ' + (curEntry.constant ? 'checked' : '') + ' /> Sabit (Constant)</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="efDisable" ' + (curEntry.disable ? 'checked' : '') + ' /> Devre Dışı</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="efWhole" ' + (curEntry.matchWholeWords ? 'checked' : '') + ' /> Tam Kelime (Türkçede kapalı önerilir)</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="efExclRec" ' + (curEntry.excludeRecursion ? 'checked' : '') + ' /> Özyineleme Hariç</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="efPrevRec" ' + (curEntry.preventRecursion ? 'checked' : '') + ' /> Özyineleme Tetikleme</label>' +
+            '</div>' +
+            '<label>Girdi İçeriği (content · ~' + loreEstTokens(curEntry.content) + ' token)</label>' +
+            '<textarea id="efContent" style="min-height:220px;line-height:1.5;">' + esc(curEntry.content || '') + '</textarea>' +
+            '<div class="row" style="margin-top:8px;"><button type="button" class="primary" id="btnApplyEntryEdit">Girdiyi Güncelle &amp; Kaydet</button></div>'
+          ) : '<div class="muted">Girdi bulunamadı.</div>') +
+          '<hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />' +
+          '<strong>Canlı Tetikleme Simülatörü (Türkçe Kök + Özyineleme)</strong>' +
+          '<div class="row" style="margin-top:6px;">' +
+            '<input type="text" id="inLoreTestText" value="' + esc(state.loreTestText) + '" placeholder="Örnek RP mesajı yazın (örn: Prensesin mühürlü kılıcıyla zindana indik)..." style="flex:1;" />' +
+            '<button type="button" class="primary" id="btnRunLoreSim">Test Et</button>' +
+          '</div>' +
+          (state.loreSimResult ? (
+            '<div style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;background:rgba(11,14,20,0.6);">' +
+              '<div class="muted" style="margin-bottom:6px;">Tetiklenen: <strong>' + state.loreSimResult.active.length + '</strong> girdi · Toplam ~<strong>' + state.loreSimResult.totalTokens + '</strong> token</div>' +
+              state.loreSimResult.active.map((e) => '<div style="margin-bottom:3px;"><span class="tag ok">' + esc(state.loreSimResult.reasons[e.uid]) + '</span> <strong>' + esc(e.comment) + '</strong> <span class="muted">(~' + loreEstTokens(e.content) + ' tok)</span></div>').join('') +
+            '</div>'
+          ) : '') +
+        '</div>' +
+      '</div>';
+    }
+  } else if (state.loreSubtab === 'library') {
+    html += '<div class="panel"><div class="row" style="justify-content:space-between;">' +
+      '<div><strong>SillyTavern Lore Kütüphanesi</strong>' +
+      '<div class="muted">ST Worlds klasörü: <span class="mono">' + esc(stInfo.worldsDir || 'Bulunamadı') + '</span></div></div>' +
+      '<div class="row">' +
+        '<input type="file" id="inImportLoreJson" accept=".json" style="display:none;" />' +
+        '<button type="button" id="btnImportLoreJson">JSON Lorebook İçe Aktar</button>' +
+      '</div>' +
+    '</div></div>';
+
+    if (!library.length) {
+      html += '<div class="panel muted">Kütüphane boş. Üretim Atölyesinden yeni bir evren derleyin veya ST World Info JSON dosyası yükleyin.</div>';
+    } else {
+      html += '<div class="grid">';
+      for (const b of library) {
+        const entryCount = Object.keys(b.worldInfo?.entries || {}).length;
+        const tokCount = Object.values(b.worldInfo?.entries || {}).reduce((acc, e) => acc + loreEstTokens(e.content), 0);
+        const bookKey = b.fileBaseName || b.name;
+        const active = activeBooks.includes(bookKey) || b.isActiveInST;
+        html += '<div class="card">' +
+          '<div class="row" style="justify-content:space-between;">' +
+            '<strong>' + esc(b.name) + '</strong>' +
+            (active ? '<span class="tag ok">ST Aktif</span>' : '<span class="tag">Hazır</span>') +
+          '</div>' +
+          '<div class="muted">' + entryCount + ' girdi · ~' + tokCount + ' token · ' + (b.externalFromST ? 'ST worlds/ klasöründen' : 'Lore Stüdyo') + '</div>' +
+          (b.description ? '<div class="muted" style="font-size:11px;">' + esc(b.description).slice(0, 140) + '</div>' : '') +
+          '<div class="row">' +
+            '<button type="button" class="primary btnLibActExcl" data-bid="' + esc(b.id) + '">Tek Tıkla Aktif Et</button>' +
+            (active
+              ? '<button type="button" class="btnLibDeact" data-bid="' + esc(b.id) + '">Devre Dışı Bırak</button>'
+              : '<button type="button" class="btnLibActAdd" data-bid="' + esc(b.id) + '">Aktife Ekle</button>') +
+          '</div>' +
+          '<div class="row">' +
+            '<button type="button" class="btnLibInspect" data-bid="' + esc(b.id) + '">Girdileri İncele</button>' +
+            '<button type="button" class="btnLibExport" data-bid="' + esc(b.id) + '">JSON İndir</button>' +
+            (!b.externalFromST ? '<button type="button" class="danger btnLibDel" data-bid="' + esc(b.id) + '">Sil</button>' : '') +
+          '</div>' +
+        '</div>';
+      }
+      html += '</div>';
+    }
+  } else {
+    const guide = guides.find((g) => g.id === state.loreGuideId) || guides[0] || null;
+    const detected = guide ? parseLoreGuideSectionsLocal(guide.content) : [];
+    html += '<div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+      '<div class="row">' +
+        '<select id="selLoreGuide" style="width:auto;min-width:240px;">' +
+          guides.map((g) => '<option value="' + esc(g.id) + '"' + (guide && g.id === guide.id ? ' selected' : '') + '>' + esc(g.name) + (g.isDefault ? ' (Varsayılan)' : '') + '</option>').join('') +
+        '</select>' +
+        '<span class="tag ok">' + detected.length + ' Bölüm Algılandı</span>' +
+      '</div>' +
+      '<div class="row">' +
+        '<input type="file" id="inImportGuideTxt" accept=".txt,.md" style="display:none;" />' +
+        '<button type="button" id="btnImportGuideTxt">.txt / .md Yükle</button>' +
+        '<button type="button" id="btnResetDefaultGuide">Varsayılana Sıfırla</button>' +
+        '<button type="button" id="btnSaveGuideAsNew">Yeni Şablon Olarak Kaydet</button>' +
+        '<button type="button" class="primary" id="btnSaveGuide">Rehberi Kaydet</button>' +
+        (guide && !guide.isDefault ? '<button type="button" class="danger" id="btnDelGuide">Sil</button>' : '') +
+      '</div>' +
+    '</div>' +
+    '<div style="margin-bottom:8px;"><label>Şablon Adı</label><input type="text" id="inGuideName" value="' + esc(guide?.name || '') + '" /></div>' +
+    '<label>Lore Üretim Sistem Rehberi (BÖLÜM 1:, BÖLÜM 2:... başlıkları otomatik olarak ayrı üretim adımlarına bölünür)</label>' +
+    '<textarea id="txtGuideContent" style="min-height:420px;line-height:1.5;">' + esc(guide?.content || '') + '</textarea>' +
+    '</div>';
+  }
+
+  root.innerHTML = html;
+  bindLoreEvents();
+}
+
+function bindLoreEvents() {
+  document.querySelectorAll('[data-lsub]').forEach((btn) => btn.addEventListener('click', () => {
+    state.loreSubtab = btn.dataset.lsub;
+    renderLore();
+  }));
+  document.getElementById('btnRefreshLore')?.addEventListener('click', async () => {
+    await loadLoreData();
+    renderLore();
+    toast('Lore veritabanı güncellendi.');
+  });
+
+  const data = state.loreData || {};
+  const projects = data.projects || [];
+  const library = data.library || [];
+  const guides = data.guides || [];
+
+  // ---- FORGE EVENTS ----
+  const createProj = async (withOutline) => {
+    const title = document.getElementById('newLoreTitle')?.value.trim();
+    const seedPrompt = document.getElementById('newLoreSeed')?.value.trim();
+    const guideId = document.getElementById('newLoreGuide')?.value || state.loreGuideId;
+    if (!title || !seedPrompt) return toast('Evren adı ve giriş cümlesi zorunludur.');
+    state.loreRunning = true;
+    state.loreStatus = withOutline ? 'Proje oluşturuluyor ve LM Studio ile 10 bölümlük tutarlılık planı çıkarılıyor...' : 'Proje oluşturuluyor...';
+    renderLore();
+    try {
+      const created = await api('/v1/lore/projects', {
+        method: 'POST',
+        body: JSON.stringify({ title, seedPrompt, guideId, model: state.loreLmModel }),
+      });
+      const proj = created.project;
+      if (withOutline && proj?.id) {
+        await api('/v1/lore/generate-outline', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: proj.id, model: state.loreLmModel }),
+        });
+      }
+      await loadLoreData();
+      state.loreProjectId = proj.id;
+      state.lorePartIndex = 0;
+      state.loreStatus = '';
+      toast('Lore projesi hazır: ' + title);
+    } catch (e) {
+      state.loreStatus = 'Hata: ' + e.message;
+      toast('Proje oluşturma hatası: ' + e.message, 5000);
+    } finally {
+      state.loreRunning = false;
+      renderLore();
+    }
+  };
+  document.getElementById('btnCreateLoreProject')?.addEventListener('click', () => createProj(true));
+  document.getElementById('btnCreateLoreProjectFast')?.addEventListener('click', () => createProj(false));
+
+  document.getElementById('selLoreProject')?.addEventListener('change', (e) => {
+    state.loreProjectId = e.target.value;
+    state.lorePartIndex = 0;
+    renderLore();
+  });
+  document.getElementById('selLoreLmModel')?.addEventListener('change', (e) => { state.loreLmModel = e.target.value; });
+  document.getElementById('selLoreMode')?.addEventListener('change', (e) => { state.loreMode = e.target.value; });
+  document.querySelectorAll('[data-pidx]').forEach((el) => el.addEventListener('click', () => {
+    state.lorePartIndex = Number(el.dataset.pidx) || 0;
+    renderLore();
+  }));
+
+  const activeProj = projects.find((p) => p.id === state.loreProjectId);
+  document.getElementById('btnSaveProjMeta')?.addEventListener('click', async () => {
+    if (!activeProj) return;
+    activeProj.seedPrompt = document.getElementById('editProjSeed')?.value || activeProj.seedPrompt;
+    activeProj.continuityAnchor = document.getElementById('editProjAnchor')?.value || '';
+    await api('/v1/lore/projects', { method: 'POST', body: JSON.stringify(activeProj) });
+    await loadLoreData();
+    toast('Proje bilgileri kaydedildi.');
+    renderLore();
+  });
+
+  document.getElementById('btnDeleteLoreProject')?.addEventListener('click', async () => {
+    if (!activeProj) return;
+    await api('/v1/lore/projects/' + encodeURIComponent(activeProj.id), { method: 'DELETE' });
+    state.loreProjectId = '';
+    await loadLoreData();
+    toast('Proje silindi.');
+    renderLore();
+  });
+
+  document.getElementById('btnSavePartText')?.addEventListener('click', async () => {
+    if (!activeProj) return;
+    const part = activeProj.parts?.[state.lorePartIndex];
+    if (!part) return;
+    part.content = document.getElementById('txtPartContent')?.value || '';
+    if (part.content.trim() && part.status === 'pending') part.status = 'draft';
+    await api('/v1/lore/projects', { method: 'POST', body: JSON.stringify(activeProj) });
+    await loadLoreData();
+    toast(part.code + ' kaydedildi.');
+    renderLore();
+  });
+
+  const generateSinglePart = async (partIdx, expand = false) => {
+    if (!activeProj) return;
+    const customInstruction = document.getElementById('inPartCustomNote')?.value.trim() || '';
+    state.loreRunning = true;
+    state.loreStatus = (activeProj.parts?.[partIdx]?.code || ('Bölüm ' + (partIdx + 1))) + (expand ? ' 2x derinleştiriliyor (çıktı limitsiz)...' : ' üretiliyor (çıktı limitsiz, lütfen bekleyin)...');
+    renderLore();
+    try {
+      await api('/v1/lore/generate-part', {
+        method: 'POST',
+        body: JSON.stringify({ projectId: activeProj.id, partIndex: partIdx, expand, customInstruction, model: state.loreLmModel }),
+      });
+      await loadLoreData();
+      state.loreStatus = '';
+      toast((activeProj.parts?.[partIdx]?.code || 'Bölüm') + ' tamamlandı.');
+    } catch (e) {
+      state.loreStatus = 'Üretim hatası: ' + e.message;
+      toast('Üretim hatası: ' + e.message, 6000);
+    } finally {
+      state.loreRunning = false;
+      renderLore();
+    }
+  };
+
+  document.getElementById('btnGenThisPart')?.addEventListener('click', () => generateSinglePart(state.lorePartIndex, false));
+  document.getElementById('btnExpandThisPart')?.addEventListener('click', () => generateSinglePart(state.lorePartIndex, true));
+  document.getElementById('btnApproveNextPart')?.addEventListener('click', async () => {
+    if (!activeProj) return;
+    const part = activeProj.parts?.[state.lorePartIndex];
+    if (!part) return;
+    part.content = document.getElementById('txtPartContent')?.value || part.content;
+    part.status = 'approved';
+    await api('/v1/lore/projects', { method: 'POST', body: JSON.stringify(activeProj) });
+    await loadLoreData();
+    if (state.lorePartIndex + 1 < (activeProj.parts?.length || 0)) {
+      state.lorePartIndex += 1;
+      if (state.loreMode === 'auto' && !activeProj.parts[state.lorePartIndex]?.content) {
+        return generateSinglePart(state.lorePartIndex, false);
+      }
+    }
+    toast('Bölüm onaylandı.');
+    renderLore();
+  });
+
+  document.getElementById('btnStopLoreRun')?.addEventListener('click', () => {
+    state.loreStopFlag = true;
+    state.loreStatus = 'Mevcut bölüm bitince duraklatılacak...';
+    renderLore();
+  });
+
+  document.getElementById('btnRunAllParts')?.addEventListener('click', async () => {
+    if (!activeProj) return;
+    state.loreRunning = true;
+    state.loreStopFlag = false;
+    try {
+      for (let i = 0; i < (activeProj.parts?.length || 0); i++) {
+        if (state.loreStopFlag) break;
+        const freshProj = (state.loreData?.projects || []).find((p) => p.id === activeProj.id);
+        if (freshProj?.parts?.[i]?.content && freshProj.parts[i].content.trim().length > 60) continue;
+        state.lorePartIndex = i;
+        state.loreStatus = 'Otomatik Üretim (' + (i + 1) + '/' + activeProj.parts.length + '): ' + (activeProj.parts[i]?.title || '') + ' yazılıyor...';
+        renderLore();
+        await api('/v1/lore/generate-part', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: activeProj.id, partIndex: i, model: state.loreLmModel }),
+        });
+        await loadLoreData();
+      }
+      state.loreStatus = '';
+      toast(state.loreStopFlag ? 'Otomatik üretim duraklatıldı.' : 'Tüm bölümler üretildi! Şimdi ST Lorebook olarak derleyebilirsiniz.');
+    } catch (e) {
+      state.loreStatus = 'Hata: ' + e.message;
+      toast('Otomatik üretim hatası: ' + e.message, 6000);
+    } finally {
+      state.loreRunning = false;
+      state.loreStopFlag = false;
+      renderLore();
+    }
+  });
+
+  const compileProject = async (useLlm) => {
+    if (!activeProj) return;
+    state.loreRunning = true;
+    state.loreStatus = useLlm ? 'Bölümler LM Studio ile SillyTavern World Info girdilerine ayrıştırılıyor...' : 'Bölümler hızlı deterministik derleyici ile SillyTavern Lorebook JSON&#39;una dönüştürülüyor...';
+    renderLore();
+    try {
+      const res = await api('/v1/lore/compile', {
+        method: 'POST',
+        body: JSON.stringify({ projectId: activeProj.id, useLlm, model: state.loreLmModel }),
+      });
+      await loadLoreData();
+      if (res.book?.id) {
+        state.loreBookId = res.book.id;
+        state.loreEntryUid = null;
+        state.loreSubtab = 'inspector';
+      }
+      state.loreStatus = '';
+      toast('Lorebook derlendi (' + (res.entryCount || 0) + ' girdi). Denetleyicide açıldı.');
+    } catch (e) {
+      state.loreStatus = 'Derleme hatası: ' + e.message;
+      toast('Derleme hatası: ' + e.message, 6000);
+    } finally {
+      state.loreRunning = false;
+      renderLore();
+    }
+  };
+  document.getElementById('btnCompileLoreLlm')?.addEventListener('click', () => compileProject(true));
+  document.getElementById('btnCompileLoreFast')?.addEventListener('click', () => compileProject(false));
+
+  // ---- INSPECTOR EVENTS ----
+  const activeBook = library.find((b) => b.id === state.loreBookId) || library[0] || null;
+  document.getElementById('selInspBook')?.addEventListener('change', (e) => {
+    state.loreBookId = e.target.value;
+    state.loreEntryUid = null;
+    state.loreSimResult = null;
+    renderLore();
+  });
+  document.getElementById('inInspSearch')?.addEventListener('input', (e) => {
+    state.loreSearch = e.target.value;
+    renderLore();
+  });
+  document.querySelectorAll('[data-euid]').forEach((el) => el.addEventListener('click', () => {
+    state.loreEntryUid = el.dataset.euid;
+    renderLore();
+  }));
+  document.getElementById('btnInspExportJson')?.addEventListener('click', () => {
+    if (!activeBook) return;
+    downloadJsonFile((activeBook.fileBaseName || activeBook.name || 'lorebook') + '.json', activeBook.worldInfo || { entries: {} });
+  });
+  document.getElementById('btnInspActivate')?.addEventListener('click', async () => {
+    if (!activeBook) return;
+    try {
+      const res = await api('/v1/lore/activate', {
+        method: 'POST',
+        body: JSON.stringify({ bookId: activeBook.id, mode: 'exclusive' }),
+      });
+      await loadLoreData();
+      toast('SillyTavern aktif Lorebook ayarlandı: ' + (res.bookName || activeBook.name) + '. ST sayfasını yenileyin.');
+      renderLore();
+    } catch (e) { toast('Aktivasyon hatası: ' + e.message, 5000); }
+  });
+  document.getElementById('btnInspAddEntry')?.addEventListener('click', async () => {
+    if (!activeBook) return;
+    const entries = activeBook.worldInfo?.entries || {};
+    const nextUid = Math.max(-1, ...Object.values(entries).map((x) => Number(x.uid) || 0)) + 1;
+    entries[String(nextUid)] = {
+      uid: nextUid, key: ['yeni'], keysecondary: [], comment: 'Yeni Girdi #' + nextUid, content: '',
+      constant: false, selective: true, selectiveLogic: 0, order: 100, position: 1, disable: false,
+      excludeRecursion: false, preventRecursion: false, probability: 100, useProbability: true, depth: 4, role: 0, sticky: 0, cooldown: 0, matchWholeWords: false, caseSensitive: false,
+    };
+    activeBook.worldInfo = { ...(activeBook.worldInfo || {}), entries };
+    await api('/v1/lore/library', { method: 'POST', body: JSON.stringify(activeBook) });
+    await loadLoreData();
+    state.loreEntryUid = nextUid;
+    toast('Yeni girdi eklendi.');
+    renderLore();
+  });
+  document.getElementById('btnInspDelEntry')?.addEventListener('click', async () => {
+    if (!activeBook || state.loreEntryUid === null) return;
+    const entries = { ...(activeBook.worldInfo?.entries || {}) };
+    for (const k of Object.keys(entries)) {
+      if (String(entries[k]?.uid) === String(state.loreEntryUid)) delete entries[k];
+    }
+    activeBook.worldInfo = { ...(activeBook.worldInfo || {}), entries };
+    await api('/v1/lore/library', { method: 'POST', body: JSON.stringify(activeBook) });
+    await loadLoreData();
+    state.loreEntryUid = null;
+    toast('Girdi silindi.');
+    renderLore();
+  });
+  const saveCurrentEntry = async () => {
+    if (!activeBook || state.loreEntryUid === null) return;
+    const entries = { ...(activeBook.worldInfo?.entries || {}) };
+    const key = Object.keys(entries).find((k) => String(entries[k]?.uid) === String(state.loreEntryUid));
+    if (key) {
+      const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+      entries[key] = {
+        ...entries[key],
+        comment: document.getElementById('efComment')?.value.trim() || entries[key].comment,
+        order: Number(document.getElementById('efOrder')?.value || 100),
+        depth: Number(document.getElementById('efDepth')?.value || 4),
+        key: splitCsv(document.getElementById('efKeys')?.value),
+        keysecondary: splitCsv(document.getElementById('efKeys2')?.value),
+        position: Number(document.getElementById('efPosition')?.value || 0),
+        selectiveLogic: Number(document.getElementById('efSelLogic')?.value || 0),
+        sticky: Number(document.getElementById('efSticky')?.value || 0),
+        cooldown: Number(document.getElementById('efCooldown')?.value || 0),
+        probability: Number(document.getElementById('efProb')?.value || 100),
+        role: Number(document.getElementById('efRole')?.value || 0),
+        constant: Boolean(document.getElementById('efConstant')?.checked),
+        disable: Boolean(document.getElementById('efDisable')?.checked),
+        matchWholeWords: Boolean(document.getElementById('efWhole')?.checked),
+        excludeRecursion: Boolean(document.getElementById('efExclRec')?.checked),
+        preventRecursion: Boolean(document.getElementById('efPrevRec')?.checked),
+        content: document.getElementById('efContent')?.value || '',
+      };
+      activeBook.worldInfo = { ...(activeBook.worldInfo || {}), entries };
+    }
+    await api('/v1/lore/library', { method: 'POST', body: JSON.stringify(activeBook) });
+    await loadLoreData();
+    toast('Lorebook kaydedildi.');
+    renderLore();
+  };
+  document.getElementById('btnApplyEntryEdit')?.addEventListener('click', saveCurrentEntry);
+  document.getElementById('btnInspSaveBook')?.addEventListener('click', saveCurrentEntry);
+  document.getElementById('btnRunLoreSim')?.addEventListener('click', () => {
+    if (!activeBook) return;
+    state.loreTestText = document.getElementById('inLoreTestText')?.value || '';
+    state.loreSimResult = simulateSTTriggersLocal(activeBook.worldInfo?.entries || {}, state.loreTestText);
+    renderLore();
+  });
+
+  // ---- LIBRARY EVENTS ----
+  const runActivate = async (bookId, mode) => {
+    try {
+      const res = await api('/v1/lore/activate', { method: 'POST', body: JSON.stringify({ bookId, mode }) });
+      await loadLoreData();
+      toast(mode === 'remove' ? 'Lorebook aktif listeden çıkarıldı.' : ('SillyTavern aktif edildi: ' + (res.bookName || '') + '. ST sekmesini yenileyin.'));
+      renderLore();
+    } catch (e) { toast('İşlem hatası: ' + e.message, 5000); }
+  };
+  document.querySelectorAll('.btnLibActExcl').forEach((b) => b.addEventListener('click', () => runActivate(b.dataset.bid, 'exclusive')));
+  document.querySelectorAll('.btnLibActAdd').forEach((b) => b.addEventListener('click', () => runActivate(b.dataset.bid, 'add')));
+  document.querySelectorAll('.btnLibDeact').forEach((b) => b.addEventListener('click', () => runActivate(b.dataset.bid, 'remove')));
+  document.querySelectorAll('.btnLibInspect').forEach((b) => b.addEventListener('click', () => {
+    state.loreBookId = b.dataset.bid;
+    state.loreEntryUid = null;
+    state.loreSubtab = 'inspector';
+    renderLore();
+  }));
+  document.querySelectorAll('.btnLibExport').forEach((b) => b.addEventListener('click', () => {
+    const book = library.find((x) => x.id === b.dataset.bid);
+    if (book) downloadJsonFile((book.fileBaseName || book.name || 'lorebook') + '.json', book.worldInfo || { entries: {} });
+  }));
+  document.querySelectorAll('.btnLibDel').forEach((b) => b.addEventListener('click', async () => {
+    await api('/v1/lore/library/' + encodeURIComponent(b.dataset.bid), { method: 'DELETE' });
+    await loadLoreData();
+    toast('Lorebook kütüphaneden silindi.');
+    renderLore();
+  }));
+  document.getElementById('btnImportLoreJson')?.addEventListener('click', () => document.getElementById('inImportLoreJson')?.click());
+  document.getElementById('inImportLoreJson')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const name = file.name.replace(/\\.json$/i, '');
+      await api('/v1/lore/library', { method: 'POST', body: JSON.stringify({ name, worldInfo: parsed }) });
+      await loadLoreData();
+      toast('İçe aktarıldı: ' + name);
+      renderLore();
+    } catch (err) { toast('JSON okuma hatası: ' + err.message, 5000); }
+  });
+
+  // ---- GUIDE EVENTS ----
+  const activeGuide = guides.find((g) => g.id === state.loreGuideId) || guides[0] || null;
+  document.getElementById('selLoreGuide')?.addEventListener('change', (e) => {
+    state.loreGuideId = e.target.value;
+    renderLore();
+  });
+  document.getElementById('btnSaveGuide')?.addEventListener('click', async () => {
+    if (!activeGuide) return;
+    const name = document.getElementById('inGuideName')?.value.trim() || activeGuide.name;
+    const content = document.getElementById('txtGuideContent')?.value || '';
+    await api('/v1/lore/guides', { method: 'POST', body: JSON.stringify({ id: activeGuide.id, name, content }) });
+    await loadLoreData();
+    toast('Sistem rehberi kaydedildi.');
+    renderLore();
+  });
+  document.getElementById('btnSaveGuideAsNew')?.addEventListener('click', async () => {
+    const name = (document.getElementById('inGuideName')?.value.trim() || 'Özel Rehber') + ' (Kopya)';
+    const content = document.getElementById('txtGuideContent')?.value || '';
+    const res = await api('/v1/lore/guides', { method: 'POST', body: JSON.stringify({ name, content }) });
+    await loadLoreData();
+    if (res.guide?.id) state.loreGuideId = res.guide.id;
+    toast('Yeni rehber şablonu oluşturuldu.');
+    renderLore();
+  });
+  document.getElementById('btnResetDefaultGuide')?.addEventListener('click', async () => {
+    await api('/v1/lore/guides', { method: 'POST', body: JSON.stringify({ resetDefault: true }) });
+    await loadLoreData();
+    state.loreGuideId = 'default_omnibus_v1';
+    toast('Varsayılan Omnibus Lore Rehberi geri yüklendi.');
+    renderLore();
+  });
+  document.getElementById('btnDelGuide')?.addEventListener('click', async () => {
+    if (!activeGuide || activeGuide.isDefault) return;
+    await api('/v1/lore/guides/' + encodeURIComponent(activeGuide.id), { method: 'DELETE' });
+    state.loreGuideId = 'default_omnibus_v1';
+    await loadLoreData();
+    toast('Şablon silindi.');
+    renderLore();
+  });
+  document.getElementById('btnImportGuideTxt')?.addEventListener('click', () => document.getElementById('inImportGuideTxt')?.click());
+  document.getElementById('inImportGuideTxt')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const txt = await file.text();
+    const ta = document.getElementById('txtGuideContent');
+    if (ta) ta.value = txt;
+    toast('Dosya yüklendi — kaydetmek için "Rehberi Kaydet" butonuna basın.');
   });
 }
 

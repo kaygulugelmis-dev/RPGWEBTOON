@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Webtoon RPG Orkestrator v7.0.1 (Krea 2) - Tek Tikla Kurulum
+title Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
 
 set "SRC_DIR=%~dp0"
 if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
@@ -37,7 +37,7 @@ set "BACKUP_DIR=%ST_ROOT%\_yedek_%TS%"
 
 echo.
 echo ============================================================
-echo   Webtoon RPG Orkestrator v7.0.1 (Krea 2) - Tek Tikla Kurulum
+echo   Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
 echo ============================================================
 echo Kaynak Klasor : "%SRC_DIR%"
 echo Hedef Klasor  : "%ST_ROOT%"
@@ -54,6 +54,7 @@ set /a FAILED=0
 
 call :InstallFile "sidecar-server.mjs" "sidecar\sidecar-server.mjs"
 call :InstallFile "sidecar-ui.mjs" "sidecar\sidecar-ui.mjs"
+call :InstallFile "lore-engine.mjs" "sidecar\lore-engine.mjs"
 call :InstallFile "launcher.mjs" "sidecar\launcher.mjs"
 call :InstallFile "launcher-host.cs" "sidecar\launcher-host.cs"
 call :InstallFile "merge-st-settings.mjs" "sidecar\merge-st-settings.mjs"
