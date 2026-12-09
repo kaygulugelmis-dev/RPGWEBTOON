@@ -512,12 +512,95 @@ const mergeRem = (ex, rems = []) => {
   return (ex || []).filter((it) => !rl.some((rem) => it.toLowerCase().includes(rem) || rem.includes(it.toLowerCase())));
 };
 
+const GARMENT_FAMILIES = [
+  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
+  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
+  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|bandeau)\b|s[üu]tyen|korse/i },
+  { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono)\b|elbise|entari/i },
+  { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?/i },
+  { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|underpants)\b|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r/i },
+  { key: 'footwear', re: /\b(?:boots?|shoes?|heels?|high\s*heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|flats?|sabatons?|greaves?|footwear)\b|bot(?:lar)?|ayakkab[ıi]|[çc]izme|topuklu|terlik|sandalet/i },
+  { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
+];
+
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat)\b/i;
+const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|corset|bustier|lingerie\s*top|bandeau)\b/i;
+const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|chaps|loincloth)\b/i;
+const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
+
+function mergeRemGarments(ex, rems) {
+  if (!rems?.length) return [...(ex || [])];
+  let cur = [...(ex || [])];
+  for (const rawRem of rems) {
+    const rem = normTxt(rawRem).toLowerCase();
+    if (!rem) continue;
+    const directMatched = cur.filter((it) => it.toLowerCase().includes(rem) || rem.includes(it.toLowerCase()));
+    if (directMatched.length) {
+      cur = cur.filter((it) => !directMatched.includes(it));
+      continue;
+    }
+    const matchedFams = GARMENT_FAMILIES.filter((f) => f.re.test(rem));
+    if (!matchedFams.length) continue;
+    const isBroadUpper = /\b(?:upper\s*(?:body|clothes|garment|wear)|topless|shirtless)\b|[üu]st[üu]n[üu]|[üu]sts[üu]z|[üu]st\s*[çc][ıi]plak/i.test(rem);
+    const isBroadLower = /\b(?:lower\s*(?:body|clothes|garment|wear)|bottomless|pantless)\b|alt[ıi]n[ıi]|alts[ıi]z|alt\s*[çc][ıi]plak/i.test(rem);
+    const famKeys = new Set(matchedFams.map((f) => f.key));
+    if (isBroadUpper) { famKeys.add('top'); famKeys.add('outer'); }
+    if (isBroadLower) { famKeys.add('lower'); famKeys.add('panties'); }
+    const famMatched = cur.filter((it) => GARMENT_FAMILIES.some((f) => famKeys.has(f.key) && f.re.test(it)));
+    if (famMatched.length) {
+      cur = cur.filter((it) => !famMatched.includes(it));
+    } else if (famKeys.has('top')) {
+      const outerFallback = cur.filter((it) => GARMENT_FAMILIES[0].re.test(it));
+      if (outerFallback.length) cur = cur.filter((it) => !outerFallback.includes(it));
+    }
+  }
+  return cur;
+}
+
+function inferRemovedGarmentsFromText(text) {
+  const s = String(text || '');
+  const found = [];
+  const add = (w) => { const c = normTxt(w).toLowerCase(); if (c && !found.includes(c)) found.push(c); };
+  const trRe = /(g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|elbise|bot(?:lar)?|ayakkab[ıi]|çizme|[çc]orap|[üu]st[üu]n[üu]|alt[ıi]n[ıi])[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])/gi;
+  let m;
+  while ((m = trRe.exec(s)) !== null) add(m[1]);
+  const enRe = /(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)[^\n.!?]{0,24}\b(shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|dress|gown|boots?|shoes?|socks?|stockings?|top|bottoms?)\b/gi;
+  while ((m = enRe.exec(s)) !== null) add(m[1]);
+  if (/\b(?:topless|shirtless)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(s) && !found.length) add('upper clothes');
+  if (/\b(?:bottomless|pantless)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(s) && !found.length) add('lower clothes');
+  return found;
+}
+
+function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = '') {
+  const clean = (pieces || []).map(normTxt).filter(Boolean);
+  const joined = clean.join(', ');
+  const condJoined = (conditionTags || []).map(normTxt).join(', ');
+  const hasUpperFull = UPPER_FULL_RE.test(joined);
+  const hasBra = BRA_RE.test(joined);
+  const hasLowerFull = LOWER_FULL_RE.test(joined);
+  const hasPanties = PANTIES_RE.test(joined);
+  const hasUpper = hasUpperFull || hasBra;
+  const hasLower = hasLowerFull || hasPanties;
+  const isFemale = String(genderTag || '').includes('girl');
+  const explicitTopless = /\b(?:topless|shirtless|bare\s+chest|bare\s+breasts|no\s+shirt|no\s+top|without\s+(?:a\s+)?shirt)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(condJoined);
+  const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
+  const isTopless = clean.length > 0 && (!hasUpper || (!hasUpperFull && !hasBra && explicitTopless));
+  const isBottomless = clean.length > 0 && (!hasLower || (!hasLowerFull && !hasPanties && explicitBottomless));
+  const isAccessoriesOnly = clean.length > 0 && !hasUpper && !hasLower;
+  const isSensitiveOnly = clean.length > 0 && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
+  const isExplicitPartial = isTopless || isBottomless || isAccessoriesOnly;
+  const isPartial = isExplicitPartial || isSensitiveOnly;
+  return { hasUpperFull, hasBra, hasLowerFull, hasPanties, hasUpper, hasLower, isFemale, isTopless, isBottomless, isAccessoriesOnly, isSensitiveOnly, isExplicitPartial, isPartial };
+}
+
 const FOOTWEAR_RE = /\b(boots?|shoes?|heels?|high heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|greaves?|sabatons?|flats?)\b/i;
 const BAREFOOT_RE = /\b(barefoot|bare feet|shoeless|without shoes|no shoes|çıplak ayak|yalınayak|in bed|bathing|bathtub|shower|beach)\b/i;
-const OUTFIT_CHANGE_RE = /(?:giy(?:di|indi|iyor|ip|mi[şs])|ku[şs]an|(?:k[ıi]yafet|elbise|giysi|z[ıi]rh)(?:ini|lerini|ni|nı|i|ı)?\s*(?:de[ğg]i[şs]|giy|[çc][ıi]kar|yok\s+ol|kaybol|erid|buharla[şs])|soyun|changed?\s+(?:clothes|outfit)|put\s+on|switched?\s+outfit|took\s+off|stripped|undressed|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|gone))/i;
+const OUTFIT_CHANGE_RE = /(?:giy(?:di|indi|iyor|ip|mi[şs]|er|sin|ecek)|ku[şs]an|de[ğg]i[şs]tir|soyun|[çc][ıi]kar(?:d[ıi]|m[ıi][şs]|ıyor|ip|ıp|t)|s[ıi]y[ıi]r|indir(?:di|ip)|(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|bot|ayakkab[ıi]|[çc]izme|[çc]orap|[üu]st[üu]n|alt[ıi]n)|changed?\s+(?:clothes|outfit|into)|put\s+on|putting\s+on|wearing\s+(?:a\s+new|only)|switched?\s+outfit|took\s+off|taking\s+off|removed?|slipped\s+(?:off|into)|pulled\s+off|stripped|undress(?:ed|ing)?|topless|shirtless|bottomless|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|gone))/i;
+const PUT_ON_CLOTHES_RE = /(?:(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|k[ıi]yafet(?:ini|lerini|i)?\s*de[ğg]i[şs]|(?:elbise|g[öo]mle[kğ]|tuni[kğ]|bluz|ceket|z[ıi]rh|pantolon|ete[kğ]|k[ıi]yafet|pelerin|ti[şs][öo]rt|gecelik|bornoz|mayo|bikini|tak[ıi]m|[üu]niforma)(?:sini|s[ıi]n[ıi]|ini|[ıi]n[ıi]|ni|n[ıi]|ler(?:ini)?)?\s*(?:giy|ku[şs]an|ge[çc]ir)|giy(?:indi|di|iyor|mi[şs]|ip)|changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|slipped\s+into|dressed\s+in|switched?\s+(?:to|into)\s+(?:a|an|her|his|their|new)?\s*(?:outfit|dress|clothes|armor))/i;
+const PARTIAL_UNDRESS_RE = /(?:sadece\s+[^\n.!?]{0,36}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi])|(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|pantolon|ete[kğ]|[şs]ort|bot(?:lar)?|ayakkab[ıi](?:lar)?|[çc]izme(?:ler)?|[çc]orap(?:lar)?|[üu]st[üu]n|alt[ıi]n)[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])|\b(?:only\s+(?:took\s+off|removed?|stripped)|(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)\s+(?:only\s+)?(?:her|his|their|the)?\s*(?:[a-z]+\s+){0,2}(?:shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|boots?|shoes?|socks?|stockings?|top|bottoms?)|topless|shirtless|bottomless|pantless|half-?naked|half-?nude)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak|alt[ıi]\s*[çc][ıi]plak|yar[ıi]\s*[çc][ıi]plak)/i;
 const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt|par[çc]ala|d[üu]ğme|fermuar|s[ıi]y[ıi]r|torn|ripped|shredded|tattered|unbuttoned|unzipped|half[-\s]*off)/i;
-const SCENE_ALL_NUDE_RE = /(?:\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:naked|nude)|sudden\s+disappearance\s+of\s+clothes|clothes\s+(?:suddenly\s+)?(?:vanished|disappeared|are\s+gone|dissolved)|all\s+clothes\s+(?:gone|vanished|disappeared)|stripped\s+(?:completely\s+)?(?:naked|bare)|without\s+any\s+clothes|empty\s+space\s+where\s+(?:their\s+)?clothes\s+were)\b|çırılçıplak|kıyafetleri(?:nin)?\s+(?:aniden\s+)?(?:yok\s+oldu|kayboldu|eridi|buharlaştı|çıkarıldı)|hepsi\s+(?:çıplak|soyundu)|üzerlerindeki\s+(?:tüm\s+)?kıyafetler\s+(?:yok\s+oldu|kayboldu))/i;
-const CHAR_NUDE_RE = /\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|naked\s+body|nude\s+body|unclothed|stripped\s+naked|stripped\s+bare|covering\s+(?:her|his)\s+(?:bare\s+)?(?:chest|breasts|body|genitals)|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were|bare\s+breasts|bare\s+skin\s+exposed)\b/i;
+const SCENE_ALL_NUDE_RE = /(?:\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude)|sudden\s+disappearance\s+of\s+clothes|clothes\s+(?:suddenly\s+)?(?:vanished|disappeared|are\s+gone|dissolved)|all\s+clothes\s+(?:gone|vanished|disappeared)|stripped\s+completely\s+(?:naked|bare)|without\s+any\s+clothes|empty\s+space\s+where\s+(?:their\s+)?clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|b[üu]t[üu]n\s+k[ıi]yafetler(?:i|ini)?\s+(?:[çc][ıi]kar|yok\s+oldu|kayboldu)|k[ıi]yafetleri(?:nin)?\s+(?:aniden\s+)?(?:yok\s+oldu|kayboldu|eridi|buharla[şs]t[ıi])|hepsi\s+(?:tamamen\s+)?(?:[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
+const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+[çc][ıi]plak|hi[çc]bir\s+[şs]ey\s+giym)/i;
 const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
 
 function ensureFootwear(pieces, charObj, ctx = '') {
@@ -525,6 +608,7 @@ function ensureFootwear(pieces, charObj, ctx = '') {
   if (!clean.length) return clean;
   const joined = clean.join(', ');
   if (FOOTWEAR_RE.test(joined) || BAREFOOT_RE.test(`${joined} ${ctx}`)) return clean;
+  if (clean.length === 1 && /\b(?:sadece|yaln[ıi]zca|only\s+(?:a|an|her|his|their|wearing))\b/i.test(ctx)) return clean;
   const isF = String(charObj?.gender_tag || '').includes('girl');
   const isDress = /\b(gown|dress|skirt|corset)\b/i.test(joined);
   const out = [...clean];
@@ -586,16 +670,28 @@ function extractFantasyProfile(c) {
 function findMatchingOutfitId(ch, label, pieces = []) {
   const list = Object.values(ch.wardrobe || {});
   if (!list.length) return null;
-  if (label) {
+  const targetCov = pieces.length ? analyzeClothingCoverage(pieces, [], ch.gender_tag) : null;
+  if (label && !pieces.length) {
     const cl = String(label).trim().toLowerCase();
     const m = list.find((o) => o.label.toLowerCase() === cl || o.id.toLowerCase() === slugifyId(cl));
+    if (m) return m.id;
+  }
+  if (label && pieces.length) {
+    const cl = String(label).trim().toLowerCase();
+    const m = list.find((o) => {
+      if (o.label.toLowerCase() !== cl && o.id.toLowerCase() !== slugifyId(cl)) return false;
+      const oCov = analyzeClothingCoverage(o.pieces || [], o.condition_tags || [], ch.gender_tag);
+      return oCov.hasUpper === targetCov.hasUpper && oCov.hasLower === targetCov.hasLower && Math.abs((o.pieces || []).length - pieces.length) <= 1;
+    });
     if (m) return m.id;
   }
   if (pieces.length) {
     const ts = new Set(pieces.map((p) => p.toLowerCase().trim()));
     for (const o of list) {
+      const oCov = analyzeClothingCoverage(o.pieces || [], o.condition_tags || [], ch.gender_tag);
+      if (oCov.hasUpper !== targetCov.hasUpper || oCov.hasLower !== targetCov.hasLower || oCov.isTopless !== targetCov.isTopless || oCov.isBottomless !== targetCov.isBottomless) continue;
       const ov = (o.pieces || []).filter((p) => ts.has(p.toLowerCase().trim())).length;
-      if (ov >= Math.max(1, Math.ceil(Math.min((o.pieces || []).length, pieces.length) * 0.6))) return o.id;
+      if (ov >= Math.max(1, Math.ceil(Math.max((o.pieces || []).length, pieces.length) * 0.75))) return o.id;
     }
   }
   return null;
@@ -677,32 +773,68 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
       .join(' ');
     const sceneForcesAllNude = SCENE_ALL_NUDE_RE.test(`${sceneTextJoined} ${storyContext}`);
     const charForcedNude = CHAR_NUDE_RE.test(`${item.posture || ''} ${charPlaceText}`);
+    const storyHasPutOn = PUT_ON_CLOTHES_RE.test(storyContext);
+    const storyHasPartialUndress = PARTIAL_UNDRESS_RE.test(storyContext);
 
     let action = item.outfit_action || (isNew && rawWear.length ? 'new_outfit' : 'keep');
     const wearNonAcc = rawWear.filter((w) => !RESTRAINT_ACC_RE.test(w));
     const wearAccOnly = rawWear.filter((w) => RESTRAINT_ACC_RE.test(w));
     if (wearAccOnly.length) ch.accessories = mergeAdd(ch.accessories, wearAccOnly);
 
-    const wearSet = wearNonAcc.length ? ensureFootwear(wearNonAcc, ch, `${reg.world?.lore || ''} ${storyContext}`) : [];
+    let effectiveWearRemove = Array.isArray(item.wear_remove) ? item.wear_remove.map(normTxt).filter(Boolean) : [];
+    const effectiveWearAdd = Array.isArray(item.wear_add) ? item.wear_add.map(normTxt).filter(Boolean) : [];
 
-    // NEVER let stray wear_set items cancel an explicit undress_nude action!
-    // Also detect scene/story-mandated nudity when LLM leaves outfit_action as "keep".
+    // Guard 1: Protect partial undressing & outfit changes from mistaken "undress_nude"
     if (action === 'undress_nude') {
-      // Keep undress_nude strictly authoritative
-    } else if ((action === 'keep' || action === 'modify') && (sceneForcesAllNude || charForcedNude)) {
+      if (storyHasPutOn && wearNonAcc.length > 0 && !sceneForcesAllNude && !charForcedNude) {
+        action = 'new_outfit';
+      } else if (!sceneForcesAllNude && !charForcedNude && !ch.is_nude && ch.active_outfit_id && ch.wardrobe?.[ch.active_outfit_id]) {
+        const curPieces = ch.wardrobe[ch.active_outfit_id].pieces || [];
+        if (effectiveWearRemove.length > 0 && mergeRemGarments(curPieces, effectiveWearRemove).length > 0) {
+          action = 'modify';
+        } else if (storyHasPartialUndress) {
+          const inferred = inferRemovedGarmentsFromText(storyContext);
+          if (inferred.length > 0 && mergeRemGarments(curPieces, inferred).length > 0) {
+            effectiveWearRemove = inferred;
+            action = 'modify';
+          } else if (wearNonAcc.length > 0 && wearNonAcc.length < curPieces.length) {
+            action = 'modify';
+          }
+        }
+      }
+    } else if (action === 'keep' && (sceneForcesAllNude || charForcedNude) && !storyHasPutOn && !storyHasPartialUndress) {
+      action = 'undress_nude';
+    } else if (action === 'modify' && (sceneForcesAllNude || charForcedNude) && !storyHasPutOn && !storyHasPartialUndress && !effectiveWearRemove.length && !effectiveWearAdd.length && !wearNonAcc.length) {
       action = 'undress_nude';
     }
 
+    const wearSet =
+      wearNonAcc.length && action !== 'modify'
+        ? ensureFootwear(wearNonAcc, ch, `${reg.world?.lore || ''} ${storyContext}`)
+        : [...wearNonAcc];
+
     const hasWard = !isNew && Object.keys(ch.wardrobe || {}).length > 0;
     if (hasWard && (action === 'new_outfit' || action === 'switch_outfit')) {
-      const mid = findMatchingOutfitId(ch, item.outfit_label, wearSet);
-      if (mid && ch.wardrobe[mid]) {
-        ch.active_outfit_id = mid; ch.is_nude = false; ch.wear = [...ch.wardrobe[mid].pieces]; action = 'keep';
-      } else if (!OUTFIT_CHANGE_RE.test(storyContext) && !ch.is_nude && ch.active_outfit_id) {
-        action = 'keep';
+      const activeObj = ch.active_outfit_id ? ch.wardrobe[ch.active_outfit_id] : null;
+      const isSubsetOfActive =
+        activeObj &&
+        wearNonAcc.length > 0 &&
+        wearNonAcc.length < (activeObj.pieces || []).length &&
+        wearNonAcc.every((w) => (activeObj.pieces || []).some((p) => p.toLowerCase().includes(w.toLowerCase()) || w.toLowerCase().includes(p.toLowerCase())));
+      if (isSubsetOfActive && storyHasPartialUndress && !storyHasPutOn) {
+        action = 'modify';
+      } else {
+        const mid = findMatchingOutfitId(ch, item.outfit_label, wearSet);
+        if (mid && ch.wardrobe[mid]) {
+          ch.active_outfit_id = mid; ch.is_nude = false; ch.wear = [...ch.wardrobe[mid].pieces]; action = 'keep';
+        } else if (!OUTFIT_CHANGE_RE.test(storyContext) && !ch.is_nude && ch.active_outfit_id) {
+          action = 'keep';
+        }
       }
     }
-    if (hasWard && action === 'modify' && !OUTFIT_DAMAGE_RE.test(storyContext) && !OUTFIT_CHANGE_RE.test(storyContext)) action = 'keep';
+    if (hasWard && action === 'modify' && !OUTFIT_DAMAGE_RE.test(storyContext) && !OUTFIT_CHANGE_RE.test(storyContext) && !effectiveWearRemove.length && !effectiveWearAdd.length) {
+      action = 'keep';
+    }
 
     if (action === 'undress_nude') {
       ch.is_nude = true; ch.active_outfit_id = null; ch.wear = [];
@@ -734,18 +866,54 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
         };
         ch.active_outfit_id = 'outfit_1'; ch.is_nude = false; ch.wear = [...fb];
       }
-    } else if (action === 'modify' && !ch.is_nude && ch.active_outfit_id && ch.wardrobe[ch.active_outfit_id]) {
-      const act = ch.wardrobe[ch.active_outfit_id];
-      if (wearSet.length && !(item.wear_add?.length)) { act.pieces = [...wearSet]; act.skip_prev_ref = true; act.base_image_file = null; }
-      else {
-        if (item.wear_remove?.length) act.pieces = mergeRem(act.pieces, item.wear_remove);
-        if (item.wear_add?.length) act.pieces = mergeAdd(act.pieces, item.wear_add);
+    } else if (action === 'modify') {
+      if (ch.is_nude) {
+        const putOnPieces = effectiveWearAdd.length ? effectiveWearAdd : wearNonAcc;
+        if (putOnPieces.length > 0) {
+          const n = Object.keys(ch.wardrobe).length + 1;
+          const label = item.outfit_label || `Kısmi Kıyafet ${n}`;
+          const slug = slugifyId(label, `outfit_${n}`);
+          const id = ch.wardrobe[slug] ? `${slug}_${n}` : slug;
+          const now = new Date().toISOString();
+          ch.wardrobe[id] = {
+            id, label, pieces: putOnPieces, accessories: [...ch.accessories],
+            condition_tags: (item.outfit_condition_add || []).map(normTxt).filter(Boolean),
+            base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0,
+            needs_regen: true, skip_prev_ref: true, created_at: now, updated_at: now,
+          };
+          ch.active_outfit_id = id; ch.is_nude = false; ch.wear = [...putOnPieces];
+        }
+      } else if (ch.active_outfit_id && ch.wardrobe[ch.active_outfit_id]) {
+        const act = ch.wardrobe[ch.active_outfit_id];
+        const prevLen = (act.pieces || []).length;
+        let nextPieces = [...(act.pieces || [])];
+        let removedAny = false;
+        if (wearNonAcc.length && !effectiveWearAdd.length && !effectiveWearRemove.length) {
+          nextPieces = [...wearNonAcc];
+          removedAny = nextPieces.length < prevLen || nextPieces.join('|').toLowerCase() !== (act.pieces || []).join('|').toLowerCase();
+        } else {
+          if (effectiveWearRemove.length) {
+            const afterRem = mergeRemGarments(nextPieces, effectiveWearRemove);
+            if (afterRem.length < nextPieces.length) removedAny = true;
+            nextPieces = afterRem;
+          }
+          if (effectiveWearAdd.length) nextPieces = mergeAdd(nextPieces, effectiveWearAdd);
+        }
+        if (nextPieces.length === 0) {
+          // Last garment removed -> cleanly transition to full nudity without erasing stored outfit pieces
+          ch.is_nude = true;
+          ch.active_outfit_id = null;
+          ch.wear = [];
+        } else {
+          act.pieces = nextPieces;
+          if (removedAny) act.skip_prev_ref = true;
+          if (item.outfit_condition_remove?.length) act.condition_tags = mergeRem(act.condition_tags, item.outfit_condition_remove);
+          if (item.outfit_condition_add?.length) act.condition_tags = mergeAdd(act.condition_tags, item.outfit_condition_add);
+          act.updated_at = new Date().toISOString();
+          ch.wear = [...act.pieces];
+          if (!act.current_image_file || computeOutfitSig(act) !== act.last_rendered_signature) act.needs_regen = true;
+        }
       }
-      if (item.outfit_condition_remove?.length) act.condition_tags = mergeRem(act.condition_tags, item.outfit_condition_remove);
-      if (item.outfit_condition_add?.length) act.condition_tags = mergeAdd(act.condition_tags, item.outfit_condition_add);
-      act.updated_at = new Date().toISOString();
-      ch.wear = [...act.pieces];
-      if (!act.current_image_file || computeOutfitSig(act) !== act.last_rendered_signature) act.needs_regen = true;
     }
 
     if (item.props_remove?.length) ch.props = mergeRem(ch.props, item.props_remove);
@@ -893,26 +1061,52 @@ function buildOutfitSheetPrompt(ch, outfit, cfg, anchorRef = null, sourceType = 
   const triggers = collectLoraTriggers(cfg, 'card');
   const face = normTxt(ch.base_tags || `adult ${fantasy.demiNoun}`);
   const pieces = outfit.pieces?.length ? outfit.pieces.map(normTxt).join(', ') : 'casual outfit';
+  const cov = analyzeClothingCoverage(outfit.pieces || [], outfit.condition_tags || [], ch.gender_tag);
   const acc = outfit.accessories?.length ? ` Accessories: ${outfit.accessories.map(normTxt).join(', ')}.` : '';
   const cond = outfit.condition_tags?.length ? ` Garment condition: ${outfit.condition_tags.map(normTxt).join(', ')}.` : '';
   const tailPose = fantasy.hasTail
     ? 'standing alone in the exact center of the narrow vertical frame with a slight hip angle so the tail curves visibly beside the leg,'
-    : 'standing alone in the exact center of the narrow vertical frame facing directly forward from head to footwear,';
+    : 'standing alone in the exact center of the narrow vertical frame facing directly forward from head to toe,';
+
+  let wearingClause = `dressed completely head-to-toe in ${pieces}`;
+  let sheetNeg = 'nude, naked, unclothed, bare chest, bare breasts, nipples, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+  let safetyTag = outfit.condition_tags?.length ? 'sensitive' : 'safe';
+
+  if (cov.isTopless && cov.hasLower) {
+    wearingClause = cov.isFemale
+      ? `completely topless with bare uncovered chest and bare breasts (wearing NO shirt, NO tunic, NO blouse, NO bra, NO top garment), wearing ONLY ${pieces} on the lower body`
+      : `shirtless with bare uncovered chest and torso (wearing NO shirt, NO tunic, NO jacket, NO armor, NO top garment), wearing ONLY ${pieces} on the lower body`;
+    sheetNeg = 'shirt, tunic, blouse, jacket, bra, top garment, dress, covered chest, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+    safetyTag = cov.isFemale ? 'explicit' : 'sensitive';
+  } else if (cov.isBottomless && cov.hasUpper) {
+    wearingClause = `wearing ONLY ${pieces} on the upper body, completely bare and unclothed from the waist down with bare hips and bare legs (wearing NO pants, NO trousers, NO skirt, NO underwear, NO panties)`;
+    sheetNeg = 'pants, trousers, jeans, skirt, shorts, panties, underwear, leggings, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+    safetyTag = 'explicit';
+  } else if (cov.isAccessoriesOnly) {
+    wearingClause = `completely naked bare body wearing ONLY ${pieces} (wearing NO shirt, NO pants, NO skirt, NO underwear)`;
+    sheetNeg = 'shirt, pants, skirt, dress, underwear, bra, panties, clothed, dressed, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+    safetyTag = 'explicit';
+  } else if (cov.isSensitiveOnly) {
+    const missingNote = `${!cov.hasUpperFull ? ' wearing NO shirt, NO tunic, and NO jacket over the upper body' : ''}${!cov.hasLowerFull ? ' wearing NO pants or skirt over the lower body' : ''}`;
+    wearingClause = `wearing ONLY ${pieces} with natural bare skin exposed where uncovered (${missingNote.trim()})`;
+    sheetNeg = 'extra shirt, extra jacket, extra coat, extra pants, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+    safetyTag = 'nsfw';
+  }
+
   const prompt = [
     `${style}.`,
     anchorRef
-      ? `Solo full-body vertical fashion portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), ${tailPose} dressed completely head-to-toe in ${pieces}.${acc}${cond} Keep character1's exact face, eyes, hair color, hairstyle, skin tone, and body build unchanged while wearing only this single outfit with realistic fabric folds and footwear.`
-      : `Solo full-body vertical fashion portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), ${tailPose} dressed completely head-to-toe in ${pieces}.${acc}${cond}`,
+      ? `Solo full-body vertical portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), ${tailPose} ${wearingClause}.${acc}${cond} Keep character1's exact face, eyes, hair color, hairstyle, skin tone, and body build unchanged while wearing strictly only the listed garment pieces with realistic fabric folds.`
+      : `Solo full-body vertical portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), ${tailPose} ${wearingClause}.${acc}${cond}`,
     fantasy.hasDemiHuman ? `Keep ${fantasy.traitSummary} clearly visible.` : '',
     'Plain empty solid light-grey studio backdrop with clean empty grey margins on both left and right sides, even soft studio lighting. Strictly one single person centered vertically in one unbroken image.',
     triggers ? `${triggers}.` : '',
   ].filter(Boolean).join(' ');
 
-  const sheetNeg = 'nude, naked, unclothed, bare chest, bare breasts, nipples, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
   return {
     prompt,
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, ${sheetNeg}`,
-    width: 640, height: 1152, shotType: 'wide', safetyTag: outfit.condition_tags?.length ? 'sensitive' : 'safe',
+    width: 640, height: 1152, shotType: 'wide', safetyTag,
     characterRefEntries: anchorRef ? [{ name: ch.name, refImage: anchorRef, sourceType, isBodyRef: sourceType === 'body_ref', detail: 'high' }] : [],
     isBodySheet: false, isOutfitSheet: true, loraScope: 'card', stepsOverride: cfg.refSheetSteps || cfg.steps || 8,
     promptBreakdown: { sourceType: 'outfit_sheet', llmInputs: { characterName: ch.name, outfitLabel: outfit.label, pieces: outfit.pieces }, hardcodedSegments: { stylePrefix: style, loraTriggers: triggers } },
@@ -973,6 +1167,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   const charLines = [];
   const heights = [];
   let anyNude = false;
+  let anyExplicitPartial = false;
   let allNude = activeNames.length > 0;
   for (const name of activeNames) {
     const c = reg.characters[name];
@@ -986,11 +1181,31 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     if (c.is_nude) anyNude = true;
     else allNude = false;
     const accOnly = (c.accessories || []).filter((a) => RESTRAINT_ACC_RE.test(a));
-    const outfit = c.is_nude
-      ? `completely naked and unclothed, bare skin, wearing zero clothes${accOnly.length ? `, with only ${accOnly.join(', ')}` : ''}`
-      : ao?.pieces?.length
-        ? `wearing ${ao.pieces.join(', ')}${ao.condition_tags?.length ? ` (${ao.condition_tags.join(', ')})` : ''}`
-        : c.wear?.length ? `wearing ${c.wear.join(', ')}` : '';
+    const activePieces = ao?.pieces?.length ? ao.pieces : (c.wear || []);
+    const condSuffix = ao?.condition_tags?.length ? ` (${ao.condition_tags.join(', ')})` : '';
+    let outfit = '';
+    if (c.is_nude) {
+      outfit = `completely naked and unclothed, bare skin, wearing zero clothes${accOnly.length ? `, with only ${accOnly.join(', ')}` : ''}`;
+    } else if (activePieces.length) {
+      const cov = analyzeClothingCoverage(activePieces, ao?.condition_tags || [], c.gender_tag);
+      const pList = activePieces.join(', ');
+      if (cov.isTopless && cov.hasLower) {
+        if (cov.isFemale) anyExplicitPartial = true;
+        outfit = cov.isFemale
+          ? `topless with bare uncovered chest and bare breasts (wearing no shirt, no tunic, no bra, no top garment), wearing only ${pList}${condSuffix}`
+          : `shirtless with bare uncovered chest and torso (wearing no shirt, no tunic, no jacket, no armor), wearing only ${pList}${condSuffix}`;
+      } else if (cov.isBottomless && cov.hasUpper) {
+        anyExplicitPartial = true;
+        outfit = `wearing only ${pList} on the upper body, completely bare and unclothed from the waist down (wearing no pants, no skirt, no underwear)${condSuffix}`;
+      } else if (cov.isAccessoriesOnly) {
+        anyExplicitPartial = true;
+        outfit = `completely naked bare body wearing only ${pList}${condSuffix}`;
+      } else if (cov.isSensitiveOnly) {
+        outfit = `wearing only ${pList} with bare skin visible where uncovered${condSuffix}`;
+      } else {
+        outfit = `wearing ${pList}${condSuffix}`;
+      }
+    }
     const pl = placeMap.get(name.toLowerCase());
     const anchor = [fantasy.demiNoun, hp.shortLabel, hair, fantasy.traitSummary, !slot ? c.base_tags : ''].filter(Boolean).join(', ');
     const head = slot ? `${slot} (${anchor})` : `a ${anchor}`;
@@ -1009,7 +1224,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   const effectiveStyle = allNude
     ? style.replace(/,?\s*authentic costume materials/gi, '').replace(/,?\s*realistic fabric folds and material shading/gi, '')
     : style;
-  const rawSafety = anyNude && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
+  const rawSafety = (anyNude || anyExplicitPartial) && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
   const safetyNote =
     safetyTag === 'explicit'
@@ -1250,7 +1465,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
         {
           role: 'system',
           content:
-            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL NUDITY RULE: Whenever any character undresses, is stripped, their clothes vanish/disappear/dissolve, or they are naked/unclothed in the turn, you MUST set that character\'s outfit_action="undress_nude", wear_set=[], put any restraints/chains/shackles/collars ONLY in accessories_add (NEVER wear_set), and set scene safety="explicit". Always include footwear for clothed characters. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
+            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], wear_remove=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (e.g. removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY the removed garment(s) in wear_remove (matching their exact name from KNOWN wear), keep wear_set=[], add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (e.g. undressing to put on a new dress/armor/clothes): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") and list the full new outfit pieces in wear_set. Always include footwear for newly dressed full outfits. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
         },
         { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
       ],
@@ -1480,7 +1695,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
           width: spec.width, height: spec.height, workflow: wfDbg, referenceSlots: anchorRef ? [{ slot: 'character1', characterName: c.name, sourceType: srcType, filename: anchorName }] : [],
           finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
         }, exec.buffer);
-        if (!o.base_image_file || o.skip_prev_ref) o.base_image_file = fn;
+        if (!o.base_image_file) o.base_image_file = fn;
         o.current_image_file = fn; o.last_rendered_signature = computeOutfitSig(o); o.version = nextVer; o.needs_regen = false; o.skip_prev_ref = false;
         saveChatState(chatId, reg);
       }
@@ -1489,7 +1704,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       if (supportsRef && disk && fs.existsSync(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile);
     }
 
-    const useBody = Boolean(c.is_nude || (opts.preferBodyRef && comfyBody));
+    const useBody = Boolean(c.is_nude);
     const primary = !useBody && comfyOutfit ? comfyOutfit : comfyBody;
     if (primary) {
       const isBody = primary === comfyBody;
@@ -1549,7 +1764,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '') {
     for (let i = 0; i < panels.length; i++) {
       const scene = panels[i];
       const activeNames = resolveSceneActiveChars(scene, reg, 4);
-      const refs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { preferBodyRef: scene.safety === 'explicit' });
+      const refs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps);
       let compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refs : []);
       const maxAtt = cfg.qcEnabled ? Math.min(4, Math.max(2, Number(cfg.qcMaxRetries || 1) + 1)) : 1;
       const groupId = `grp_${Date.now()}_p${i + 1}`;
