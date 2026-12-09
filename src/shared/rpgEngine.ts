@@ -776,7 +776,7 @@ export function getKrea2Dimensions(
   charCount = 1,
   isCard = false
 ): { width: number; height: number } {
-  if (isCard) return { width: 768, height: 1152 };
+  if (isCard) return { width: 640, height: 1152 };
   if (aspectMode === 'landscape_16_9') return { width: 1280, height: 720 };
   if (aspectMode === 'portrait_2_3') return { width: 768, height: 1152 };
   if (aspectMode === 'portrait_3_4') return { width: 896, height: 1152 };
@@ -801,20 +801,18 @@ export function buildBodySheetPrompt(
   const prompt = existingRefImage
     ? [
         `${styleClean}.`,
-        `Uncensored full-body anatomical studio reference portrait of character1 (${noun}, ${faceDesc}).`,
-        `Preserve character1's exact face, eyes, hair color, hairstyle, skin tone, and body proportions (${bodyDesc}).`,
-        `Standing naturally facing the camera head-to-toe with relaxed arms at sides, completely nude bare skin without censorship, plain neutral solid light-grey studio background, even soft studio lighting.${marksClause}`,
-        'Single person only, full body centered in frame.',
+        `Single solo full-body portrait of one solitary person, character1 (${noun}, ${faceDesc}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${bodyDesc}).`,
+        `Standing alone in the exact center of the vertical frame facing forward head-to-toe with relaxed arms at sides, completely nude bare skin without censorship, empty plain solid light-grey studio wall with clean empty grey margins on both left and right sides, even soft studio lighting.${marksClause}`,
+        'One single solitary figure only in a continuous unbroken frame from head to feet.',
         loraTriggers ? `${loraTriggers}.` : '',
       ]
         .filter(Boolean)
         .join(' ')
     : [
         `${styleClean}.`,
-        `Uncensored full-body anatomical studio reference portrait of a single ${noun} (${faceDesc}).`,
-        `Body build and anatomy: ${bodyDesc}.`,
-        `Standing naturally facing the camera head-to-toe with relaxed arms at sides, completely nude bare skin without censorship, plain neutral solid light-grey studio background, even soft studio lighting.${marksClause}`,
-        'Single person only, full body centered cleanly inside the frame.',
+        `Single solo full-body portrait of one solitary ${noun} (${faceDesc}), body build: ${bodyDesc}.`,
+        `Standing alone in the exact center of the vertical frame facing forward head-to-toe with relaxed arms at sides, completely nude bare skin without censorship, empty plain solid light-grey studio wall with clean empty grey margins on both left and right sides, even soft studio lighting.${marksClause}`,
+        'One single solitary figure only in a continuous unbroken frame from head to feet.',
         loraTriggers ? `${loraTriggers}.` : '',
       ]
         .filter(Boolean)
@@ -824,9 +822,9 @@ export function buildBodySheetPrompt(
     prompt,
     negativePrompt: [
       cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-      'clothes, clothing, dressed, underwear, lingerie, bikini, censor bars, mosaic, multiple views, turnaround, split screen',
+      'clothes, clothing, dressed, underwear, lingerie, bikini, censor bars, mosaic, multiple people, lineup, turnaround, collage, split screen, headshot inset',
     ].join(', '),
-    width: 768,
+    width: 640,
     height: 1152,
     shotType: 'wide',
     safetyTag: 'explicit',
@@ -857,17 +855,17 @@ export function buildOutfitSheetPrompt(
   const prompt = anchorRefImage
     ? [
         `${styleClean}.`,
-        `Full-body studio wardrobe portrait of character1 (${noun}, ${faceDesc}) dressed head-to-toe in ${piecesText}.${accText}${condText}`,
-        'Keep character1\'s exact face, eyes, hair color, hairstyle, skin tone, and body proportions strictly identical while dressing character1 completely in the specified opaque garments and footwear.',
-        'Standing naturally facing the camera head-to-toe on a plain neutral solid light-grey studio background with even soft studio lighting and crisp realistic fabric folds. Single person only.',
+        `Solo full-body vertical fashion portrait of one solitary person, character1 (${noun}, ${faceDesc}), standing alone in the exact center of the narrow vertical frame facing directly forward from head to footwear, dressed completely head-to-toe in ${piecesText}.${accText}${condText}`,
+        'Keep character1\'s exact face, eyes, hair color, hairstyle, skin tone, and body build unchanged while wearing only this single outfit with realistic fabric folds and footwear.',
+        'Plain empty solid light-grey studio backdrop with clean empty grey margins on both left and right sides, even soft studio lighting. Strictly one single person centered vertically in one unbroken image.',
         loraTriggers ? `${loraTriggers}.` : '',
       ]
         .filter(Boolean)
         .join(' ')
     : [
         `${styleClean}.`,
-        `Full-body studio wardrobe portrait of a single ${noun} (${faceDesc}) dressed head-to-toe in ${piecesText}.${accText}${condText}`,
-        'Standing naturally facing the camera head-to-toe on a plain neutral solid light-grey studio background with even soft studio lighting and realistic fabric folds. Single person only.',
+        `Solo full-body vertical fashion portrait of one solitary ${noun} (${faceDesc}), standing alone in the exact center of the narrow vertical frame facing directly forward from head to footwear, dressed completely head-to-toe in ${piecesText}.${accText}${condText}`,
+        'Plain empty solid light-grey studio backdrop with clean empty grey margins on both left and right sides, even soft studio lighting. Strictly one single person centered vertically in one unbroken image.',
         loraTriggers ? `${loraTriggers}.` : '',
       ]
         .filter(Boolean)
@@ -877,9 +875,9 @@ export function buildOutfitSheetPrompt(
     prompt,
     negativePrompt: [
       cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-      'nude, naked, unclothed, bare chest, bare breasts, multiple outfits, turnaround, collage, split screen, changed face',
+      'nude, naked, unclothed, bare chest, bare breasts, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face',
     ].join(', '),
-    width: 768,
+    width: 640,
     height: 1152,
     shotType: 'wide',
     safetyTag: outfit.condition_tags?.length ? 'sensitive' : 'safe',

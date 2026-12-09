@@ -173,7 +173,7 @@ function renderVault() {
   const chars = Object.values(reg?.characters || {});
 
   let html = '<div class="panel"><div class="row" style="justify-content:space-between;">' +
-    '<div><strong>Krea 2 Karakter &amp; Gardırop Kasası</strong><div class="muted">Tüm vücut sayfaları ve kıyafet kartları 768×1152 çözünürlükte Krea 2 <span class="mono">character1</span> referansı ile tutarlı üretilir.</div></div>' +
+    '<div><strong>Krea 2 Karakter &amp; Gardırop Kasası</strong><div class="muted">Tüm vücut sayfaları ve kıyafet kartları 640×1152 dar tekli portre formatında Krea 2 <span class="mono">character1</span> referansı ile tutarlı üretilir.</div></div>' +
     '<details><summary>+ Yeni Karakter Ekle</summary>' +
       '<div class="grid2" style="margin-top:8px;min-width:280px;">' +
         '<div><label>Karakter Adı</label><input id="newCharName" type="text" placeholder="Örn: Selin" /></div>' +
@@ -208,7 +208,7 @@ function renderVault() {
           '<button type="button" class="btnNude" data-char="' + esc(ch.name) + '">Çıplak Mod</button>' +
         '</div>' +
         '<div class="muted">' + esc(ch.base_tags || '') + '</div>' +
-        (bodyUrl ? '<img class="thumb" src="' + bodyUrl + '" alt="Body sheet" />' : '<div class="panel muted" style="text-align:center;">Vücut sayfası henüz üretilmedi (768×1152)</div>') +
+        (bodyUrl ? '<img class="thumb" src="' + bodyUrl + '" alt="Body sheet" />' : '<div class="panel muted" style="text-align:center;">Vücut sayfası henüz üretilmedi (640×1152)</div>') +
         '<div class="row">' +
           '<button type="button" class="primary btnRegenBody" data-char="' + esc(ch.name) + '">Vücut Sayfasını Yenile (v' + (bs.version || 0) + ')</button>' +
         '</div>' +

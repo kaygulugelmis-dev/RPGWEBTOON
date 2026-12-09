@@ -19,9 +19,8 @@ const PORT = Number(process.env.WEBTOON_RPG_PORT || 3847);
 const DATA_DIR = path.join(__dirname, 'sidecar-data');
 const DB_FILE = path.join(DATA_DIR, 'sidecar-db.json');
 const REFS_DIR = path.join(DATA_DIR, 'refs');
-const DEBUG_TRACES_DIR = path.join(DATA_DIR, 'debug-traces');
-const DEBUG_IMAGES_DIR = path.join(DEBUG_TRACES_DIR, 'images');
-const DEBUG_TRACES_FILE = path.join(DEBUG_TRACES_DIR, 'traces.json');
+const DEBUG_IMAGES_DIR = path.join(DATA_DIR, 'debug');
+const DEBUG_TRACES_FILE = path.join(DATA_DIR, 'debug-traces.json');
 const DEBUG_TRACES_LIMIT = 50;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -228,15 +227,21 @@ function readDebugTraces() {
   try {
     if (!fs.existsSync(DEBUG_TRACES_FILE)) return [];
     const p = JSON.parse(fs.readFileSync(DEBUG_TRACES_FILE, 'utf8'));
-    return Array.isArray(p) ? p : [];
+    if (Array.isArray(p)) return p;
+    return Array.isArray(p?.traces) ? p.traces : [];
   } catch { return []; }
 }
 
 function writeDebugTraces(list) {
   try {
     fs.mkdirSync(DEBUG_IMAGES_DIR, { recursive: true });
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      maxTraces: DEBUG_TRACES_LIMIT,
+      traces: Array.isArray(list) ? list : [],
+    };
     const tmp = `${DEBUG_TRACES_FILE}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
     fs.renameSync(tmp, DEBUG_TRACES_FILE);
   } catch {}
 }
@@ -460,12 +465,30 @@ function normalizeCharRecord(raw, fallbackName) {
   };
 }
 
+function normalizeRegistry(raw, chatId = 'default') {
+  const empty = createEmptyRegistry(chatId);
+  if (!raw || typeof raw !== 'object') return empty;
+  const reg = {
+    ...empty,
+    ...raw,
+    chat_id: String(raw.chat_id || chatId || 'default'),
+    world: { ...empty.world, ...(raw.world && typeof raw.world === 'object' ? raw.world : {}) },
+    characters: {},
+    episode_facts: Array.isArray(raw.episode_facts) ? raw.episode_facts : [],
+    events: Array.isArray(raw.events) ? raw.events : [],
+    relationships: raw.relationships && typeof raw.relationships === 'object' ? { ...raw.relationships } : {},
+    scenes: Array.isArray(raw.scenes) ? raw.scenes : [],
+  };
+  for (const [k, v] of Object.entries(raw.characters || {})) {
+    if (v && typeof v === 'object') reg.characters[k] = normalizeCharRecord(v, k);
+  }
+  return reg;
+}
+
 function getOrCreateChatRegistry(db, chatId) {
   const ex = db.chats[chatId];
   if (!ex) return (db.chats[chatId] = createEmptyRegistry(chatId));
-  const reg = { ...createEmptyRegistry(chatId), ...ex, world: { ...createEmptyRegistry(chatId).world, ...(ex.world || {}) }, characters: {} };
-  for (const [k, v] of Object.entries(ex.characters || {})) reg.characters[k] = normalizeCharRecord(v, k);
-  return reg;
+  return normalizeRegistry(ex, chatId);
 }
 
 const mergeAdd = (ex, adds = []) => {
@@ -506,16 +529,17 @@ function getHeightProfile(c) {
   const isM = String(c?.gender_tag || '').includes('boy');
   const s = `${c?.body_sheet?.body_tags || ''} ${c?.base_tags || ''}`;
   const cmM = s.match(/(?:^|[\s,.;:()-])(1[2-9]\d|2[0-3]\d)\s*(?:cm|santim)/i);
-  let cm = cmM ? parseInt(cmM[1], 10) : null;
+  const mM = !cmM ? s.match(/(?:^|[\s,.;:()-])(1[.,]([2-9]\d)|2[.,]([0-3]\d))(?:\s*(?:m|metre|meter|boy|tall)|\b)/i) : null;
+  let cm = cmM ? parseInt(cmM[1], 10) : mM ? Math.round(parseFloat(mM[1].replace(',', '.')) * 100) : null;
   if (!cm) {
     if (/\b(very tall|towering|giant)\b/i.test(s)) cm = isM ? 192 : 178;
     else if (/\b(tall|long-legged|uzun boylu)\b/i.test(s)) cm = isM ? 185 : 174;
-    else if (/\b(petite|tiny|minyon|ufak tefek)\b/i.test(s)) cm = 152;
+    else if (/\b(petite|tiny|minyon|ufak tefek)\b/i.test(s)) cm = 148;
     else if (/\b(short|compact|kısa boylu)\b/i.test(s)) cm = 158;
     else cm = isM ? 182 : 165;
   }
   if (cm >= 178) return { cm, shortLabel: isM ? `tall ${cm}cm athletic build` : `tall ${cm}cm slender figure` };
-  if (cm <= 156) return { cm, shortLabel: isM ? `short ${cm}cm compact build` : `petite ${cm}cm slender figure` };
+  if (cm <= 156) return { cm, shortLabel: isM ? `short ${cm}cm compact build` : `very petite ${cm}cm slender figure` };
   return { cm, shortLabel: `${cm}cm proportional build` };
 }
 
@@ -784,7 +808,7 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
 // Pure Krea 2 Prompt Compiler & Workflow Builder
 // ============================================================================
 function getKrea2Dimensions(aspectMode = 'vertical_webtoon', shotType = 'medium', charCount = 1, isCard = false) {
-  if (isCard) return { width: 768, height: 1152 };
+  if (isCard) return { width: 640, height: 1152 };
   if (aspectMode === 'landscape_16_9') return { width: 1280, height: 720 };
   if (aspectMode === 'portrait_2_3') return { width: 768, height: 1152 };
   if (aspectMode === 'portrait_3_4') return { width: 896, height: 1152 };
@@ -802,25 +826,25 @@ function buildBodySheetPrompt(ch, cfg, existingRef = null) {
   const body = normTxt(ch.body_sheet?.body_tags || face);
   const marks = (ch.body_sheet?.permanent_marks || []).map(normTxt).filter(Boolean);
   const pose = fantasy.hasTail
-    ? 'Standing naturally facing the camera with a slight three-quarter hip turn and relaxed arms at sides so the tail curves clearly into view.'
-    : 'Standing naturally facing the camera head-to-toe with relaxed arms at sides.';
+    ? 'Standing alone in the exact center of the vertical frame facing forward with a slight natural turn so the tail curves visibly beside the hip, arms relaxed at sides.'
+    : 'Standing alone in the exact center of the vertical frame facing forward from head to toe, arms relaxed at sides.';
   const prompt = [
     `${style}.`,
     existingRef
-      ? `Uncensored full-body anatomical studio reference portrait of character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}). Preserve character1's exact face, eyes, hair color, hairstyle, skin tone, and proportions (${body}).`
-      : `Uncensored full-body anatomical studio reference portrait of a single ${fantasy.demiNoun} (${hp.shortLabel}, ${face}). Body build: ${body}.`,
-    `${pose} Completely nude bare skin without censorship, plain neutral solid light-grey studio background, even soft studio lighting.`,
-    fantasy.hasDemiHuman ? `Clearly render demi-human features: ${fantasy.traitSummary}, while keeping a human face and human skin.` : '',
-    marks.length ? `Visible permanent marks: ${marks.join(', ')}.` : '',
-    'Single person only, centered full head-to-toe inside the frame.',
+      ? `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
+      : `Single solo full-body portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), body build: ${body}.`,
+    `${pose} Completely nude bare skin without censorship, standing in front of an empty plain solid light-grey studio wall with wide empty grey margins on both left and right sides, even soft studio lighting.`,
+    fantasy.hasDemiHuman ? `Clearly show ${fantasy.traitSummary}, while keeping a human face and human skin.` : '',
+    marks.length ? `Visible permanent skin marks: ${marks.join(', ')}.` : '',
+    'One single solitary figure only in a continuous unbroken frame from head to feet.',
     triggers ? `${triggers}.` : '',
   ].filter(Boolean).join(' ');
 
-  const sheetNeg = 'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar censor, multiple views, turnaround, split screen';
+  const sheetNeg = 'clothes, clothing, dressed, underwear, lingerie, bikini, censor, mosaic, bar censor, multiple people, twin, clone, lineup, turnaround, collage, split screen, headshot inset';
   return {
     prompt,
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, ${sheetNeg}`,
-    width: 768, height: 1152, shotType: 'wide', safetyTag: 'explicit',
+    width: 640, height: 1152, shotType: 'wide', safetyTag: 'explicit',
     characterRefEntries: existingRef ? [{ name: ch.name, refImage: existingRef, sourceType: 'body_ref', isBodyRef: true, detail: 'high' }] : [],
     isBodySheet: true, isOutfitSheet: false, loraScope: 'card', stepsOverride: cfg.refSheetSteps || cfg.steps || 8,
     promptBreakdown: { sourceType: 'body_sheet', llmInputs: { characterName: ch.name, baseTags: ch.base_tags, bodyTags: ch.body_sheet?.body_tags }, hardcodedSegments: { stylePrefix: style, loraTriggers: triggers } },
@@ -836,21 +860,24 @@ function buildOutfitSheetPrompt(ch, outfit, cfg, anchorRef = null, sourceType = 
   const pieces = outfit.pieces?.length ? outfit.pieces.map(normTxt).join(', ') : 'casual outfit';
   const acc = outfit.accessories?.length ? ` Accessories: ${outfit.accessories.map(normTxt).join(', ')}.` : '';
   const cond = outfit.condition_tags?.length ? ` Garment condition: ${outfit.condition_tags.map(normTxt).join(', ')}.` : '';
+  const tailPose = fantasy.hasTail
+    ? 'standing alone in the exact center of the narrow vertical frame with a slight hip angle so the tail curves visibly beside the leg,'
+    : 'standing alone in the exact center of the narrow vertical frame facing directly forward from head to footwear,';
   const prompt = [
     `${style}.`,
     anchorRef
-      ? `Full-body studio wardrobe reference portrait of character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), fully dressed head-to-toe in crisp opaque garments: ${pieces}.${acc}${cond} Preserve character1's exact face, eyes, hair color, hairstyle, skin tone, and body proportions strictly identically while synthesizing complete realistic fabrics and footwear covering the body.`
-      : `Full-body studio wardrobe reference portrait of a single ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), fully dressed head-to-toe in crisp opaque garments: ${pieces}.${acc}${cond}`,
-    fantasy.hasDemiHuman ? `Preserve exact demi-human anatomy (${fantasy.traitSummary}).` : '',
-    'Standing naturally facing the camera head-to-toe showing the full outfit and footwear on a plain neutral solid light-grey studio background with even soft studio lighting and realistic fabric folds. Single person only.',
+      ? `Solo full-body vertical fashion portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), ${tailPose} dressed completely head-to-toe in ${pieces}.${acc}${cond} Keep character1's exact face, eyes, hair color, hairstyle, skin tone, and body build unchanged while wearing only this single outfit with realistic fabric folds and footwear.`
+      : `Solo full-body vertical fashion portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), ${tailPose} dressed completely head-to-toe in ${pieces}.${acc}${cond}`,
+    fantasy.hasDemiHuman ? `Keep ${fantasy.traitSummary} clearly visible.` : '',
+    'Plain empty solid light-grey studio backdrop with clean empty grey margins on both left and right sides, even soft studio lighting. Strictly one single person centered vertically in one unbroken image.',
     triggers ? `${triggers}.` : '',
   ].filter(Boolean).join(' ');
 
-  const sheetNeg = 'nude, naked, unclothed, bare chest, bare breasts, nipples, multiple outfits, turnaround, collage, split screen, changed face';
+  const sheetNeg = 'nude, naked, unclothed, bare chest, bare breasts, nipples, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
   return {
     prompt,
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, ${sheetNeg}`,
-    width: 768, height: 1152, shotType: 'wide', safetyTag: outfit.condition_tags?.length ? 'sensitive' : 'safe',
+    width: 640, height: 1152, shotType: 'wide', safetyTag: outfit.condition_tags?.length ? 'sensitive' : 'safe',
     characterRefEntries: anchorRef ? [{ name: ch.name, refImage: anchorRef, sourceType, isBodyRef: sourceType === 'body_ref', detail: 'high' }] : [],
     isBodySheet: false, isOutfitSheet: true, loraScope: 'card', stepsOverride: cfg.refSheetSteps || cfg.steps || 8,
     promptBreakdown: { sourceType: 'outfit_sheet', llmInputs: { characterName: ch.name, outfitLabel: outfit.label, pieces: outfit.pieces }, hardcodedSegments: { stylePrefix: style, loraTriggers: triggers } },
@@ -943,9 +970,20 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   const safetyNote = safetyTag === 'explicit' ? 'Uncensored explicit adult scene with natural anatomical clarity.' : safetyTag === 'nsfw' ? 'Uncensored mature adult scene.' : '';
   const extras = (scene.extras || []).filter((e) => e?.prompt).map((e) => `Also visible: ${stripPunct(e.prompt)}.`).join(' ');
 
+  const uniqueLock =
+    orderedRefs.length >= 2
+      ? `Each referenced person (${orderedRefs.map((_, i) => `character${i + 1}`).join(', ')}) appears strictly once in the scene with zero duplicate or extra copies.`
+      : '';
+  const contactLock =
+    scene.interaction_mode === 'unified_contact' && activeNames.length >= 2
+      ? 'Physical contact and carrying geometry between the characters must be anatomically connected and clearly rendered as one unified group action.'
+      : '';
+
   const prompt = [
     `${style}, ${shotLabels[scene.shot_type] || shotLabels.medium}${angleLabels[scene.camera_angle] ? ` ${angleLabels[scene.camera_angle]}` : ''}.`,
     countLocks[activeNames.length] || '',
+    uniqueLock,
+    contactLock,
     scene.spatial_layout ? `${stripPunct(scene.spatial_layout)}.` : '',
     charLines.join(' '),
     heightLine,
@@ -1160,7 +1198,11 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     body: JSON.stringify({
       temperature: 0.12, max_tokens: 8192,
       messages: [
-        { role: 'system', content: 'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" unless clothes actually changed/damaged. Always include footwear for clothed characters.' },
+        {
+          role: 'system',
+          content:
+            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" unless clothes actually changed/damaged. Always include footwear for clothed characters. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
+        },
         { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
       ],
       response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
