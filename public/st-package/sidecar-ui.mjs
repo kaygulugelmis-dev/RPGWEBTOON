@@ -259,6 +259,58 @@ export function renderSidecarHtml() {
       box-shadow: 0 12px 28px rgba(0,0,0,0.45);
       display: none;
     }
+    .subtab-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 4px;
+    }
+    .subtab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.15s ease;
+    }
+    .subtab-btn:hover { color: #fff; }
+    .subtab-btn.active {
+      background: var(--surface);
+      color: #fff;
+      border-color: var(--border-strong);
+    }
+    .lora-stack-row {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .lora-lib-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .lora-lib-row:last-child { border-bottom: none; }
+    .lora-lib-row:hover { background: rgba(255, 255, 255, 0.02); }
+    .lora-range {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -340,7 +392,7 @@ export function renderSidecarHtml() {
         <div class="toolbar" style="border-bottom:1px solid var(--border);padding-bottom:14px;">
           <div>
             <h2 style="margin:0;font-size:16px;color:#fff;">Görsel Motor &amp; Referans Ayarları</h2>
-            <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Değişiklikler doğrudan yerel sidecar-db.json dosyasına yazılır. WAI-Illustrious v17 ve Qwen-Image-2.1 profilleri ayrı saklanır.</p>
+            <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Değişiklikler doğrudan yerel sidecar-db.json dosyasına yazılır. Yalnızca seçili görsel motorun ayarları gösterilir ve her motorun profili ayrı saklanır.</p>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <button type="button" class="btn btn-sky preset-engine" data-preset="wai_v17">WAI-Illustrious v17 (Varsayılan · IP-Adapter)</button>
@@ -352,228 +404,330 @@ export function renderSidecarHtml() {
           </div>
         </div>
         <div id="settings-save-status" class="hidden mono" style="padding:8px 12px;border-radius:8px;font-size:12px;border:1px solid rgba(52,211,153,0.4);background:rgba(52,211,153,0.1);color:var(--ok);"></div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Görsel Motoru
-            <select name="engineMode" class="input">
-              <option value="wai_illustrious_v17">WAI-Illustrious-SDXL v17 + IP-Adapter (Varsayılan)</option>
-              <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni</option>
-              <option value="anima">Anima v1.1 + RefAdapter (Eski)</option>
-            </select>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            LM Studio URL
-            <input name="lmStudioUrl" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            LM Studio Model Adı
-            <input name="lmModel" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            ComfyUI URL
-            <input name="comfyUrl" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Diffusion Model (UNet / GGUF)
-            <input name="unetName" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Text Encoder (CLIP)
-            <input name="clipName" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            VAE Dosyası
-            <input name="vaeName" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            8-Step Turbo LoRA (Qwen 2.1)
-            <input name="turboLoraName" class="input mono" />
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);padding-top:18px;cursor:pointer;">
-            <input type="checkbox" name="useTurboLora" />
-            <span>8-Step Turbo LoRA (Hız modu · Negatif prompt kapalı)</span>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Sahne Steps
-            <input type="number" step="1" name="steps" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Vücut/Kıyafet Kartı Steps
-            <input type="number" step="1" name="refSheetSteps" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            CFG (WAI: 5.5 · Qwen: 3.6 · Turbo: 1.0)
-            <input type="number" step="any" name="cfg" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            AuraFlow Shift (Qwen/Anima)
-            <input type="number" step="any" name="auraFlowShift" class="input mono" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Sampler / Scheduler
-            <div style="display:flex;gap:6px;">
-              <input name="samplerName" class="input mono" style="flex:1;min-width:0;" />
-              <input name="scheduler" class="input mono" style="flex:1;min-width:0;" />
-            </div>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Kadraj Oranı
-            <select name="aspectMode" class="input">
-              <option value="vertical_webtoon">Dikey Webtoon (Önerilen · Yükseklik &gt; Genişlik)</option>
-              <option value="portrait_3_4">Portre 3:4</option>
-              <option value="portrait_2_3">Portre 2:3</option>
-              <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
-            </select>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Derecelendirme Modu
-            <select name="safetyMode" class="input">
-              <option value="auto">Otomatik (Sahneye Göre)</option>
-              <option value="off">Etiket Kapalı (Tamamen Serbest)</option>
-              <option value="nsfw">NSFW</option>
-              <option value="explicit">Explicit</option>
-              <option value="sensitive">Sensitive</option>
-              <option value="safe">Safe</option>
-            </select>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-            Anima Ref LoRA (Yalnızca Anima Modu)
-            <input name="refAdapterLora" class="input mono" />
-          </label>
-        </div>
-        <div id="wai-settings-panel" style="background:var(--surface-alt);border:1px solid rgba(16,185,129,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
-          <div class="toolbar">
-            <div>
-              <strong style="font-size:13px;color:#fff;">WAI-Illustrious-SDXL v17 &amp; IP-Adapter Plus (Karakter Tutarlılığı)</strong>
-              <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
-                <code>models/checkpoints/waiIllustriousSDXL_v170.safetensors</code> + <code>ComfyUI_IPAdapter_plus</code> (ViT-H) kullanarak 1–4 karakterin yüz, saç, kıyafet ve yarı-insan detaylarını bölgesel maske ile kilitler.
-              </p>
-            </div>
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#6ee7b7;cursor:pointer;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.45);padding:6px 12px;border-radius:8px;">
-              <input type="checkbox" name="useIpAdapter" />
-              <span>IP-Adapter Tutarlılığı Aktif</span>
-            </label>
+
+        <div class="toolbar">
+          <div class="subtab-bar" role="tablist" aria-label="Motor Ayarları Alt Sekmeleri">
+            <button type="button" class="subtab-btn active" data-settings-subtab="general">Genel &amp; Motor</button>
+            <button type="button" class="subtab-btn" data-settings-subtab="lora">LoRA Yöneticisi <span id="lora-subtab-count" class="mono" style="color:#7dd3fc;margin-left:4px;">(0 Aktif)</span></button>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+          <span id="lora-engine-scope-hint" class="meta-line">Aktif profil: WAI-Illustrious v17 · Her motor kendi ayarlarını ve LoRA zincirini ayrı saklar.</span>
+        </div>
+
+        <div id="settings-subtab-general" style="display:flex;flex-direction:column;gap:18px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              WAI Checkpoint (models/checkpoints)
-              <input name="checkpointName" class="input mono" />
+              Görsel Motoru
+              <select name="engineMode" class="input">
+                <option value="wai_illustrious_v17">WAI-Illustrious-SDXL v17 + IP-Adapter (Varsayılan)</option>
+                <option value="qwen21_omni">Qwen-Image-2.1 Uncensored Omni</option>
+                <option value="anima">Anima v1.1 + RefAdapter (Eski)</option>
+              </select>
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              Özel SDXL VAE (Boş = Checkpoint Yerleşik)
-              <input name="sdxlVaeName" class="input mono" placeholder="Boş bırakılabilir (WAI v17 VAE yerleşiktir)" />
+              LM Studio URL
+              <input name="lmStudioUrl" class="input mono" />
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              CLIP Skip (WAI v17 için -2)
-              <input type="number" step="1" min="-12" max="-1" name="clipSkip" class="input mono" />
+              LM Studio Model Adı
+              <input name="lmModel" class="input mono" />
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              IP-Adapter Modeli (models/ipadapter)
-              <input name="ipAdapterName" class="input mono" />
+              ComfyUI URL
+              <input name="comfyUrl" class="input mono" />
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              CLIP Vision Encoder (models/clip_vision)
-              <input name="clipVisionName" class="input mono" />
+              Sahne Steps
+              <input type="number" step="1" name="steps" class="input mono" />
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              Kart / Sahne IP-Adapter Ağırlığı
+              Vücut/Kıyafet Kartı Steps
+              <input type="number" step="1" name="refSheetSteps" class="input mono" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+              <span id="cfg-label-text">CFG Ölçeği (WAI Önerilen: 5.5)</span>
+              <input type="number" step="any" name="cfg" class="input mono" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+              Sampler / Scheduler
               <div style="display:flex;gap:6px;">
-                <input type="number" step="0.05" name="ipAdapterWeight" title="Kart Ağırlığı (0.60)" class="input mono" style="flex:1;min-width:0;" />
-                <input type="number" step="0.05" name="ipAdapterWeightScene" title="Sahne Ağırlığı (0.50)" class="input mono" style="flex:1;min-width:0;" />
+                <input name="samplerName" class="input mono" style="flex:1;min-width:0;" />
+                <input name="scheduler" class="input mono" style="flex:1;min-width:0;" />
               </div>
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              IP-Adapter Weight Type
-              <select name="ipAdapterWeightType" class="input">
-                <option value="ease out">ease out (Önerilen · Yumuşak Geçiş)</option>
-                <option value="linear">linear</option>
-                <option value="ease in">ease in</option>
-                <option value="ease in-out">ease in-out</option>
-                <option value="style transfer">style transfer</option>
-                <option value="composition">composition</option>
+              Kadraj Oranı
+              <select name="aspectMode" class="input">
+                <option value="vertical_webtoon">Dikey Webtoon (Önerilen · Yükseklik &gt; Genişlik)</option>
+                <option value="portrait_3_4">Portre 3:4</option>
+                <option value="portrait_2_3">Portre 2:3</option>
+                <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
               </select>
             </label>
             <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              IP-Adapter End At (0.75 – 0.85)
-              <input type="number" step="0.05" name="ipAdapterEndAt" class="input mono" />
-            </label>
-          </div>
-        </div>
-        <div style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
-          <div class="toolbar">
-            <div>
-              <strong style="font-size:13px;color:#fff;">Otomatik Görsel Kalite Kontrol (QC) Motoru</strong>
-              <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
-                Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. WAI-Illustrious v17 modunda ince hataları SDXL Img2Img ile, yapısal/klon hatalarını ise temiz yeniden çizimle düzeltir; Qwen 2.1 modunda yerinde düzenler.
-              </p>
-            </div>
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.14);border:1px solid rgba(14,165,233,0.45);padding:6px 12px;border-radius:8px;">
-              <input type="checkbox" name="qcEnabled" />
-              <span>Kalite Kontrol Motoru Aktif</span>
-            </label>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
-            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              Kontrol Sertlik Seviyesi
-              <select name="qcStrictness" class="input">
-                <option value="low">Düşük · Esnek (Eşik: 60/100 · Ufak hatalara onay verir)</option>
-                <option value="medium">Orta · Dengeli (Eşik: 75/100 · Önerilen)</option>
-                <option value="high">Yüksek · Titiz (Eşik: 88/100 · El/parmak dahil sıkı kontrol)</option>
+              Derecelendirme Modu
+              <select name="safetyMode" class="input">
+                <option value="auto">Otomatik (Sahneye Göre)</option>
+                <option value="off">Etiket Kapalı (Tamamen Serbest)</option>
+                <option value="nsfw">NSFW</option>
+                <option value="explicit">Explicit</option>
+                <option value="sensitive">Sensitive</option>
+                <option value="safe">Safe</option>
               </select>
             </label>
-            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              Maksimum Yeniden Üretim Hakkı
-              <select name="qcMaxRetries" class="input mono">
-                <option value="1">1 Tekrar (En Hızlı · Maks. 2 Deneme)</option>
-                <option value="2">2 Tekrar (Dengeli · Maks. 3 Deneme)</option>
-                <option value="3">3 Tekrar (Maksimum Kalite · Maks. 4 Deneme)</option>
-              </select>
-            </label>
-            <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-              Özel Vision (VLM) Model Adı (İsteğe Bağlı)
-              <input name="qcVisionModel" class="input mono" placeholder="Boşsa LM Studio'daki gerçek VLM otomatik seçilir (ör. qwen2.5-vl-7b)" />
-              <span style="font-size:11px;color:#94a3b8;">Not: mmproj/Vision desteği olmayan metin modelleri görsel okuyamaz.</span>
-            </label>
           </div>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <div class="toolbar">
-            <span style="font-size:12px;color:var(--muted);">Stil Ön Eki (Style Prefix) &amp; Özel Prompt Kalıpları</span>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-              <button type="button" class="btn btn-sky preset-style" data-style="wai_anime">WAI · Illustrious Anime</button>
-              <button type="button" class="btn preset-style" data-style="wai_semi_real">WAI · Yarı-Gerçekçi</button>
-              <button type="button" class="btn preset-style" data-style="wai_dark_fantasy">WAI · Karanlık Fantezi</button>
-              <button type="button" class="btn preset-style" data-style="semi_real">Qwen · Yarı-Gerçekçi</button>
-              <button type="button" class="btn preset-style" data-style="cinematic_photo">Qwen · Sinematik</button>
-              <button type="button" class="btn preset-style" data-style="webtoon">Webtoon / Manhwa</button>
-              <button type="button" id="toggle-custom-preset-btn" class="btn btn-sky">+ Özel Kalıp Oluştur</button>
-            </div>
-          </div>
-          <div id="custom-style-presets-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
-          <div id="custom-preset-creator" class="hidden" style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.45);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;">
+
+          <div id="wai-settings-panel" style="background:var(--surface-alt);border:1px solid rgba(16,185,129,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
             <div class="toolbar">
-              <strong style="font-size:12px;color:#fff;">Yeni Özel Görsel Prompt Kalıbı Oluştur</strong>
-              <span class="meta-line">Çeşitli stil kalıpları oluşturup istediğiniz zaman tek tıkla seçebilirsiniz</span>
+              <div>
+                <strong style="font-size:13px;color:#fff;">WAI-Illustrious-SDXL v17 &amp; IP-Adapter Plus (Karakter Tutarlılığı)</strong>
+                <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
+                  <code>models/checkpoints/waiIllustriousSDXL_v170.safetensors</code> + <code>ComfyUI_IPAdapter_plus</code> (ViT-H) kullanarak 1–4 karakterin yüz, saç, kıyafet ve yarı-insan detaylarını bölgesel maske ile kilitler.
+                </p>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#6ee7b7;cursor:pointer;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.45);padding:6px 12px;border-radius:8px;">
+                <input type="checkbox" name="useIpAdapter" />
+                <span>IP-Adapter Tutarlılığı Aktif</span>
+              </label>
             </div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
-              <input type="text" id="custom-preset-name" class="input" placeholder="Kalıp Adı (ör. Gotik Karanlık Anime, Retro Manhwa)" />
-              <input type="text" id="custom-preset-prefix" class="input mono" placeholder="Stil Ön Eki (boş bırakılırsa aşağıdaki Stil Ön Eki alanı kullanılır)" />
-            </div>
-            <input type="text" id="custom-preset-negative" class="input mono" placeholder="İsteğe Bağlı Özel Negatif Prompt (boş bırakılırsa aşağıdaki Negatif Prompt alanı kullanılır)" />
-            <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-              <button type="button" id="use-current-for-preset-btn" class="btn">Mevcut Stil Alanlarını Kopyala</button>
-              <button type="button" id="cancel-custom-preset-btn" class="btn">Kapat</button>
-              <button type="button" id="save-custom-preset-btn" class="primary-btn">Kalıbı Kaydet &amp; Uygula</button>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                WAI Checkpoint (models/checkpoints)
+                <input name="checkpointName" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Özel SDXL VAE (Boş = Checkpoint Yerleşik)
+                <input name="sdxlVaeName" class="input mono" placeholder="Boş bırakılabilir (WAI v17 VAE yerleşiktir)" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                CLIP Skip (WAI v17 için -2)
+                <input type="number" step="1" min="-12" max="-1" name="clipSkip" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                IP-Adapter Modeli (models/ipadapter)
+                <input name="ipAdapterName" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                CLIP Vision Encoder (models/clip_vision)
+                <input name="clipVisionName" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Kart / Sahne IP-Adapter Ağırlığı
+                <div style="display:flex;gap:6px;">
+                  <input type="number" step="0.05" name="ipAdapterWeight" title="Kart Ağırlığı (0.60)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.05" name="ipAdapterWeightScene" title="Sahne Ağırlığı (0.50)" class="input mono" style="flex:1;min-width:0;" />
+                </div>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                IP-Adapter Weight Type
+                <select name="ipAdapterWeightType" class="input">
+                  <option value="ease out">ease out (Önerilen · Yumuşak Geçiş)</option>
+                  <option value="linear">linear</option>
+                  <option value="ease in">ease in</option>
+                  <option value="ease in-out">ease in-out</option>
+                  <option value="style transfer">style transfer</option>
+                  <option value="composition">composition</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                IP-Adapter End At (0.75 – 0.85)
+                <input type="number" step="0.05" name="ipAdapterEndAt" class="input mono" />
+              </label>
             </div>
           </div>
-          <textarea name="stylePrefix" rows="2" class="input mono"></textarea>
+
+          <div id="unet-engine-settings-panel" class="hidden" style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
+            <div class="toolbar">
+              <div>
+                <strong id="unet-panel-title" style="font-size:13px;color:#fff;">Qwen-Image-2.1 Uncensored Omni Model &amp; Turbo LoRA Ayarları</strong>
+                <p id="unet-panel-desc" style="margin:3px 0 0;font-size:11px;color:var(--muted);">
+                  <code>models/diffusion_models/</code> + <code>Qwen3-VL 8B CLIP</code> + <code>2.1 VAE</code> kullanarak doğal dil ve yerel çoklu referans (&lt;image1&gt;..&lt;image4&gt;) ile sahne üretir.
+                </p>
+              </div>
+              <label id="qwen-turbo-toggle-wrap" style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.12);border:1px solid rgba(14,165,233,0.45);padding:6px 12px;border-radius:8px;">
+                <input type="checkbox" name="useTurboLora" />
+                <span>8-Step Turbo LoRA (Hız modu · Negatif prompt kapalı)</span>
+              </label>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                <span id="unet-input-label">Diffusion Model (UNet / GGUF)</span>
+                <input name="unetName" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                <span id="clip-input-label">Text Encoder (CLIP / Qwen3-VL 8B)</span>
+                <input name="clipName" class="input mono" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                VAE Dosyası (models/vae)
+                <input name="vaeName" class="input mono" />
+              </label>
+              <label id="qwen-turbo-lora-field" style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                8-Step Turbo LoRA Dosyası (Qwen 2.1)
+                <input name="turboLoraName" class="input mono" />
+              </label>
+              <label id="qwen-auraflow-field" style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                AuraFlow Shift (Qwen 2.1 Önerilen: 3.0)
+                <input type="number" step="any" name="auraFlowShift" class="input mono" />
+              </label>
+              <label id="anima-ref-lora-field" class="hidden" style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Anima Ref Adapter LoRA (models/loras)
+                <input name="refAdapterLora" class="input mono" />
+              </label>
+              <label id="anima-ref-guidance-field" class="hidden" style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Normal / Hasarlı Ref Guidance
+                <div style="display:flex;gap:6px;">
+                  <input type="number" step="0.1" name="refGuidanceIntact" title="Normal Ref Guidance (3.5)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.1" name="refGuidanceModified" title="Hasarlı Ref Guidance (2.4)" class="input mono" style="flex:1;min-width:0;" />
+                </div>
+              </label>
+              <label id="anima-ref-strength-field" class="hidden" style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Normal / Hasarlı Strength &amp; Ref End
+                <div style="display:flex;gap:6px;">
+                  <input type="number" step="0.05" name="refStrengthIntact" title="Normal Ref Strength (0.72)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.05" name="refStrengthModified" title="Hasarlı Ref Strength (0.60)" class="input mono" style="flex:1;min-width:0;" />
+                  <input type="number" step="0.05" name="refEnd" title="Ref End Eşiği (0.60)" class="input mono" style="flex:1;min-width:0;" />
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.35);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;">
+            <div class="toolbar">
+              <div>
+                <strong style="font-size:13px;color:#fff;">Otomatik Görsel Kalite Kontrol (QC) Motoru</strong>
+                <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
+                  Sahne görseli üretildiğinde yerel LM Studio Vision (VLM) modeliyle uzuv/anatomi, karakter sayısı, klonlama ve saç rengi kontrolü yapar. WAI-Illustrious v17 modunda ince hataları SDXL Img2Img ile, yapısal/klon hatalarını ise temiz yeniden çizimle düzeltir; Qwen 2.1 modunda yerinde düzenler.
+                </p>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#7dd3fc;cursor:pointer;background:rgba(14,165,233,0.14);border:1px solid rgba(14,165,233,0.45);padding:6px 12px;border-radius:8px;">
+                <input type="checkbox" name="qcEnabled" />
+                <span>Kalite Kontrol Motoru Aktif</span>
+              </label>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Kontrol Sertlik Seviyesi
+                <select name="qcStrictness" class="input">
+                  <option value="low">Düşük · Esnek (Eşik: 60/100 · Ufak hatalara onay verir)</option>
+                  <option value="medium">Orta · Dengeli (Eşik: 75/100 · Önerilen)</option>
+                  <option value="high">Yüksek · Titiz (Eşik: 88/100 · El/parmak dahil sıkı kontrol)</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Maksimum Yeniden Üretim Hakkı
+                <select name="qcMaxRetries" class="input mono">
+                  <option value="1">1 Tekrar (En Hızlı · Maks. 2 Deneme)</option>
+                  <option value="2">2 Tekrar (Dengeli · Maks. 3 Deneme)</option>
+                  <option value="3">3 Tekrar (Maksimum Kalite · Maks. 4 Deneme)</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+                Özel Vision (VLM) Model Adı (İsteğe Bağlı)
+                <input name="qcVisionModel" class="input mono" placeholder="Boşsa LM Studio'daki gerçek VLM otomatik seçilir (ör. qwen2.5-vl-7b)" />
+                <span style="font-size:11px;color:#94a3b8;">Not: mmproj/Vision desteği olmayan metin modelleri görsel okuyamaz.</span>
+              </label>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="toolbar">
+              <span style="font-size:12px;color:var(--muted);">Stil Ön Eki (Style Prefix) &amp; Özel Prompt Kalıpları</span>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                <button type="button" class="btn btn-sky preset-style style-btn-wai" data-style="wai_anime">WAI · Illustrious Anime</button>
+                <button type="button" class="btn preset-style style-btn-wai" data-style="wai_semi_real">WAI · Yarı-Gerçekçi</button>
+                <button type="button" class="btn preset-style style-btn-wai" data-style="wai_dark_fantasy">WAI · Karanlık Fantezi</button>
+                <button type="button" class="btn preset-style style-btn-qwen hidden" data-style="semi_real">Qwen · Yarı-Gerçekçi</button>
+                <button type="button" class="btn preset-style style-btn-qwen hidden" data-style="cinematic_photo">Qwen · Sinematik</button>
+                <button type="button" class="btn preset-style style-btn-qwen hidden" data-style="webtoon">Webtoon / Manhwa</button>
+                <button type="button" id="toggle-custom-preset-btn" class="btn btn-sky">+ Özel Kalıp Oluştur</button>
+              </div>
+            </div>
+            <div id="custom-style-presets-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+            <div id="custom-preset-creator" class="hidden" style="background:var(--surface-alt);border:1px solid rgba(14,165,233,0.45);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;">
+              <div class="toolbar">
+                <strong style="font-size:12px;color:#fff;">Yeni Özel Görsel Prompt Kalıbı Oluştur</strong>
+                <span class="meta-line">Çeşitli stil kalıpları oluşturup istediğiniz zaman tek tıkla seçebilirsiniz</span>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
+                <input type="text" id="custom-preset-name" class="input" placeholder="Kalıp Adı (ör. Gotik Karanlık Anime, Retro Manhwa)" />
+                <input type="text" id="custom-preset-prefix" class="input mono" placeholder="Stil Ön Eki (boş bırakılırsa aşağıdaki Stil Ön Eki alanı kullanılır)" />
+              </div>
+              <input type="text" id="custom-preset-negative" class="input mono" placeholder="İsteğe Bağlı Özel Negatif Prompt (boş bırakılırsa aşağıdaki Negatif Prompt alanı kullanılır)" />
+              <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+                <button type="button" id="use-current-for-preset-btn" class="btn">Mevcut Stil Alanlarını Kopyala</button>
+                <button type="button" id="cancel-custom-preset-btn" class="btn">Kapat</button>
+                <button type="button" id="save-custom-preset-btn" class="primary-btn">Kalıbı Kaydet &amp; Uygula</button>
+              </div>
+            </div>
+            <textarea name="stylePrefix" rows="2" class="input mono"></textarea>
+          </div>
+
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
+            Negatif Prompt
+            <textarea name="negativePrompt" rows="2" class="input mono"></textarea>
+          </label>
+          <div style="display:flex;justify-content:flex-end;border-top:1px solid var(--border);padding-top:14px;">
+            <button type="submit" class="primary-btn settings-save-btn">Ayarları Kaydet</button>
+          </div>
         </div>
-        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);">
-          Negatif Prompt
-          <textarea name="negativePrompt" rows="2" class="input mono"></textarea>
-        </label>
-        <div style="display:flex;justify-content:flex-end;border-top:1px solid var(--border);padding-top:14px;">
-          <button type="submit" class="primary-btn settings-save-btn">Ayarları Kaydet</button>
+
+        <div id="settings-subtab-lora" class="hidden" style="display:flex;flex-direction:column;gap:18px;">
+          <div style="background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:14px;">
+            <div class="toolbar">
+              <div>
+                <strong style="font-size:14px;color:#fff;">Çoklu LoRA Yöneticisi &amp; Sıralı Zincir</strong>
+                <p id="lora-scan-status" style="margin:3px 0 0;font-size:12px;color:var(--muted);">
+                  ComfyUI <code>models/loras/</code> klasöründeki LoRA dosyalarını tarar. Birden fazla LoRA aynı anda sıralı zincir (Node #100+) olarak çalıştırılabilir.
+                </p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button type="button" id="scan-loras-btn" class="btn btn-sky">ComfyUI'dan Tara</button>
+                <button type="button" id="disable-all-loras-btn" class="btn">Tümünü Kapat</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1;min-width:240px;">
+                <input type="text" id="lora-search-input" class="input mono" placeholder="LoRA dosya adı veya alt klasör ara..." style="flex:1;min-width:200px;" />
+                <div class="subtab-bar">
+                  <button type="button" id="lora-filter-all" class="subtab-btn active" style="padding:4px 10px;">Tümü</button>
+                  <button type="button" id="lora-filter-active" class="subtab-btn" style="padding:4px 10px;">Yalnızca Aktifler</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="text" id="manual-lora-name" class="input mono" placeholder="Manuel dosya (ör. detail_tweaker.safetensors)" style="min-width:240px;" />
+                <button type="button" id="add-manual-lora-btn" class="btn">+ Manuel Ekle</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;">
+            <div class="toolbar">
+              <div>
+                <strong style="font-size:13px;color:#fff;">Aktif Çoklu LoRA Zinciri (Yukarıdan Aşağıya Sırayla Uygulanır)</strong>
+                <p style="margin:2px 0 0;font-size:11px;color:var(--muted);">
+                  Model Gücü (UNet) ve CLIP Gücü <code>-2.0</code> ile <code>2.0</code> arasında ayarlanabilir. Trigger Words doluysa pozitif prompta otomatik eklenir.
+                </p>
+              </div>
+              <span id="active-lora-summary" class="mono meta-line">0 aktif · 0 zincirde</span>
+            </div>
+            <div id="active-loras-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+
+          <div style="background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;">
+            <div class="toolbar" style="padding:12px 16px;border-bottom:1px solid var(--border);">
+              <div>
+                <strong style="font-size:13px;color:#fff;">İndirilen LoRAlar (ComfyUI\models\loras\)</strong>
+                <span class="meta-line" style="margin-left:8px;">İstediğiniz LoRAları tek tıkla zincire ekleyip aynı anda aktif edebilirsiniz</span>
+              </div>
+              <span id="library-lora-count" class="mono meta-line">0 dosya</span>
+            </div>
+            <div id="library-loras-list" style="max-height:380px;overflow-y:auto;"></div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;border-top:1px solid var(--border);padding-top:14px;">
+            <button type="submit" class="primary-btn settings-save-btn">LoRA &amp; Motor Ayarlarını Kaydet</button>
+          </div>
         </div>
       </form>
     </section>
@@ -588,7 +742,17 @@ export function renderSidecarHtml() {
         activeChat: '',
         blurNude: true,
         config: null,
-        diag: null
+        diag: null,
+        settingsSubTab: 'general',
+        availableLoras: [],
+        loraLoading: false,
+        hasLoraLoader: true,
+        hasLoraLoaderModelOnly: true,
+        comfyReachableForLoras: false,
+        loraSearch: '',
+        loraFilter: 'all',
+        activeLorasDraft: [],
+        editingEngineMode: 'wai_illustrious_v17'
       };
 
       const esc = (v) => String(v || '')
@@ -843,6 +1007,253 @@ export function renderSidecarHtml() {
           }).join('');
       }
 
+      function clampStrength(val, fallback) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.round(Math.max(-2.0, Math.min(2.0, n)) * 100) / 100;
+      }
+
+      function normalizeLoraDraftList(list) {
+        if (!Array.isArray(list)) return [];
+        const seen = new Set();
+        const out = [];
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (!item || typeof item !== 'object') continue;
+          const name = String(item.name || item.loraName || '').trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            id: String(item.id || ('lora_' + (i + 1))).trim(),
+            name,
+            enabled: item.enabled !== false,
+            strengthModel: clampStrength(item.strengthModel ?? item.strength_model, 0.8),
+            strengthClip: clampStrength(item.strengthClip ?? item.strength_clip, 0.8),
+            triggerWords: String(item.triggerWords ?? item.trigger_words ?? '').trim(),
+            applyTo: item.applyTo === 'scenes_only' ? 'scenes_only' : 'all'
+          });
+        }
+        return out;
+      }
+
+      function syncEngineFieldsVisibility(engineMode) {
+        const mode = engineMode === 'qwen21_omni' || engineMode === 'anima' ? engineMode : 'wai_illustrious_v17';
+        const isWai = mode === 'wai_illustrious_v17';
+        const isQwen = mode === 'qwen21_omni';
+        const isAnima = mode === 'anima';
+
+        document.getElementById('wai-settings-panel')?.classList.toggle('hidden', !isWai);
+        document.getElementById('unet-engine-settings-panel')?.classList.toggle('hidden', isWai);
+
+        document.getElementById('qwen-turbo-toggle-wrap')?.classList.toggle('hidden', !isQwen);
+        document.getElementById('qwen-turbo-lora-field')?.classList.toggle('hidden', !isQwen);
+        document.getElementById('qwen-auraflow-field')?.classList.toggle('hidden', !isQwen);
+
+        document.getElementById('anima-ref-lora-field')?.classList.toggle('hidden', !isAnima);
+        document.getElementById('anima-ref-guidance-field')?.classList.toggle('hidden', !isAnima);
+        document.getElementById('anima-ref-strength-field')?.classList.toggle('hidden', !isAnima);
+
+        const unetTitle = document.getElementById('unet-panel-title');
+        const unetDesc = document.getElementById('unet-panel-desc');
+        const unetLabel = document.getElementById('unet-input-label');
+        const clipLabel = document.getElementById('clip-input-label');
+        const cfgLabel = document.getElementById('cfg-label-text');
+
+        if (isWai) {
+          if (cfgLabel) cfgLabel.textContent = 'CFG Ölçeği (WAI Önerilen: 5.5)';
+        } else if (isQwen) {
+          if (cfgLabel) cfgLabel.textContent = 'CFG Ölçeği (Qwen Standart: 3.6 · Turbo: 1.0)';
+          if (unetTitle) unetTitle.textContent = 'Qwen-Image-2.1 Uncensored Omni Model & Turbo LoRA Ayarları';
+          if (unetDesc) unetDesc.innerHTML = '<code>models/diffusion_models/</code> + <code>Qwen3-VL 8B CLIP</code> + <code>2.1 VAE</code> kullanarak doğal dil ve yerel çoklu referans (&lt;image1&gt;..&lt;image4&gt;) ile sahne üretir.';
+          if (unetLabel) unetLabel.textContent = 'Diffusion Model (UNet / GGUF)';
+          if (clipLabel) clipLabel.textContent = 'Text Encoder (CLIP / Qwen3-VL 8B)';
+        } else {
+          if (cfgLabel) cfgLabel.textContent = 'CFG Ölçeği (Anima Önerilen: 4.0)';
+          if (unetTitle) unetTitle.textContent = 'Anima v1.1 Model & AnimaRefAdapter Ayarları';
+          if (unetDesc) unetDesc.innerHTML = '<code>models/diffusion_models/</code> + <code>Qwen3 0.6B Base CLIP</code> + <code>AnimaRefAdapter</code> ile referans karakter kilitli sahne üretir.';
+          if (unetLabel) unetLabel.textContent = 'Anima Diffusion Model (UNet)';
+          if (clipLabel) clipLabel.textContent = 'Anima Text Encoder (Qwen3 0.6B CLIP)';
+        }
+
+        document.querySelectorAll('.style-btn-wai').forEach((btn) => btn.classList.toggle('hidden', !isWai));
+        document.querySelectorAll('.style-btn-qwen').forEach((btn) => btn.classList.toggle('hidden', isWai));
+
+        const form = document.getElementById('settings-form');
+        const currentUnet = String(form?.elements?.unetName?.value || '');
+        document.querySelectorAll('.preset-engine').forEach((btn) => {
+          const p = btn.getAttribute('data-preset');
+          let isActive = false;
+          if (p === 'wai_v17' && isWai) isActive = true;
+          else if (p === 'anima' && isAnima) isActive = true;
+          else if (isQwen) {
+            if (p === 'qwen_nvfp4' && /nvfp4/i.test(currentUnet)) isActive = true;
+            else if (p === 'qwen_gguf' && /\\.gguf$/i.test(currentUnet)) isActive = true;
+            else if (p === 'qwen_fp8' && !/nvfp4/i.test(currentUnet) && !/\\.gguf$/i.test(currentUnet)) isActive = true;
+          }
+          btn.classList.toggle('btn-sky', isActive);
+        });
+      }
+
+      function renderLoraManager() {
+        const activeListEl = document.getElementById('active-loras-list');
+        const libraryListEl = document.getElementById('library-loras-list');
+        const subtabCountEl = document.getElementById('lora-subtab-count');
+        const summaryEl = document.getElementById('active-lora-summary');
+        const libCountEl = document.getElementById('library-lora-count');
+        const scanStatusEl = document.getElementById('lora-scan-status');
+        const scopeHintEl = document.getElementById('lora-engine-scope-hint');
+
+        const draft = Array.isArray(state.activeLorasDraft) ? state.activeLorasDraft : [];
+        const enabledCount = draft.filter((l) => l.enabled !== false).length;
+        if (subtabCountEl) subtabCountEl.textContent = '(' + enabledCount + ' Aktif)';
+        if (summaryEl) summaryEl.textContent = enabledCount + ' aktif · ' + draft.length + ' zincirde';
+        if (scopeHintEl) {
+          const modeName = state.editingEngineMode === 'wai_illustrious_v17'
+            ? 'WAI-Illustrious v17'
+            : state.editingEngineMode === 'qwen21_omni'
+              ? 'Qwen-Image-2.1 Omni'
+              : 'Anima v1.1';
+          scopeHintEl.textContent = 'Aktif profil: ' + modeName + ' · Her motor kendi ayarlarını ve LoRA zincirini ayrı saklar.';
+        }
+        if (scanStatusEl) {
+          if (state.loraLoading) {
+            scanStatusEl.textContent = 'ComfyUI LoRA listesi taranıyor...';
+          } else if (state.comfyReachableForLoras) {
+            const nodeNote = state.hasLoraLoader
+              ? 'LoraLoader (Model + CLIP)'
+              : state.hasLoraLoaderModelOnly
+                ? 'LoraLoaderModelOnly (Yalnızca Model)'
+                : 'LoraLoader düğümü bulunamadı';
+            scanStatusEl.textContent = 'ComfyUI bağlı · ' + state.availableLoras.length + ' LoRA bulundu · ' + nodeNote;
+          } else {
+            scanStatusEl.textContent = 'ComfyUI çevrimdışı (port 8188). İsterseniz dosya adını aşağıdan manuel ekleyebilirsiniz.';
+          }
+        }
+
+        if (activeListEl) {
+          if (!draft.length) {
+            activeListEl.innerHTML = '<div style="padding:18px;text-align:center;border:1px dashed var(--border);border-radius:8px;color:var(--dim);font-size:12px;">Henüz aktif LoRA yok. Aşağıdaki ComfyUI kütüphanesinden bir veya birden fazla LoRA seçip aynı anda çalıştırabilirsiniz.</div>';
+          } else {
+            activeListEl.innerHTML = draft.map((item, idx) => {
+              const itemName = String(item.name || item.loraName || '');
+              const shortName = itemName.split(/[\\\\/]/).pop() || itemName;
+              const folderPart = itemName.includes('/') || itemName.includes('\\\\')
+                ? itemName.slice(0, itemName.length - shortName.length).replace(/[\\\\/]+$/, '')
+                : 'models/loras';
+              return '<div class="lora-stack-row" data-lora-idx="' + idx + '" style="opacity:' + (item.enabled !== false ? '1' : '0.68') + ';">' +
+                '<div class="toolbar">' +
+                  '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+                    '<input type="checkbox" class="act-lora-enabled" data-idx="' + idx + '" ' + (item.enabled !== false ? 'checked' : '') + ' title="Etkinleştir / Devre Dışı Bırak" />' +
+                    '<span class="mono" style="font-size:12px;color:#7dd3fc;font-weight:600;">#' + (idx + 1) + '</span>' +
+                    '<div style="min-width:0;">' +
+                      '<div class="mono" style="font-size:13px;font-weight:600;color:#fff;word-break:break-word;">' + esc(shortName) + '</div>' +
+                      '<div class="mono meta-line" style="font-size:11px;">' + esc(folderPart) + ' · ' + (item.enabled !== false ? 'Aktif' : 'Pasif') + '</div>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                    '<select class="input act-lora-scope" data-idx="' + idx + '" style="padding:5px 8px;font-size:11px;">' +
+                      '<option value="all"' + (item.applyTo !== 'scenes_only' ? ' selected' : '') + '>Sahneler + Kartlar</option>' +
+                      '<option value="scenes_only"' + (item.applyTo === 'scenes_only' ? ' selected' : '') + '>Yalnızca Sahneler</option>' +
+                    '</select>' +
+                    '<button type="button" class="btn act-lora-up" data-idx="' + idx + '"' + (idx === 0 ? ' disabled' : '') + ' title="Yukarı Taşı">↑</button>' +
+                    '<button type="button" class="btn act-lora-down" data-idx="' + idx + '"' + (idx === draft.length - 1 ? ' disabled' : '') + ' title="Aşağı Taşı">↓</button>' +
+                    '<button type="button" class="btn act-lora-remove" data-idx="' + idx + '" style="color:var(--err);">Kaldır</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end;">' +
+                  '<div style="display:flex;flex-direction:column;gap:5px;">' +
+                    '<div class="toolbar" style="font-size:11px;color:var(--muted);"><span>Model Gücü (UNet)</span><span class="mono act-lora-model-readout" style="color:#fff;">' + item.strengthModel.toFixed(2) + '</span></div>' +
+                    '<div style="display:flex;align-items:center;gap:8px;">' +
+                      '<input type="range" min="-2" max="2" step="0.05" value="' + item.strengthModel + '" class="lora-range act-lora-model-range" data-idx="' + idx + '" />' +
+                      '<input type="number" min="-2" max="2" step="0.05" value="' + item.strengthModel + '" class="input mono act-lora-model-num" data-idx="' + idx + '" style="width:70px;" />' +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="display:flex;flex-direction:column;gap:5px;">' +
+                    '<div class="toolbar" style="font-size:11px;color:var(--muted);"><span>CLIP Gücü</span><span class="mono act-lora-clip-readout" style="color:#fff;">' + item.strengthClip.toFixed(2) + '</span></div>' +
+                    '<div style="display:flex;align-items:center;gap:8px;">' +
+                      '<input type="range" min="-2" max="2" step="0.05" value="' + item.strengthClip + '" class="lora-range act-lora-clip-range" data-idx="' + idx + '" />' +
+                      '<input type="number" min="-2" max="2" step="0.05" value="' + item.strengthClip + '" class="input mono act-lora-clip-num" data-idx="' + idx + '" style="width:70px;" />' +
+                    '</div>' +
+                  '</div>' +
+                  '<label style="display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted);">' +
+                    'Trigger Words (Otomatik Prompt Eki)' +
+                    '<input type="text" value="' + esc(item.triggerWords || '') + '" data-idx="' + idx + '" class="input mono act-lora-triggers" placeholder="ör. anime style, detailed eyes" />' +
+                  '</label>' +
+                '</div>' +
+              '</div>';
+            }).join('');
+          }
+        }
+
+        if (libraryListEl) {
+          const query = String(state.loraSearch || '').trim().toLowerCase();
+          const allLib = Array.from(new Set([
+            ...(Array.isArray(state.availableLoras) ? state.availableLoras : []),
+            ...draft.map((d) => String(d.name || d.loraName || '')).filter(Boolean)
+          ])).sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+
+          const filtered = allLib.filter((name) => {
+            if (query && !name.toLowerCase().includes(query)) return false;
+            if (state.loraFilter === 'active') {
+              return draft.some((d) => String(d.name || d.loraName || '').toLowerCase() === name.toLowerCase() && d.enabled !== false);
+            }
+            return true;
+          });
+
+          if (libCountEl) libCountEl.textContent = filtered.length + ' / ' + allLib.length + ' dosya';
+
+          if (!filtered.length) {
+            libraryListEl.innerHTML = '<div style="padding:24px;text-align:center;color:var(--dim);font-size:12px;">' +
+              (allLib.length ? 'Arama veya filtreyle eşleşen LoRA bulunamadı.' : 'ComfyUI üzerinde LoRA bulunamadı veya bağlantı kurulamadı. Yukarıdan "ComfyUI\\\'dan Tara" veya "Manuel Ekle" kullanın.') +
+              '</div>';
+          } else {
+            libraryListEl.innerHTML = filtered.map((name) => {
+              const stackIdx = draft.findIndex((d) => String(d.name || d.loraName || '').toLowerCase() === name.toLowerCase());
+              const isAdded = stackIdx >= 0;
+              const isActive = isAdded && draft[stackIdx].enabled !== false;
+              const shortName = String(name).split(/[\\\\/]/).pop() || name;
+              const folderPart = name.includes('/') || name.includes('\\\\')
+                ? name.slice(0, name.length - shortName.length).replace(/[\\\\/]+$/, '')
+                : 'Kök dizin';
+              return '<div class="lora-lib-row">' +
+                '<div style="min-width:0;flex:1;">' +
+                  '<div class="mono" style="font-size:12px;font-weight:500;color:' + (isActive ? '#fff' : 'var(--text)') + ';word-break:break-word;">' + esc(shortName) + '</div>' +
+                  '<div class="mono meta-line" style="font-size:11px;">' + esc(folderPart) + (isActive ? ' · Zincirde #' + (stackIdx + 1) + ' (' + draft[stackIdx].strengthModel.toFixed(2) + ')' : isAdded ? ' · Zincirde (Pasif)' : '') + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn ' + (isActive ? 'btn-sky' : '') + ' act-toggle-library-lora" data-lora="' + esc(name) + '">' +
+                  (isActive ? 'Aktif (#' + (stackIdx + 1) + ') · Kapat' : isAdded ? 'Etkinleştir' : 'Aktif Et') +
+                '</button>' +
+              '</div>';
+            }).join('');
+          }
+        }
+      }
+
+      async function scanLoras(forceRefresh) {
+        state.loraLoading = true;
+        renderLoraManager();
+        try {
+          const data = await api('/v1/loras' + (forceRefresh ? '?refresh=1' : ''));
+          state.availableLoras = Array.isArray(data.loras) ? data.loras : [];
+          state.hasLoraLoader = data.hasLoraLoader !== false;
+          state.hasLoraLoaderModelOnly = data.hasLoraLoaderModelOnly !== false;
+          state.comfyReachableForLoras = Boolean(data.comfyReachable);
+          if (forceRefresh) {
+            showToast(state.comfyReachableForLoras
+              ? (state.availableLoras.length + ' LoRA tarandı')
+              : 'ComfyUI çevrimdışı (port 8188)');
+          }
+        } catch (err) {
+          state.comfyReachableForLoras = false;
+          if (forceRefresh) showToast('LoRA tarama hatası: ' + err.message);
+        } finally {
+          state.loraLoading = false;
+          renderLoraManager();
+        }
+      }
+
       function fillSettingsForm() {
         if (!state.config) return;
         const form = document.getElementById('settings-form');
@@ -852,19 +1263,30 @@ export function renderSidecarHtml() {
           if (el.type === 'checkbox') el.checked = Boolean(v);
           else if (typeof el.value !== 'undefined') el.value = v ?? '';
         }
+        state.editingEngineMode = state.config.engineMode || 'wai_illustrious_v17';
+        state.activeLorasDraft = normalizeLoraDraftList(state.config.activeLoras);
+        syncEngineFieldsVisibility(state.editingEngineMode);
         renderCustomStylePresets();
+        renderLoraManager();
       }
 
       async function loadAll() {
-        const [chatsRes, cfgRes, diagRes, stRes] = await Promise.all([
+        const [chatsRes, cfgRes, diagRes, stRes, lorasRes] = await Promise.all([
           api('/v1/chats'),
           api('/v1/config'),
           api('/v1/diagnostics').catch(() => null),
-          api('/v1/status').catch(() => null)
+          api('/v1/status').catch(() => null),
+          api('/v1/loras').catch(() => null)
         ]);
         state.chats = chatsRes.chats || {};
         state.config = cfgRes.config;
         if (diagRes) state.diag = diagRes;
+        if (lorasRes) {
+          state.availableLoras = Array.isArray(lorasRes.loras) ? lorasRes.loras : [];
+          state.hasLoraLoader = lorasRes.hasLoraLoader !== false;
+          state.hasLoraLoaderModelOnly = lorasRes.hasLoraLoaderModelOnly !== false;
+          state.comfyReachableForLoras = Boolean(lorasRes.comfyReachable);
+        }
         renderProgress(stRes);
         if (stRes && stRes.phase !== 'idle') setTimeout(pollStatusOnce, 900);
         renderVault();
@@ -880,6 +1302,24 @@ export function renderSidecarHtml() {
           ['vault', 'diag', 'settings'].forEach((id) => {
             document.getElementById('tab-' + id).classList.toggle('hidden', id !== t);
           });
+          if (t === 'settings' && !state.availableLoras.length) {
+            scanLoras(false);
+          }
+        });
+      });
+
+      document.querySelectorAll('[data-settings-subtab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const sub = btn.getAttribute('data-settings-subtab');
+          state.settingsSubTab = sub;
+          document.querySelectorAll('[data-settings-subtab]').forEach((b) => {
+            b.classList.toggle('active', b.getAttribute('data-settings-subtab') === sub);
+          });
+          document.getElementById('settings-subtab-general')?.classList.toggle('hidden', sub !== 'general');
+          document.getElementById('settings-subtab-lora')?.classList.toggle('hidden', sub !== 'lora');
+          if (sub === 'lora' && !state.availableLoras.length) {
+            scanLoras(false);
+          }
         });
       });
 
@@ -1076,7 +1516,25 @@ export function renderSidecarHtml() {
       function applyEngineDefaultsToForm(targetMode, isTurbo) {
         const form = document.getElementById('settings-form');
         if (!form) return;
+        if (state.config) {
+          if (!state.config.engineProfiles || typeof state.config.engineProfiles !== 'object') {
+            state.config.engineProfiles = {};
+          }
+          const prevMode = state.editingEngineMode || state.config.engineMode || 'wai_illustrious_v17';
+          state.config.engineProfiles[prevMode] = Object.assign(
+            {},
+            state.config.engineProfiles[prevMode] || {},
+            { activeLoras: normalizeLoraDraftList(state.activeLorasDraft) }
+          );
+        }
+        state.editingEngineMode = targetMode;
         const prof = state.config && state.config.engineProfiles && state.config.engineProfiles[targetMode];
+        state.activeLorasDraft = normalizeLoraDraftList(
+          prof && Array.isArray(prof.activeLoras)
+            ? prof.activeLoras
+            : (state.config && state.config.engineMode === targetMode ? state.config.activeLoras : [])
+        );
+
         if (targetMode === 'wai_illustrious_v17') {
           if (form.elements.useTurboLora) form.elements.useTurboLora.checked = false;
           form.elements.steps.value = (prof && prof.steps) || 28;
@@ -1106,10 +1564,178 @@ export function renderSidecarHtml() {
           form.elements.stylePrefix.value = (prof && prof.stylePrefix) || STYLE_PRESETS.semi_real;
           form.elements.negativePrompt.value = (prof && prof.negativePrompt) || QWEN_DEFAULT_NEG;
         }
+        syncEngineFieldsVisibility(targetMode);
+        renderLoraManager();
       }
 
+      document.getElementById('scan-loras-btn')?.addEventListener('click', () => {
+        scanLoras(true);
+      });
+
+      document.getElementById('disable-all-loras-btn')?.addEventListener('click', () => {
+        state.activeLorasDraft = state.activeLorasDraft.map((item) => Object.assign({}, item, { enabled: false }));
+        renderLoraManager();
+      });
+
+      document.getElementById('lora-search-input')?.addEventListener('input', (e) => {
+        state.loraSearch = String(e.target.value || '');
+        renderLoraManager();
+      });
+
+      document.getElementById('lora-filter-all')?.addEventListener('click', () => {
+        state.loraFilter = 'all';
+        document.getElementById('lora-filter-all')?.classList.add('active');
+        document.getElementById('lora-filter-active')?.classList.remove('active');
+        renderLoraManager();
+      });
+
+      document.getElementById('lora-filter-active')?.addEventListener('click', () => {
+        state.loraFilter = 'active';
+        document.getElementById('lora-filter-active')?.classList.add('active');
+        document.getElementById('lora-filter-all')?.classList.remove('active');
+        renderLoraManager();
+      });
+
+      function addOrEnableLoraByName(name) {
+        const clean = String(name || '').trim();
+        if (!clean) return;
+        const existingIdx = state.activeLorasDraft.findIndex((d) => String(d.name || d.loraName || '').toLowerCase() === clean.toLowerCase());
+        if (existingIdx >= 0) {
+          state.activeLorasDraft[existingIdx].enabled = true;
+        } else {
+          state.activeLorasDraft.push({
+            id: 'lora_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+            name: clean,
+            enabled: true,
+            strengthModel: 0.8,
+            strengthClip: 0.8,
+            triggerWords: '',
+            applyTo: 'all'
+          });
+        }
+        renderLoraManager();
+      }
+
+      document.getElementById('add-manual-lora-btn')?.addEventListener('click', () => {
+        const input = document.getElementById('manual-lora-name');
+        const val = String(input?.value || '').trim();
+        if (!val) {
+          showToast('Lütfen LoRA dosya adını yazın (ör. style.safetensors)');
+          input?.focus();
+          return;
+        }
+        addOrEnableLoraByName(val);
+        if (!state.availableLoras.some((l) => l.toLowerCase() === val.toLowerCase())) {
+          state.availableLoras = [...state.availableLoras, val].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+        }
+        if (input) input.value = '';
+        renderLoraManager();
+        showToast('LoRA zincire eklendi (Kaydetmeyi unutmayın)');
+      });
+
+      document.getElementById('library-loras-list')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.act-toggle-library-lora');
+        if (!btn) return;
+        const name = btn.getAttribute('data-lora');
+        if (!name) return;
+        const idx = state.activeLorasDraft.findIndex((d) => String(d.name || d.loraName || '').toLowerCase() === name.toLowerCase());
+        if (idx >= 0) {
+          state.activeLorasDraft[idx].enabled = !(state.activeLorasDraft[idx].enabled !== false);
+          renderLoraManager();
+        } else {
+          addOrEnableLoraByName(name);
+        }
+      });
+
+      const activeLorasListEl = document.getElementById('active-loras-list');
+      activeLorasListEl?.addEventListener('click', (e) => {
+        const upBtn = e.target.closest('.act-lora-up');
+        const downBtn = e.target.closest('.act-lora-down');
+        const removeBtn = e.target.closest('.act-lora-remove');
+        if (upBtn) {
+          const idx = Number(upBtn.getAttribute('data-idx'));
+          if (idx > 0 && idx < state.activeLorasDraft.length) {
+            const copy = [...state.activeLorasDraft];
+            const tmp = copy[idx - 1];
+            copy[idx - 1] = copy[idx];
+            copy[idx] = tmp;
+            state.activeLorasDraft = copy;
+            renderLoraManager();
+          }
+        } else if (downBtn) {
+          const idx = Number(downBtn.getAttribute('data-idx'));
+          if (idx >= 0 && idx < state.activeLorasDraft.length - 1) {
+            const copy = [...state.activeLorasDraft];
+            const tmp = copy[idx + 1];
+            copy[idx + 1] = copy[idx];
+            copy[idx] = tmp;
+            state.activeLorasDraft = copy;
+            renderLoraManager();
+          }
+        } else if (removeBtn) {
+          const idx = Number(removeBtn.getAttribute('data-idx'));
+          if (idx >= 0 && idx < state.activeLorasDraft.length) {
+            state.activeLorasDraft = state.activeLorasDraft.filter((_, i) => i !== idx);
+            renderLoraManager();
+          }
+        }
+      });
+
+      activeLorasListEl?.addEventListener('change', (e) => {
+        const target = e.target;
+        const idx = Number(target.getAttribute('data-idx'));
+        if (!Number.isInteger(idx) || !state.activeLorasDraft[idx]) return;
+        if (target.classList.contains('act-lora-enabled')) {
+          state.activeLorasDraft[idx].enabled = Boolean(target.checked);
+          renderLoraManager();
+        } else if (target.classList.contains('act-lora-scope')) {
+          state.activeLorasDraft[idx].applyTo = target.value === 'scenes_only' ? 'scenes_only' : 'all';
+        } else if (target.classList.contains('act-lora-model-num')) {
+          state.activeLorasDraft[idx].strengthModel = clampStrength(target.value, 0.8);
+          renderLoraManager();
+        } else if (target.classList.contains('act-lora-clip-num')) {
+          state.activeLorasDraft[idx].strengthClip = clampStrength(target.value, 0.8);
+          renderLoraManager();
+        }
+      });
+
+      activeLorasListEl?.addEventListener('input', (e) => {
+        const target = e.target;
+        const idx = Number(target.getAttribute('data-idx'));
+        if (!Number.isInteger(idx) || !state.activeLorasDraft[idx]) return;
+        const row = target.closest('.lora-stack-row');
+        if (target.classList.contains('act-lora-model-range')) {
+          const val = clampStrength(target.value, 0.8);
+          state.activeLorasDraft[idx].strengthModel = val;
+          const numEl = row?.querySelector('.act-lora-model-num');
+          const rdEl = row?.querySelector('.act-lora-model-readout');
+          if (numEl) numEl.value = val;
+          if (rdEl) rdEl.textContent = val.toFixed(2);
+        } else if (target.classList.contains('act-lora-clip-range')) {
+          const val = clampStrength(target.value, 0.8);
+          state.activeLorasDraft[idx].strengthClip = val;
+          const numEl = row?.querySelector('.act-lora-clip-num');
+          const rdEl = row?.querySelector('.act-lora-clip-readout');
+          if (numEl) numEl.value = val;
+          if (rdEl) rdEl.textContent = val.toFixed(2);
+        } else if (target.classList.contains('act-lora-triggers')) {
+          state.activeLorasDraft[idx].triggerWords = String(target.value || '');
+        }
+      });
+
       document.querySelector('#settings-form select[name="engineMode"]')?.addEventListener('change', (e) => {
-        applyEngineDefaultsToForm(e.target.value, undefined);
+        const nextMode = e.target.value;
+        const form = document.getElementById('settings-form');
+        if (nextMode === 'qwen21_omni' && form?.elements?.unetName && /anima/i.test(form.elements.unetName.value)) {
+          form.elements.unetName.value = 'qwen-image-2.1-step90000-FP8-comfy.safetensors';
+          form.elements.clipName.value = 'qwen3vl_8b_fp8_scaled.safetensors';
+          form.elements.vaeName.value = 'qwen_image_2.1_vae_bf16.safetensors';
+        } else if (nextMode === 'anima' && form?.elements?.unetName && /qwen-image-2\.1/i.test(form.elements.unetName.value)) {
+          form.elements.unetName.value = 'anima-aesthetic-v1.1.safetensors';
+          form.elements.clipName.value = 'qwen_3_06b_base.safetensors';
+          form.elements.vaeName.value = 'qwen_image_vae.safetensors';
+        }
+        applyEngineDefaultsToForm(nextMode, undefined);
         showToast('Motor profili yüklendi — "Ayarları Kaydet" ile uygulayın');
       });
 
@@ -1181,7 +1807,8 @@ export function renderSidecarHtml() {
           useTurboLora: Boolean(form.elements.useTurboLora && form.elements.useTurboLora.checked),
           useIpAdapter: Boolean(form.elements.useIpAdapter && form.elements.useIpAdapter.checked),
           qcEnabled: Boolean(form.elements.qcEnabled && form.elements.qcEnabled.checked),
-          customStylePresets: Array.isArray(state.config && state.config.customStylePresets) ? state.config.customStylePresets : []
+          customStylePresets: Array.isArray(state.config && state.config.customStylePresets) ? state.config.customStylePresets : [],
+          activeLoras: normalizeLoraDraftList(state.activeLorasDraft)
         };
         fd.forEach((val, key) => {
           if (key === 'useTurboLora' || key === 'useIpAdapter' || key === 'qcEnabled') return;
@@ -1208,7 +1835,7 @@ export function renderSidecarHtml() {
             statusEl.style.color = 'var(--ok)';
             statusEl.classList.remove('hidden');
           }
-          showToast('Motor ayarları kaydedildi');
+          showToast('Motor ve LoRA ayarları kaydedildi');
           state.diag = await api('/v1/diagnostics').catch(() => state.diag);
           renderDiagnostics();
         } catch (err) {
@@ -1221,7 +1848,7 @@ export function renderSidecarHtml() {
           }
           showToast('Kaydetme hatası: ' + err.message);
         } finally {
-          saveBtns.forEach((b) => { b.disabled = false; b.textContent = 'Ayarları Kaydet'; });
+          saveBtns.forEach((b, idx) => { b.disabled = false; b.textContent = idx === 2 ? 'LoRA & Motor Ayarlarını Kaydet' : 'Ayarları Kaydet'; });
         }
       });
 

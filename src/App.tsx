@@ -2887,7 +2887,11 @@ export default function App() {
                 ) : (
                   <div className="space-y-2.5 text-xs">
                     <div className="space-y-1">
-                      <label className="text-slate-400">Diffusion Model (UNet / .safetensors veya .gguf)</label>
+                      <label className="text-slate-400">
+                        {config.engineMode === 'anima'
+                          ? 'Anima Diffusion Model (UNet)'
+                          : 'Diffusion Model (UNet / .safetensors veya .gguf)'}
+                      </label>
                       <input
                         type="text"
                         value={config.unetName}
@@ -2896,7 +2900,11 @@ export default function App() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-slate-400">Text Encoder (CLIP / Qwen3-VL 8B)</label>
+                      <label className="text-slate-400">
+                        {config.engineMode === 'anima'
+                          ? 'Text Encoder (CLIP / Qwen3 0.6B Base)'
+                          : 'Text Encoder (CLIP / Qwen3-VL 8B)'}
+                      </label>
                       <input
                         type="text"
                         value={config.clipName}
@@ -2987,7 +2995,7 @@ export default function App() {
               </div>
 
               <div className="space-y-6">
-                {config.engineMode === 'wai_illustrious_v17' || !config.engineMode ? (
+                {(config.engineMode === 'wai_illustrious_v17' || !config.engineMode) && (
                   <div className="border border-sky-500/35 rounded-xl bg-[#111620] p-5 space-y-4">
                     <div className="flex items-center justify-between">
                       <h2 className="text-sm font-semibold text-white">IP-Adapter Plus Karakter &amp; Gardırop Tutarlılığı</h2>
@@ -3073,7 +3081,9 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                ) : (
+                )}
+
+                {config.engineMode === 'qwen21_omni' && (
                   <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
                     <div className="flex items-center justify-between">
                       <h2 className="text-sm font-semibold text-white">Qwen-Image-2.1 Turbo LoRA</h2>
@@ -3107,38 +3117,6 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
-                  <div className="space-y-1 text-xs">
-                    <label className="text-slate-400">İçerik Etiketi (Sansürsüz Motor)</label>
-                    <select
-                      value={config.safetyMode}
-                      onChange={(e) => setConfig({ ...config, safetyMode: e.target.value as EngineConfig['safetyMode'] })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
-                    >
-                      <option value="auto">Otomatik (Sahneye göre: safe / sensitive / nsfw / explicit)</option>
-                      <option value="off">Etiket Kapalı (Tamamen serbest)</option>
-                      <option value="nsfw">NSFW</option>
-                      <option value="explicit">Explicit</option>
-                      <option value="sensitive">Sensitive</option>
-                      <option value="safe">Safe</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1 text-xs">
-                    <label className="text-slate-400">Kare Formatı</label>
-                    <select
-                      value={config.aspectMode || 'vertical_webtoon'}
-                      onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
-                    >
-                      <option value="vertical_webtoon">Dikey Webtoon (Önerilen · WAI 832×1216 / 896×1152 SDXL 1MP)</option>
-                      <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
-                      <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
-                      <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
-                    </select>
-                  </div>
-                </div>
-
                 {config.engineMode === 'anima' && (
                   <div className="border border-slate-700 rounded-xl bg-[#111620] p-5 space-y-4">
                     <div className="flex items-center justify-between">
@@ -3151,6 +3129,15 @@ export default function App() {
                         />
                         Aktif
                       </label>
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      <label className="text-slate-400">Anima Ref Adapter LoRA (ComfyUI\models\loras\)</label>
+                      <input
+                        type="text"
+                        value={config.refAdapterLora || ''}
+                        onChange={(e) => setConfig({ ...config, refAdapterLora: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-white"
+                      />
                     </div>
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div className="space-y-1">
@@ -3198,6 +3185,38 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <div className="border border-slate-800 rounded-xl bg-[#111620] p-5 space-y-4">
+                  <div className="space-y-1 text-xs">
+                    <label className="text-slate-400">İçerik Etiketi (Sansürsüz Motor)</label>
+                    <select
+                      value={config.safetyMode}
+                      onChange={(e) => setConfig({ ...config, safetyMode: e.target.value as EngineConfig['safetyMode'] })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                    >
+                      <option value="auto">Otomatik (Sahneye göre: safe / sensitive / nsfw / explicit)</option>
+                      <option value="off">Etiket Kapalı (Tamamen serbest)</option>
+                      <option value="nsfw">NSFW</option>
+                      <option value="explicit">Explicit</option>
+                      <option value="sensitive">Sensitive</option>
+                      <option value="safe">Safe</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1 text-xs">
+                    <label className="text-slate-400">Kare Formatı</label>
+                    <select
+                      value={config.aspectMode || 'vertical_webtoon'}
+                      onChange={(e) => setConfig({ ...config, aspectMode: e.target.value as EngineConfig['aspectMode'] })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-white"
+                    >
+                      <option value="vertical_webtoon">Dikey Webtoon (Önerilen · WAI 832×1216 / 896×1152 SDXL 1MP)</option>
+                      <option value="portrait_2_3">Sabit Dikey 2:3 (832×1216)</option>
+                      <option value="portrait_3_4">Sabit Dikey 3:4 (896×1152)</option>
+                      <option value="landscape_16_9">Yatay Sinematik (16:9)</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <div className="md:col-span-2 border border-sky-500/35 rounded-xl bg-[#111620] p-5 space-y-4 text-xs">
@@ -3263,24 +3282,36 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-slate-300 font-medium">Görsel Stil Ön Eki &amp; Özel Prompt Kalıpları</label>
                   <div className="flex flex-wrap gap-1.5 items-center">
-                    {[
-                      {
-                        label: 'WAI Varsayılan (Illustrious)',
-                        text: DEFAULT_WAI_STYLE_PREFIX,
-                      },
-                      {
-                        label: 'WAI Anime / Webtoon',
-                        text: 'masterpiece, best quality, amazing quality, very aesthetic, absurdres, anime coloring, cel shading, clean lineart, vibrant lighting',
-                      },
-                      {
-                        label: 'Yarı-Gerçekçi Dijital',
-                        text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
-                      },
-                      {
-                        label: 'Sinematik Film Karesi',
-                        text: 'photorealistic cinematic film still, 35mm anamorphic lens, natural skin pores and fabric texture, moody atmospheric lighting, shallow depth of field, ultra-detailed realism',
-                      },
-                    ].map((preset) => (
+                    {(config.engineMode === 'wai_illustrious_v17' || !config.engineMode
+                      ? [
+                          {
+                            label: 'WAI Varsayılan (Illustrious)',
+                            text: DEFAULT_WAI_STYLE_PREFIX,
+                          },
+                          {
+                            label: 'WAI Anime / Webtoon',
+                            text: 'masterpiece, best quality, amazing quality, very aesthetic, absurdres, anime coloring, cel shading, clean lineart, vibrant lighting',
+                          },
+                          {
+                            label: 'WAI Karanlık Fantezi',
+                            text: 'masterpiece, best quality, dark fantasy, dramatic shadows, volumetric lighting, painterly, intricate armor, absurdres, highres',
+                          },
+                        ]
+                      : [
+                          {
+                            label: 'Yarı-Gerçekçi Dijital',
+                            text: 'cinematic semi-realistic digital illustration, rich natural skin texture, finely detailed eyes and hair strands, realistic fabric folds and material shading, dramatic cinematic lighting, crisp focus, high aesthetic quality',
+                          },
+                          {
+                            label: 'Sinematik Film Karesi',
+                            text: 'photorealistic cinematic film still, 35mm anamorphic lens, natural skin pores and fabric texture, moody atmospheric lighting, shallow depth of field, ultra-detailed realism',
+                          },
+                          {
+                            label: 'Webtoon / Manhwa',
+                            text: 'semi-realistic anime illustration, korean webtoon coloring, glossy painterly shading, delicate thin lineart, luminous detailed eyes, dramatic rim lighting, rich environmental textures',
+                          },
+                        ]
+                    ).map((preset) => (
                       <button
                         key={preset.label}
                         type="button"
