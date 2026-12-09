@@ -378,8 +378,8 @@ function renderSettings() {
       badge(d.refLoraMatched, 'Ref LoRA (krea2_reference_v1)') +
       badge(d.lmStudioReachable, 'LM Studio :1234') +
     '</div>' +
-    (!d.hasKrea2RefEncoder && d.comfyReachable ? '<div class="alert" style="margin-top:10px;margin-bottom:0;"><strong>ComfyUI-Krea2-Reference eksik:</strong> Karakter referansları için <span class="mono">ComfyUI\\custom_nodes</span> içine kurun: <span class="mono">git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git</span></div>' : '') +
-    (fp8Risk ? '<div class="alert" style="margin-top:10px;margin-bottom:0;"><strong>KRİTİK BF16 UYARISI:</strong> Text Encoder dosyası FP8 görünüyor (<span class="mono">' + esc(clipVal) + '</span>). Qwen3-VL 4B FP8 sürümü vision tower\'ı bozar; mutlaka <strong>bf16</strong> (<span class="mono">qwen3vl_4b_bf16.safetensors</span>) kullanın!</div>' : '') +
+    (!d.hasKrea2RefEncoder && d.comfyReachable ? '<div class="alert" style="margin-top:10px;margin-bottom:0;"><strong>ComfyUI-Krea2-Reference eksik:</strong> Karakter referansları için <span class="mono">ComfyUI&#92;custom_nodes</span> içine kurun: <span class="mono">git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git</span></div>' : '') +
+    (fp8Risk ? '<div class="alert" style="margin-top:10px;margin-bottom:0;"><strong>KRİTİK BF16 UYARISI:</strong> Text Encoder dosyası FP8 görünüyor (<span class="mono">' + esc(clipVal) + '</span>). Qwen3-VL 4B FP8 sürümü vision tower&#39;ı bozar; mutlaka <strong>bf16</strong> (<span class="mono">qwen3vl_4b_bf16.safetensors</span>) kullanın!</div>' : '') +
   '</div>';
 
   html += '<div class="subtabs">' +
@@ -442,11 +442,11 @@ function renderSettings() {
     html += '<div class="panel">' +
       '<label>Hazır Krea 2 Stil Presetleri</label>' +
       '<div class="row" style="margin-bottom:10px;">' +
-        allPresets.map((p) => '<button type="button" class="btnApplyPreset" data-id="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('') +
+        allPresets.map((p) => '<button type="button" class="btnApplyPreset" data-id="' + esc(p.id) + '">' + esc(p.name || p.label || p.id) + '</button>').join('') +
       '</div>' +
       '<label>Krea 2 Stil Öneki (Doğal İngilizce — pozitif prompt başına eklenir)</label>' +
       '<textarea id="cfgStylePrefix">' + esc(cfg.stylePrefix || '') + '</textarea>' +
-      '<label style="margin-top:8px;">Negatif Prompt (CFG &gt; 1.0 iken kullanılır; Turbo CFG=1.0\'da ConditioningZeroOut devreye girer)</label>' +
+      '<label style="margin-top:8px;">Negatif Prompt (CFG &gt; 1.0 iken kullanılır; Turbo CFG=1.0&#39;da ConditioningZeroOut devreye girer)</label>' +
       '<textarea id="cfgNegPrompt">' + esc(cfg.negativePrompt || '') + '</textarea>' +
     '</div>';
   } else if (state.settingsSubtab === 'loras') {
@@ -458,7 +458,7 @@ function renderSettings() {
       '</div>' +
       '<div class="row" style="margin-bottom:10px;">' +
         '<select id="selAddLora" style="flex:1;min-width:220px;">' +
-          (state.loras.length ? state.loras.map((l) => '<option value="' + esc(l) + '">' + esc(l) + '</option>').join('') : '<option value="">ComfyUI\'de LoRA bulunamadı</option>') +
+          (state.loras.length ? state.loras.map((l) => '<option value="' + esc(l) + '">' + esc(l) + '</option>').join('') : '<option value="">ComfyUI&#39;de LoRA bulunamadı</option>') +
         '</select>' +
         '<button type="button" class="primary" id="btnAddLora">+ Ekle</button>' +
       '</div>' +
@@ -576,9 +576,9 @@ function bindSettingsEvents() {
     const all = [...STYLE_PRESETS, ...(state.config.customStylePresets || [])];
     const p = all.find((x) => x.id === btn.dataset.id);
     if (!p) return;
-    document.getElementById('cfgStylePrefix').value = p.prefix || '';
-    document.getElementById('cfgNegPrompt').value = p.negative || '';
-    toast('Stil preseti uygulandı: ' + p.name);
+    document.getElementById('cfgStylePrefix').value = p.prefix || p.stylePrefix || '';
+    document.getElementById('cfgNegPrompt').value = p.negative || p.negativePrompt || '';
+    toast('Stil preseti uygulandı: ' + (p.name || p.label || p.id));
   }));
 
   document.getElementById('btnRefreshLoras')?.addEventListener('click', async () => {
@@ -593,7 +593,7 @@ function bindSettingsEvents() {
     if (!name) return;
     const list = Array.isArray(state.config.activeLoras) ? [...state.config.activeLoras] : [];
     if (!list.some((x) => x.name === name)) {
-      list.push({ name, enabled: true, strengthModel: 0.7, strengthClip: 0.7, triggerWords: '' });
+      list.push({ id: 'lora_' + Date.now(), name, enabled: true, strengthModel: 0.7, strengthClip: 0.7, triggerWords: '', applyTo: 'all' });
       state.config.activeLoras = list;
       renderSettings();
     }
