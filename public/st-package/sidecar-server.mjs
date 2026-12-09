@@ -299,7 +299,17 @@ function recordDebugGenerationTrace(entry, pngBuffer = null) {
       previewImageFile = `${id}.png`;
       fs.writeFileSync(path.join(DEBUG_IMAGES_DIR, previewImageFile), pngBuffer);
     }
-    const full = { id, createdAt: new Date().toISOString(), previewImageFile, ...entry };
+    const posStr = String(entry?.finalPositivePrompt || entry?.workflow?.actualPositiveSent || '');
+    const negStr = String(entry?.finalNegativePrompt || entry?.workflow?.actualNegativeSent || '');
+    const full = {
+      id,
+      createdAt: new Date().toISOString(),
+      previewImageFile,
+      positiveCharCount: posStr.length,
+      approxPositiveTokens: Math.ceil(posStr.length / 4),
+      negativeTagCount: negStr && !negStr.startsWith('(') ? negStr.split(',').filter((x) => x.trim()).length : 0,
+      ...entry,
+    };
     traces.unshift(full);
     for (const old of traces.splice(DEBUG_TRACES_LIMIT)) {
       if (old?.previewImageFile) {
@@ -504,8 +514,11 @@ const mergeRem = (ex, rems = []) => {
 
 const FOOTWEAR_RE = /\b(boots?|shoes?|heels?|high heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|greaves?|sabatons?|flats?)\b/i;
 const BAREFOOT_RE = /\b(barefoot|bare feet|shoeless|without shoes|no shoes|çıplak ayak|yalınayak|in bed|bathing|bathtub|shower|beach)\b/i;
-const OUTFIT_CHANGE_RE = /(?:giy(?:di|indi|iyor|ip|mi[şs])|ku[şs]an|(?:k[ıi]yafet|elbise|giysi|z[ıi]rh)(?:ini|lerini|ni|nı|i|ı)?\s*(?:de[ğg]i[şs]|giy|[çc][ıi]kar)|soyun|changed?\s+(?:clothes|outfit)|put\s+on|switched?\s+outfit|took\s+off|stripped|undressed)/i;
+const OUTFIT_CHANGE_RE = /(?:giy(?:di|indi|iyor|ip|mi[şs])|ku[şs]an|(?:k[ıi]yafet|elbise|giysi|z[ıi]rh)(?:ini|lerini|ni|nı|i|ı)?\s*(?:de[ğg]i[şs]|giy|[çc][ıi]kar|yok\s+ol|kaybol|erid|buharla[şs])|soyun|changed?\s+(?:clothes|outfit)|put\s+on|switched?\s+outfit|took\s+off|stripped|undressed|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|gone))/i;
 const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt|par[çc]ala|d[üu]ğme|fermuar|s[ıi]y[ıi]r|torn|ripped|shredded|tattered|unbuttoned|unzipped|half[-\s]*off)/i;
+const SCENE_ALL_NUDE_RE = /(?:\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:naked|nude)|sudden\s+disappearance\s+of\s+clothes|clothes\s+(?:suddenly\s+)?(?:vanished|disappeared|are\s+gone|dissolved)|all\s+clothes\s+(?:gone|vanished|disappeared)|stripped\s+(?:completely\s+)?(?:naked|bare)|without\s+any\s+clothes|empty\s+space\s+where\s+(?:their\s+)?clothes\s+were)\b|çırılçıplak|kıyafetleri(?:nin)?\s+(?:aniden\s+)?(?:yok\s+oldu|kayboldu|eridi|buharlaştı|çıkarıldı)|hepsi\s+(?:çıplak|soyundu)|üzerlerindeki\s+(?:tüm\s+)?kıyafetler\s+(?:yok\s+oldu|kayboldu))/i;
+const CHAR_NUDE_RE = /\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|naked\s+body|nude\s+body|unclothed|stripped\s+naked|stripped\s+bare|covering\s+(?:her|his)\s+(?:bare\s+)?(?:chest|breasts|body|genitals)|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were|bare\s+breasts|bare\s+skin\s+exposed)\b/i;
+const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
 
 function ensureFootwear(pieces, charObj, ctx = '') {
   const clean = (pieces || []).map(normTxt).filter(Boolean);
@@ -654,9 +667,31 @@ function applyPass2Delta(prevReg, delta, storyContext = '') {
     if (item.accessories_remove?.length) ch.accessories = mergeRem(ch.accessories, item.accessories_remove);
     if (item.accessories_add?.length) ch.accessories = mergeAdd(ch.accessories, item.accessories_add);
 
+    const sceneTextJoined = (delta.scenes || [])
+      .map((sc) => `${sc.spatial_layout || ''} ${sc.action_expression || ''} ${sc.gaze_direction || ''}`)
+      .join(' ');
+    const charPlaceText = (delta.scenes || [])
+      .flatMap((sc) => sc.character_placements || [])
+      .filter((p) => p?.name && (p.name.toLowerCase() === safeName.toLowerCase() || (findCanonicalCharKey(reg.characters, p.name) || '').toLowerCase() === safeName.toLowerCase()))
+      .map((p) => `${p.position_and_posture || ''} ${p.expression_and_gaze || ''}`)
+      .join(' ');
+    const sceneForcesAllNude = SCENE_ALL_NUDE_RE.test(`${sceneTextJoined} ${storyContext}`);
+    const charForcedNude = CHAR_NUDE_RE.test(`${item.posture || ''} ${charPlaceText}`);
+
     let action = item.outfit_action || (isNew && rawWear.length ? 'new_outfit' : 'keep');
-    const wearSet = rawWear.length ? ensureFootwear(rawWear, ch, `${reg.world?.lore || ''} ${storyContext}`) : [];
-    if (action === 'undress_nude' && wearSet.length > 0) action = 'new_outfit';
+    const wearNonAcc = rawWear.filter((w) => !RESTRAINT_ACC_RE.test(w));
+    const wearAccOnly = rawWear.filter((w) => RESTRAINT_ACC_RE.test(w));
+    if (wearAccOnly.length) ch.accessories = mergeAdd(ch.accessories, wearAccOnly);
+
+    const wearSet = wearNonAcc.length ? ensureFootwear(wearNonAcc, ch, `${reg.world?.lore || ''} ${storyContext}`) : [];
+
+    // NEVER let stray wear_set items cancel an explicit undress_nude action!
+    // Also detect scene/story-mandated nudity when LLM leaves outfit_action as "keep".
+    if (action === 'undress_nude') {
+      // Keep undress_nude strictly authoritative
+    } else if ((action === 'keep' || action === 'modify') && (sceneForcesAllNude || charForcedNude)) {
+      action = 'undress_nude';
+    }
 
     const hasWard = !isNew && Object.keys(ch.wardrobe || {}).length > 0;
     if (hasWard && (action === 'new_outfit' || action === 'switch_outfit')) {
@@ -937,6 +972,8 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
 
   const charLines = [];
   const heights = [];
+  let anyNude = false;
+  let allNude = activeNames.length > 0;
   for (const name of activeNames) {
     const c = reg.characters[name];
     if (!c) continue;
@@ -946,8 +983,11 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     heights.push({ label: slot || name, cm: hp.cm });
     const hair = extractHairPhrase(c.base_tags);
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+    if (c.is_nude) anyNude = true;
+    else allNude = false;
+    const accOnly = (c.accessories || []).filter((a) => RESTRAINT_ACC_RE.test(a));
     const outfit = c.is_nude
-      ? 'completely nude'
+      ? `completely naked and unclothed, bare skin, wearing zero clothes${accOnly.length ? `, with only ${accOnly.join(', ')}` : ''}`
       : ao?.pieces?.length
         ? `wearing ${ao.pieces.join(', ')}${ao.condition_tags?.length ? ` (${ao.condition_tags.join(', ')})` : ''}`
         : c.wear?.length ? `wearing ${c.wear.join(', ')}` : '';
@@ -966,8 +1006,17 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
     }
   }
 
-  const safetyTag = cfg.safetyMode === 'auto' ? scene.safety || 'safe' : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
-  const safetyNote = safetyTag === 'explicit' ? 'Uncensored explicit adult scene with natural anatomical clarity.' : safetyTag === 'nsfw' ? 'Uncensored mature adult scene.' : '';
+  const effectiveStyle = allNude
+    ? style.replace(/,?\s*authentic costume materials/gi, '').replace(/,?\s*realistic fabric folds and material shading/gi, '')
+    : style;
+  const rawSafety = anyNude && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
+  const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
+  const safetyNote =
+    safetyTag === 'explicit'
+      ? 'Uncensored explicit adult scene with natural anatomical clarity and bare skin.'
+      : safetyTag === 'nsfw'
+        ? 'Uncensored mature adult scene.'
+        : '';
   const extras = (scene.extras || []).filter((e) => e?.prompt).map((e) => `Also visible: ${stripPunct(e.prompt)}.`).join(' ');
 
   const uniqueLock =
@@ -980,7 +1029,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
       : '';
 
   const prompt = [
-    `${style}, ${shotLabels[scene.shot_type] || shotLabels.medium}${angleLabels[scene.camera_angle] ? ` ${angleLabels[scene.camera_angle]}` : ''}.`,
+    `${effectiveStyle}, ${shotLabels[scene.shot_type] || shotLabels.medium}${angleLabels[scene.camera_angle] ? ` ${angleLabels[scene.camera_angle]}` : ''}.`,
     countLocks[activeNames.length] || '',
     uniqueLock,
     contactLock,
@@ -1201,7 +1250,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
         {
           role: 'system',
           content:
-            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" unless clothes actually changed/damaged. Always include footwear for clothed characters. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
+            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL NUDITY RULE: Whenever any character undresses, is stripped, their clothes vanish/disappear/dissolve, or they are naked/unclothed in the turn, you MUST set that character\'s outfit_action="undress_nude", wear_set=[], put any restraints/chains/shackles/collars ONLY in accessories_add (NEVER wear_set), and set scene safety="explicit". Always include footwear for clothed characters. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
         },
         { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
       ],

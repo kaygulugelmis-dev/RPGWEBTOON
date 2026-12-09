@@ -651,7 +651,19 @@ export function applyPass2Delta(prev: CharacterRegistry, delta: Pass2Delta): Cha
       .map(normalizeTextFragment)
       .filter((w) => w && !/^(nude|none|bare|unclothed)$/i.test(w));
     let action = item.outfit_action || (isNew && incomingWear.length ? 'new_outfit' : 'keep');
-    if (action === 'undress_nude' && incomingWear.length > 0) action = 'new_outfit';
+    const sceneJoined = (delta.scenes || [])
+      .map((sc) => `${sc.spatial_layout || ''} ${sc.action_expression || ''}`)
+      .join(' ');
+    const charPlaceJoined = (delta.scenes || [])
+      .flatMap((sc) => sc.character_placements || [])
+      .filter((p) => p?.name && p.name.toLowerCase() === safeName.toLowerCase())
+      .map((p) => `${p.position_and_posture || ''} ${p.expression_and_gaze || ''}`)
+      .join(' ');
+    const forcedNude =
+      /\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:naked|nude)|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared)|stripped\s+naked|completely\s+(?:nude|naked)|empty\s+space\s+where\s+(?:their|her|his)?\s*clothes\s+were)\b/i.test(
+        `${sceneJoined} ${charPlaceJoined} ${item.posture || ''}`
+      );
+    if ((action === 'keep' || action === 'modify') && forcedNude) action = 'undress_nude';
 
     if (action === 'undress_nude') {
       charObj.is_nude = true;

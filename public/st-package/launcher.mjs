@@ -2364,7 +2364,12 @@ function renderLauncherHtml() {
       const loraStr = Array.isArray(wf.activeLoras) && wf.activeLoras.length
         ? ' · LoRAs=' + wf.activeLoras.map((l) => (l.name || l.loraName || '') + '(' + (l.strengthModel ?? 0.8) + '/' + (l.strengthClip ?? 0.8) + ')').join('+')
         : '';
-      lines.push('- **Motor & Örnekleme:** engine=krea2 · encoder=' + (wf.encoderNode || '-') + ' · unet=' + (wf.unetName || '-') + ' · clip=' + (wf.clipName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.samplingShift ? ' · shift=' + wf.samplingShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + (wf.refLoraName ? ' · RefLoRA=' + wf.refLoraName + ' (text=' + (wf.refLoraTextFusion ?? 1) + ', dit=' + (wf.refLoraDitBody ?? 0) + ')' : '') + loraStr);
+      const refLoraDetail = wf.refLoraName
+        ? (wf.refLoraNode === 'LoraLoaderModelOnly'
+          ? ' · IdentityLoRA=' + wf.refLoraName + ' (LoraLoaderModelOnly, strength=' + (wf.refLoraTextFusion ?? 1) + ')'
+          : ' · RefLoRA=' + wf.refLoraName + ' (text=' + (wf.refLoraTextFusion ?? 1) + ', dit=' + (wf.refLoraDitBody ?? 1) + ')')
+        : '';
+      lines.push('- **Motor & Örnekleme:** engine=krea2 · encoder=' + (wf.encoderNode || '-') + ' · unet=' + (wf.unetName || '-') + ' · clip=' + (wf.clipName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.samplingShift ? ' · shift=' + wf.samplingShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + refLoraDetail + loraStr);
 
       if (Array.isArray(t.referenceSlots) && t.referenceSlots.length) {
         lines.push('');
@@ -2396,10 +2401,13 @@ function renderLauncherHtml() {
         if (t.qc.editInstructionEn) lines.push('- **Sonraki QC Revize Komutu (EN):** ' + t.qc.editInstructionEn);
       }
 
+      const posText = String(t.finalPositivePrompt || '');
+      const posChars = t.positiveCharCount || posText.length;
+      const posToks = t.approxPositiveTokens || Math.ceil(posText.length / 4);
       lines.push('');
-      lines.push('#### Modele Gönderilen NİHAİ Pozitif Prompt (' + (t.positiveCharCount || 0) + ' kar / ~' + (t.approxPositiveTokens || 0) + ' tok)');
+      lines.push('#### Modele Gönderilen NİHAİ Pozitif Prompt (' + posChars + ' kar / ~' + posToks + ' tok)');
       lines.push(FENCE + 'text');
-      lines.push(t.finalPositivePrompt || '');
+      lines.push(posText);
       lines.push(FENCE);
 
       lines.push('');
