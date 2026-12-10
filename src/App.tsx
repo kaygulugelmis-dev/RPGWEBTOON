@@ -104,7 +104,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v7.5.5 (RTX 5080 VRAM + Krea 2 Kart Paylaşımı + Etkileşimli RP)',
+    role: 'Tek Tıkla Windows Kurulum CMD v7.5.6 (Akıllı Diyalog Kapısı + Anti-Tekrar RP + LM Studio 400 Zırhı)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v7.5.5 (RTX 5080 --reserve-vram 1.2 + Pass 2 Müfettişi · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v7.5.6 (RTX 5080 --reserve-vram 1.2 + Pass 2 Müfettişi · :3848)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v7.5.5 (NSFW LoRA Gating + Kart Görseli Reuse + Etkileşimli RP + Hızlı Pass 2 · :3847)',
+    role: 'Yerel Sidecar v7.5.6 (Akıllı Diyalog Kapısı + Anti-Tekrar + LM Studio 400 Zırhı + Oto NSFW LoRA · :3847)',
     changed: true,
   },
   {
@@ -144,7 +144,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'lore-engine.mjs',
     url: '/st-package/lore-engine.mjs',
     targetRelative: 'sidecar\\lore-engine.mjs',
-    role: 'Saf Evren Lore, Etkileşimli Sahne Anayasası, Oyuncu Persona (name1 Senkron) & Kart (.png V2) Motoru',
+    role: 'Saf Evren Lore, Özlü Anti-Tekrar Anayasası, Oyuncu Persona & Kart (.png V2) Motoru v7.5.6',
     changed: true,
   },
   {
@@ -152,7 +152,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Kasa, Lore & RTX 5080 LoRA VRAM Paneli v7.5.5 (:3847)',
+    role: 'Sidecar Canlı Kasa, Lore & Akıllı Diyalog Kapısı Paneli v7.5.6 (:3847)',
     changed: true,
   },
   {
@@ -184,7 +184,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.5.5 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.5.6 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -208,7 +208,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v7.5.5 (Otomatik Persona Onarımı & Kart Avatarı Senkronu + /gorsel)',
+    role: 'SillyTavern Eklentisi v7.5.6 (Akış-İçi Pass 2 Yarış Koruması + Akıllı Diyalog Atla + /gorsel ciz)',
     changed: true,
   },
   {
@@ -216,7 +216,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v7.5.5',
+    role: 'Eklenti Bildirimi v7.5.6',
     changed: true,
   },
   {
@@ -224,8 +224,8 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'RPG.json',
     url: '/st-package/RPG.json',
     targetRelative: 'data\\default-user\\OpenAI Settings\\RPG.json',
-    role: 'Aktif LLM Preseti (Tam Sansürsüz NSFW + Ayakkabı/Çorap Bütünlüğü + {{user}} Varsayılan Erkek)',
-    changed: false,
+    role: 'Aktif LLM Preseti v7.5.6 (Anti-Tekrar Örnekleme temp 0.85/min_p 0.05/presence 0.2 + %70 Diyalog Dengesi)',
+    changed: true,
   },
   {
     id: 'qr',
@@ -991,7 +991,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v7.5.5-paket.zip';
+      a.download = 'webtoon-rpg-v7.5.6-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1240,7 +1240,7 @@ export default function App() {
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v7.5.5 · RTX 5080 VRAM + Kart Reuse + Etkileşimli RP)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v7.5.6 · Akıllı Diyalog Kapısı + Anti-Tekrar RP + 400 Zırhı)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -1264,7 +1264,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v7.5.5 RTX 5080 VRAM &amp; NSFW LoRA Gating + Krea 2 Kart Paylaşımı + Etkileşimli RP · Launcher (:3848)
+                  v7.5.6 Akıllı Diyalog Kapısı + Anti-Tekrar RP + LM Studio 400 Zırhı · Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Krea 2 Tur Simülatörü
@@ -1556,7 +1556,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v7.5.5 — RTX 5080 VRAM, Kart Görseli Yeniden Kullanımı & Etkileşimli RP"
+                      placeholder="Release v7.5.6 — Akıllı Diyalog Kapısı, Anti-Tekrar RP & LM Studio 400 Zırhı"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1577,7 +1577,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v7.5.5)
+                          GitHub&apos;a Pushla (v7.5.6)
                         </>
                       )}
                     </button>

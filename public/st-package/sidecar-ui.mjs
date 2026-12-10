@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.5 — RTX 5080 VRAM & NSFW LoRA Gating, Kart Görseli Yeniden Kullanım, Etkileşimli Sahne Koreografisi & Hibrit Pass 2
+ * v7.5.6 — Akıllı Diyalog Görsel Kapısı, Anti-Tekrar RP Akışı, LM Studio 400 Zırhı & Otomatik NSFW LoRA Koruması
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.5</span>
+    <span class="tag ok" id="hdrVersion">v7.5.6</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -246,7 +246,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.5.3' })),
+    api('/health').catch(() => ({ version: '7.5.6' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -615,9 +615,12 @@ function renderSettings() {
       (t ? '<div class="alert info" style="margin-top:10px;margin-bottom:0;">' +
         '<strong>Son Tur Performans Dökümü:</strong> ' +
         'Pass 2 LLM: <strong>' + fmtS(t.pass2Ms) + '</strong> · ' +
-        'VRAM Geçişi: <strong>' + fmtS((t.vramUnloadMs || 0) + (t.vramFreeMs || 0)) + '</strong> · ' +
-        'Referans Kartları: <strong>' + fmtS(t.assetsMs) + '</strong> (' + Number(t.assetsGenerated || 0) + ' yeni, ' + Number(t.uploadsSkipped || 0) + ' önbellek isabeti) · ' +
-        'Krea 2 Çizim: <strong>' + fmtS(t.scenesMs) + '</strong> (' + Number(t.panelCount || 0) + ' panel) · ' +
+        (t.smartSkipped
+          ? '<strong style="color:var(--ok);">Diyalog turu — yeni çizim atlandı (KV önbellek korundu)</strong> · ' +
+            (t.skipReason ? '<span class="muted">' + esc(t.skipReason) + '</span> · ' : '')
+          : 'VRAM Geçişi: <strong>' + fmtS((t.vramUnloadMs || 0) + (t.vramFreeMs || 0)) + '</strong> · ' +
+            'Referans Kartları: <strong>' + fmtS(t.assetsMs) + '</strong> (' + Number(t.assetsGenerated || 0) + ' yeni, ' + Number(t.uploadsSkipped || 0) + ' önbellek isabeti) · ' +
+            'Krea 2 Çizim: <strong>' + fmtS(t.scenesMs) + '</strong> (' + Number(t.panelCount || 0) + ' panel) · ') +
         '<strong>Toplam: ' + fmtS(t.totalMs) + '</strong>' +
         (t.pass2Metrics ? '<div class="muted" style="margin-top:4px;">Pass 2 Detayı: <span class="mono">' + esc(t.pass2Metrics.modelActual || '-') + '</span> · Prompt: <strong>' + Number(t.pass2Metrics.promptTokens || 0) + ' tok</strong> · Çıktı: <strong>' + Number(t.pass2Metrics.completionTokens || 0) + ' tok</strong>' + (Number(t.pass2Metrics.reasoningTokens || 0) > 0 ? ' (think: <strong style="color:var(--warn);">' + Number(t.pass2Metrics.reasoningTokens) + ' tok</strong>)' : ' (think: 0)') + ' · Hız: <strong>' + esc(String(t.pass2Metrics.tokensPerSecond || '-')) + ' tok/sn</strong> · Şema: <span class="mono">' + esc(t.pass2Metrics.schemaMode || '-') + '</span>' + (t.pass2Metrics.diagnosis?.label ? ' · Teşhis: <strong>' + esc(t.pass2Metrics.diagnosis.label) + '</strong>' : '') + '</div>' : '') +
         ((t.accelerations || []).length ? '<div class="muted" style="margin-top:4px;">Aktif hızlandırıcılar: <span class="mono">' + esc(t.accelerations.join(', ')) + '</span></div>' : '') +
@@ -652,6 +655,7 @@ function renderSettings() {
         '</select></div>' +
       '</div>' +
       '<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgSmartSceneSkip" type="checkbox" ' + (cfg.smartSceneSkip !== false ? 'checked' : '') + ' /> <span><strong>Akıllı Diyalog Kapısı (Önerilen):</strong> Karakterler yalnızca konuşuyorsa ve mekan, kadro, kıyafet veya belirgin fiziksel eylem/poz değişmediyse gereksiz yeni çizim atlanır ve LLM&#39;nin VRAM KV önbelleği sıcak kalır. (İstediğinizde <span class="mono">/gorsel ciz</span> veya tek tıkla çizdirebilirsiniz.)</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgLazyBody" type="checkbox" ' + (cfg.lazyBodySheet !== false ? 'checked' : '') + ' /> <span><strong>Tembel Vücut Kartı (Önerilen):</strong> Giyinik yeni karakterlerde önce sadece kıyafet kartı üretilir; çıplak vücut kartı yalnızca soyunma veya kıyafet değişiminde üretilir (ilk tur %40–50 hızlanır).</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgTorchCompile" type="checkbox" ' + (cfg.useTorchCompile ? 'checked' : '') + ' /> <span><strong>TorchCompileModel (Opsiyonel):</strong> İlk çizimde 20–40sn derleme süresi alır, sonraki çizimlerde %10–15 ekstra hız sağlar.</span></label>' +
         '<div class="row">' +
@@ -794,6 +798,7 @@ function collectCurrentSubtabPatch() {
     patch.refImageDetail = document.getElementById('cfgSpeedRefDetail').value;
     patch.maxPanelsPerTurn = Number(document.getElementById('cfgMaxPanels').value);
     patch.refSheetSteps = Number(document.getElementById('cfgSpeedRefSteps').value);
+    patch.smartSceneSkip = document.getElementById('cfgSmartSceneSkip')?.checked !== false;
     patch.lazyBodySheet = document.getElementById('cfgLazyBody').checked;
     patch.useTorchCompile = document.getElementById('cfgTorchCompile').checked;
     patch.torchCompileMode = document.getElementById('cfgTorchMode').value;
@@ -885,17 +890,17 @@ function bindSettingsEvents() {
   };
   document.getElementById('btnSpeedBalanced')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
-    maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 2, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Dengeli · RTX 5080 (16 GB VRAM Güvenli)'));
   document.getElementById('btnSpeedMax')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
-    maxPanelsPerTurn: 1, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 1, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Hız (6 Adım · 1 Panel)'));
   document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
-    maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 2, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Kalite (8 Adım · Sabit High · Lazy Vücut)'));
 

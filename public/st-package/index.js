@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.5.5';
+let sidecarVersion = '7.5.6';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -67,6 +67,8 @@ let imageGenerationEnabled = true;
 let stGenerationActive = false;
 let stGenerationStartedAt = 0;
 let stStreamLastTokenAt = 0;
+let stGenerationStoppedAt = 0;
+let smartSkipBadgeTimer = null;
 let currentLocalBadge = null; // { source, text, tone, actionLabel, onAction }
 let currentSidecarBadge = null; // { text, tone }
 let statusMonitorTimer = null;
@@ -463,19 +465,28 @@ function isSillyTavernStopButtonVisible() {
   }
 }
 
+function isSillyTavernGenerating() {
+  if (isSillyTavernStopButtonVisible()) return true;
+  try {
+    const ctx = getContextSafe();
+    if (ctx?.is_send_press || ctx?.isGenerating || window?.is_send_press) return true;
+  } catch {}
+  return false;
+}
+
 function checkStalledGeneration() {
   if (!stGenerationActive) return;
   const elapsedSinceToken = Date.now() - (stStreamLastTokenAt || stGenerationStartedAt || Date.now());
-  const stopVisible = isSillyTavernStopButtonVisible();
-  if (!stopVisible && elapsedSinceToken > 8000) {
-    // ST already finished silently while backgrounded
+  const stillGen = isSillyTavernGenerating();
+  // Allow up to 45s before clearing stGenerationActive when stop button isn't detected (LM Studio may be reloading a 26B model into VRAM!)
+  if (!stillGen && elapsedSinceToken > 45000) {
     stGenerationActive = false;
     if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
     releaseScreenWakeLockIfIdle();
     return;
   }
-  if (stopVisible && elapsedSinceToken > 20000) {
-    showStatusBadge('Hikaye akışı arka planda duraklamış görünüyor', {
+  if (stillGen && elapsedSinceToken > 35000) {
+    showStatusBadge('Hikaye akışı uzun sürüyor (model yükleniyor veya duraklamış olabilir)', {
       source: 'llm',
       tone: 'warn',
       actionLabel: 'Durdur & Kurtar',
@@ -484,8 +495,9 @@ function checkStalledGeneration() {
           document.getElementById('mes_stop')?.click();
         } catch {}
         stGenerationActive = false;
+        stGenerationStoppedAt = Date.now();
         hideStatusBadge('llm');
-        setTimeout(() => reconcilePendingJobs(), 900);
+        setTimeout(() => reconcilePendingJobs(), 1200);
       },
     });
   }
@@ -835,7 +847,22 @@ async function applyCompletedJobToChat(job, { showRecoveryToast = false } = {}) 
     }, 4000);
   } catch {}
 
-  if (showRecoveryToast && typeof window.toastr?.success === 'function') {
+  if (resObj.smartSkipped && imgs.length === 0) {
+    if (smartSkipBadgeTimer) clearTimeout(smartSkipBadgeTimer);
+    showStatusBadge('Diyalog turu — yeni çizim gerekmedi (KV önbellek korundu)', {
+      source: 'skip',
+      actionLabel: 'Yine de Çiz',
+      onAction: () => {
+        if (smartSkipBadgeTimer) { clearTimeout(smartSkipBadgeTimer); smartSkipBadgeTimer = null; }
+        hideStatusBadge('skip');
+        void processAssistantMessageAt(targetIdx, { forceDraw: true });
+      },
+    });
+    smartSkipBadgeTimer = setTimeout(() => {
+      smartSkipBadgeTimer = null;
+      hideStatusBadge('skip');
+    }, 6500);
+  } else if (showRecoveryToast && typeof window.toastr?.success === 'function') {
     window.toastr.success(
       imgs.length
         ? `Arka planda tamamlanan ${imgs.length} sahne görseli sohbete eklendi.`
@@ -953,7 +980,10 @@ async function reconcilePendingJobs() {
     }
 
     // Detect if ST received an assistant message while browser slept and missed MESSAGE_RECEIVED
-    if (!stGenerationActive && !isSillyTavernStopButtonVisible() && ctx.chat.length > 0) {
+    // CRITICAL (v7.5.6): Never fire Pass 2 while ST is still streaming/loading or right after streaming/stop!
+    const recentlyStreamed = Date.now() - (stStreamLastTokenAt || 0) < 8000;
+    const recentlyStopped = Date.now() - (stGenerationStoppedAt || 0) < 10000;
+    if (!stGenerationActive && !isSillyTavernGenerating() && !recentlyStreamed && !recentlyStopped && ctx.chat.length > 0) {
       const lastIdx = ctx.chat.length - 1;
       const lastMsg = ctx.chat[lastIdx];
       if (lastMsg && !lastMsg.is_user && !lastMsg.is_system && typeof lastMsg.mes === 'string' && lastMsg.mes.trim()) {
@@ -973,16 +1003,21 @@ async function reconcilePendingJobs() {
   }
 }
 
-async function processAssistantMessageAt(messageId) {
+async function processAssistantMessageAt(messageId, opts = {}) {
+  const forceDraw = Boolean(opts?.forceDraw);
   const ctx = getContextSafe();
   const chat = ctx?.chat;
   if (!Array.isArray(chat) || messageId < 0 || messageId >= chat.length) return;
 
+  // Never interrupt an active SillyTavern generation stream with a Pass 2 request
+  if (!forceDraw && (stGenerationActive || isSillyTavernGenerating())) return;
+
   const msg = chat[messageId];
   if (!msg || msg.is_user || msg.is_system || typeof msg.mes !== 'string' || !msg.mes.trim()) return;
+  if (!forceDraw && Date.now() - (stGenerationStoppedAt || 0) < 1500 && msg.mes.trim().length < 40) return;
 
   // In LLM-only mode, if Sidecar isn't even running, skip immediately without warnings
-  if (!imageGenerationEnabled && !sidecarReachable) {
+  if (!forceDraw && !imageGenerationEnabled && !sidecarReachable) {
     return;
   }
 
@@ -990,15 +1025,21 @@ async function processAssistantMessageAt(messageId) {
   const lockKey = `${chatId}_${messageId}`;
   if (inFlightMessages.has(lockKey)) return;
   inFlightMessages.add(lockKey);
-  if (imageGenerationEnabled) requestScreenWakeLock();
+  const effectiveRender = forceDraw || imageGenerationEnabled;
+  if (effectiveRender) requestScreenWakeLock();
 
   try {
     const prevSnapshot = getPreviousSnapshot(chat, messageId, { allowMetadataFallback: false });
     const userMessage = getPrecedingUserMessage(chat, messageId);
     const messageHash = simpleTextHash(msg.mes);
 
-    if (imageGenerationEnabled) {
-      showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`, { source: 'job' });
+    if (effectiveRender) {
+      showStatusBadge(
+        forceDraw
+          ? `Sidecar v${sidecarVersion}: Sahne zorunlu olarak çiziliyor...`
+          : `Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`,
+        { source: 'job' }
+      );
     }
 
     const resolvedUserPersona = getUserPersonaContext(ctx);
@@ -1012,8 +1053,9 @@ async function processAssistantMessageAt(messageId) {
       body: JSON.stringify({
         chatId,
         messageId,
-        messageHash,
-        generateImages: imageGenerationEnabled,
+        messageHash: forceDraw ? `${messageHash}_force_${Date.now()}` : messageHash,
+        generateImages: effectiveRender,
+        forceDraw,
         prevSnapshot,
         userMessage,
         assistantMessage: msg.mes,
@@ -1029,7 +1071,7 @@ async function processAssistantMessageAt(messageId) {
     }
 
     const submitted = await submitRes.json();
-    if (!imageGenerationEnabled) {
+    if (!effectiveRender) {
       // Pure LLM mode: wait silently in background to save state snapshot without interrupting chat
       void waitForJobCompletion(submitted.jobId, '')
         .then((job) => applyCompletedJobToChat(job, { showRecoveryToast: false }))
@@ -1069,6 +1111,12 @@ async function runRedrawLastMessage() {
   for (let i = chat.length - 1; i >= 0; i--) {
     const m = chat[i];
     if (m && !m.is_user && !m.is_system) {
+      const snap = m.extra?.[SNAP_KEY] || getPreviousSnapshot(chat, i);
+      // If this dialogue turn was smart-skipped (no fresh scenes in snapshot) or has no media, run full Pass 2 + forceDraw!
+      if (!snap?.scenes?.length || Number(snap?.turns_since_image || 0) > 0) {
+        await processAssistantMessageAt(i, { forceDraw: true });
+        return;
+      }
       requestScreenWakeLock();
       showStatusBadge('Son sahne aktif vücut + gardırop kartlarıyla yeniden çiziliyor...', { source: 'job' });
       try {
@@ -1079,7 +1127,7 @@ async function runRedrawLastMessage() {
             chatId: getChatId(ctx),
             messageId: i,
             messageHash: simpleTextHash(m.mes),
-            snapshot: m.extra?.[SNAP_KEY] || getPreviousSnapshot(chat, i)
+            snapshot: snap
           })
         }, 8000);
         if (!res.ok) throw new Error(`Yeniden çizim hatası (${res.status})`);
@@ -1418,9 +1466,21 @@ function registerSlashCommands() {
 
       const handleImgToggleCmd = async (_args, value) => {
         const arg = String(value || '').trim().toLowerCase();
+        if (['ciz', 'çiz', 'draw', 'force'].includes(arg)) {
+          const c = getContextSafe();
+          const ch = c?.chat || [];
+          for (let i = ch.length - 1; i >= 0; i--) {
+            if (ch[i] && !ch[i].is_user && !ch[i].is_system && String(ch[i].mes || '').trim()) {
+              await processAssistantMessageAt(i, { forceDraw: true });
+              return '';
+            }
+          }
+          window.toastr?.info('Çizilecek asistan mesajı bulunamadı.', 'Webtoon RPG Orkestratör');
+          return '';
+        }
         if (arg === 'durum' || arg === 'status') {
           window.toastr?.info(
-            `Otomatik Görsel Üretimi: <b>${imageGenerationEnabled ? 'AÇIK (Görsel + LLM)' : 'KAPALI (Sadece LLM)'}</b><br>Değiştirmek için: <code>/gorsel ac</code> veya <code>/gorsel kapat</code>`,
+            `Otomatik Görsel Üretimi: <b>${imageGenerationEnabled ? 'AÇIK (Akıllı Sahne Kapısı + LLM)' : 'KAPALI (Sadece LLM)'}</b><br>Komutlar: <code>/gorsel ac</code> · <code>/gorsel kapat</code> · <code>/gorsel ciz</code> (son mesajı zorla çiz)`,
             'Webtoon RPG Orkestratör'
           );
           return '';
@@ -1436,7 +1496,7 @@ function registerSlashCommands() {
         name: 'gorsel',
         aliases: ['images'],
         callback: handleImgToggleCmd,
-        helpString: 'Otomatik görsel üretimini açar/kapatır (/gorsel ac | kapat | durum; kapalıyken sadece LLM ilerler).'
+        helpString: 'Otomatik görsel üretimini yönetir (/gorsel ac | kapat | durum | ciz).'
       }));
     } catch (err) {
       console.warn(`[${EXT_ID}] Slash komut kaydı uyarısı:`, err);
@@ -1634,20 +1694,23 @@ function initExtension() {
 
   if (event_types.STREAM_TOKEN_RECEIVED) {
     eventSource.on(event_types.STREAM_TOKEN_RECEIVED, () => {
+      // Always keep stGenerationActive true while tokens are actively streaming so reconcilePendingJobs NEVER fires Pass 2 mid-stream!
+      stGenerationActive = true;
       stStreamLastTokenAt = Date.now();
-      if (stGenerationActive && currentLocalBadge?.source === 'llm' && currentLocalBadge?.tone === 'warn') {
+      if (currentLocalBadge?.source === 'llm' && currentLocalBadge?.tone === 'warn') {
         showStatusBadge('LM Studio yanıt yazıyor...', { source: 'llm' });
       }
     });
   }
 
-  const endLlmStatus = () => {
+  const endLlmStatus = (wasStopped = false) => {
     stGenerationActive = false;
+    if (wasStopped) stGenerationStoppedAt = Date.now();
     if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
     releaseScreenWakeLockIfIdle();
   };
-  if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, endLlmStatus);
-  if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, endLlmStatus);
+  if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, () => endLlmStatus(false));
+  if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, () => endLlmStatus(true));
 
   if (event_types.MESSAGE_SENT) {
     eventSource.on(event_types.MESSAGE_SENT, async () => {

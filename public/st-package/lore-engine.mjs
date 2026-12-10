@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.5)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.6)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output World-Only Lore Bible generation, SillyTavern worlds/*.json
  * compilation, focal/narrator/player card creation, Krea 2 clothed visual metadata, and ST Persona activation.
@@ -97,7 +97,7 @@ SAF EVREN YAZIM ANAYASASI (KRİTİK):
 ### KISIM 10: ETKİLEŞİMLİ HARDCORE RP OYUN YÖNETİCİSİ ANAYASASI VE YARATICI SAHNE DİSİPLİNİ (MADDE 46–50)
 46. **Etkileşimli Sahne Koreografisi ve Oyuncu İradesi:** {{user}} (oyuncu) bir fiziksel eylem, temas veya hamle başlattığında (örn. kucağına çekmek, öpmek, sarılmak, kolundan tutmak, silaha davranmak) anlatıcı o eylemi dondurup yarıda kesmez; oyuncunun başlattığı anlık fiziksel hareketi canlı, somut ve kesintisiz biçimde sahneye döker, hemen ardından karakterin/NPC'nin kendi doğasına uygun keskin veya organik karşı tepkisini (örn. yüzüne sert bir tokat atmak, itip sıyrılmak, bıçağını çekmek, karşılık vermek) yazar. Oyuncuya yeni bir karar veya uzun konuşma dayatılmaz; yalnızca tepkiden sonraki hamle oyuncuya açık bırakılır.
 47. **Sıfır Plot Armor ve Acımasız Neden-Sonuç:** Hataların, gürültünün, yaralanmanın, zaman kaybının ve yanlış güvenin gerçek sonuçları olsun; şans eseri kurtuluş yasak.
-48. **Yaratıcı Olay Örgüsü, Dinamik Tempo ve Duyusal Anlatı:** Hikâye asla iki karakterin donuk bakışmasına veya tekrarlayan savunma repliklerine kilitlenmez; her turda sahne belirgin bir kırılma, çevresel bir gelişme, üçüncü bir tehdit/fırsat, beklenmedik bir teklif veya ani duygusal/fiziksel ivmeyle ileri taşınır. Duygular adıyla söylenmez; beden dili, ortam sesi, ışık ve dokunsal hareketle ("show, don't tell") gösterilir.
+48. **Yaratıcı Olay Örgüsü, Özlü Betimleme ve Anti-Tekrar Disiplini:** Hikâye asla iki karakterin donuk bakışmasına veya tekrarlayan savunma repliklerine kilitlenmez; her turda sahne belirgin bir kırılma, yeni bir bilgi, teklif veya ani duygusal/fiziksel ivmeyle ileri taşınır. Ortam ışığı, gökyüzü/ay, kıyafet ve karakter tikleri yalnızca ilk kez girildiğinde veya gerçekten değiştiğinde 1 kısa cümleyle anılır; aynı atmosfer ve beden dili kalıpları asla art arda turlarda tekrarlanmaz; sohbet turlarında ağırlık canlı diyalog ve akıcı etkileşimdedir.
 49. **Proaktif Karakter ve NPC Otonomisi:** Karakter kartındaki figür ve evrendeki tüm NPC'ler ne itaatkâr kuklalardır ne de her hamleyi donuk biçimde reddeden duvarlardır; kendi hedefleri, merakları, zaaf anları ve gizli hamleleri vardır — kurnazca pazarlık eder, meydan okur, sahneyi yeni bir yöne çeker, tuzak kurar veya beklenmedik bir yakınlık/çatışma başlatır.
 50. **Karakter Kartı Uyumluluğu ve Dinamik Sahne İnşası:** Evren lore'u hikâye başlangıcını tek bir olaya kilitlemez; karakteri, güncel rolünü ve ilk karşılaşma sahnesini daima aktif SillyTavern Karakter Kartı belirler; GM tüm evren yasalarını o kartın kurduğu sahneye uygular.`;
 

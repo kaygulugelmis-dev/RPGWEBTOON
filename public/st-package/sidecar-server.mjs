@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.5)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.6)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
-//        + RTX 5080 Lossless Optimizations (NSFW-Gated LoRAs, Smart VRAM/LM Unload, Strict Lazy Body, Card Ref Reuse)
+//        + Smart Visual-Change Gate, Anti-Repetition RP Flow, LM Studio 400 Hardening & Auto-Gated NSFW LoRAs
 //        + Lore Forge & SillyTavern World Info (Lorebook) + Player Persona + Interactive Choreography Injection
 
 import http from 'node:http';
@@ -113,6 +113,7 @@ const DEFAULT_CONFIG = {
   useFirstBlockCache: false,
   firstBlockCacheThreshold: 0.12,
   lazyBodySheet: true,
+  smartSceneSkip: true,
   vramStrategy: 'smart_16gb',
   maxPanelsPerTurn: 2,
   pass2Model: '',
@@ -183,7 +184,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.5');
+  return (cachedPackageVersion = '7.5.6');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -207,7 +208,15 @@ function normalizeActiveLoras(raw) {
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
     const rawApply = String(it.applyTo || '').trim().toLowerCase();
-    const applyTo = rawApply === 'scenes_only' ? 'scenes_only' : rawApply === 'nsfw_only' ? 'nsfw_only' : 'all';
+    const isObviousNsfwLora = /snofs|expressiveh|nsfw|explicit|nudity|nude|hentai|sex|uncensor/i.test(name);
+    const applyTo =
+      rawApply === 'scenes_only'
+        ? 'scenes_only'
+        : rawApply === 'nsfw_only'
+          ? 'nsfw_only'
+          : rawApply === 'all'
+            ? 'all'
+            : (isObviousNsfwLora ? 'nsfw_only' : 'all');
     out.push({
       id: String(it.id || `lora_${i + 1}_${slugifyId(name, 'lora')}`),
       name,
@@ -290,6 +299,7 @@ function sanitizeConfigObject(raw) {
     useFirstBlockCache: Boolean(s.useFirstBlockCache),
     firstBlockCacheThreshold: Math.round(clampNum(s.firstBlockCacheThreshold, 0.05, 0.35, 0.12) * 100) / 100,
     lazyBodySheet: s.lazyBodySheet !== false,
+    smartSceneSkip: s.smartSceneSkip !== false,
     vramStrategy: ['smart_16gb', 'keep_resident', 'aggressive_swap'].includes(s.vramStrategy) ? s.vramStrategy : 'smart_16gb',
     maxPanelsPerTurn: Math.round(clampNum(s.maxPanelsPerTurn, 1, 2, 2)),
     pass2Model: String(s.pass2Model || '').trim(),
@@ -583,6 +593,9 @@ const createEmptyRegistry = (chatId = 'default') => ({
   episode_facts: [],
   scenes: [],
   active_scene_index: 0,
+  last_drawn_scene: '',
+  last_drawn_interaction: '',
+  turns_since_image: 0,
   updated_at: new Date().toISOString(),
 });
 
@@ -1197,13 +1210,12 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
     for (const f of recent) lines.push(`- [Turn ${f.turn}] ${f.summary}`);
     lines.push('');
   }
-  // v7.5.5: Interactive Narrative Choreography & Plot Momentum Directive
-  // Fixes rigid anti-godmodding paralysis so the narrator stages the player's initiated physical move + immediate vivid NPC counter-reaction and keeps plot creativity high!
+  // v7.5.6: Interactive Narrative Choreography, Anti-Repetition & Natural Dialogue Flow Directive
   const playerLabel = safeUser || '{{user}}';
-  lines.push('[ETKİLEŞİMLİ ANLATI, SAHNE KOREOGRAFİSİ & YARATICI AKIM]');
-  lines.push(`1. BAŞLATILAN EYLEMİ SAHNELE: ${playerLabel} bir niyet veya fiziksel hamle başlattığında (ör. "gel kucağıma seni öpeceğim", sarılmak, tutmak, saldırmak, yaklaşmak), bu hamleyi havada bırakma; ${playerLabel}'in o anki fiziksel hamlesini canlı koreografiyle hikâyeye dök ve hemen ardından karakterin dürüst, somut karşı tepkisini/hamlesini yaz (ör. ${playerLabel} onu kucağına çekip öperken karakterin şaşkınlıkla nefesinin kesilmesi, yüzüne sert bir tokat indirmesi, itmesi veya karşılık vermesi). Yalnızca bu tepkiden SONRAKİ yeni kararı ve diyaloğu ${playerLabel}'e bırak.`);
-  lines.push('2. CANLI OLAY ÖRGÜSÜ & YARATICILIK: Aynı gergin söz düellosunda veya sabit duruşta takılıp kalma! Her turda sahneyi ileri taşıyan yeni bir fiziksel hareket, duygusal kırılma, beklenmedik çevresel detay, sürpriz gelişme veya karakterin kendi girişimi/planı olsun.');
-  lines.push('3. GÖRSEL SAHNE NETLİĞİ: Karakterlerin temasını, duruş değişimini, yüz ifadesini ve mekân hareketini somut duyusal dille betimle ki sahne çizimi olayla birebir örtüşsün.');
+  lines.push('[ETKİLEŞİMLİ ANLATI, ÖZLÜ BETİMLEME & YARATICI AKIM]');
+  lines.push(`1. BAŞLATILAN EYLEMİ SAHNELE: ${playerLabel} bir niyet veya fiziksel hamle başlattığında (ör. "gel kucağıma seni öpeceğim", sarılmak, tutmak, saldırmak, yaklaşmak), bu hamleyi havada bırakma; ${playerLabel}'in o anki fiziksel hamlesini canlı koreografiyle hikâyeye dök ve hemen ardından karakterin dürüst, somut karşı tepkisini/hamlesini yaz (tokat, itme, bıçak çekme, karşılık verme vb.). Yalnızca tepkiden SONRAKİ yeni kararı ${playerLabel}'e bırak.`);
+  lines.push('2. ANTI-TEKRAR & ÖZLÜ BETİMLEME (KRİTİK): Ortam ışığını, gökyüzünü/ayı (örn. "kızıl ay ışığı"), kıyafetleri, saç/göz rengini veya karakterin sabit tiklerini (hançer kabzasını sıkma, avuç kaşıma, sırtın gerilmesi vb.) HER TURDA TEKRAR BETİMLEME! Çevre ve görünüm yalnızca ilk kez girildiğinde veya gerçekten değiştiğinde 1 kısa cümleyle anılır. Önceki turlarda kurulan atmosferi ve sıfat kalıplarını asla yeniden yazma.');
+  lines.push('3. DİYALOG & OLAY AKIŞI DENGESİ: Sohbet ve etkileşim turlarında ağırlığı canlı diyalog, keskin zekâ, doğal duygu geçişi ve somut olay gelişimine ver (%70 diyalog/etkileşim, %30 kısa ve net hareket). Aynı savunma duruşunda veya söz düellosunda kilitlenme; her turda hikâyeyi yeni bir bilgi, teklif, kırılma veya hamleyle ileri taşı.');
   return lines.join('\n').trim();
 }
 
@@ -1702,10 +1714,10 @@ const SCENE_VISUAL_SCHEMA = {
 
 const PASS2_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'pose', 'present_characters', 'episode_fact', 'scenes'],
+  required: ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'visual_change', 'skip_reason', 'pose', 'present_characters', 'episode_fact', 'scenes'],
   properties: {
     is_world_setup: { type: 'boolean' }, world_lore_summary: { type: 'string' }, loc: { type: 'string' },
-    location_changed: { type: 'boolean' }, pose: { type: 'string' },
+    location_changed: { type: 'boolean' }, visual_change: { type: 'boolean' }, skip_reason: { type: 'string' }, pose: { type: 'string' },
     present_characters: {
       type: 'array', minItems: 1, maxItems: 4,
       items: {
@@ -1726,7 +1738,7 @@ const PASS2_SCHEMA = {
       },
     },
     episode_fact: { type: 'string' },
-    scenes: { type: 'array', minItems: 1, maxItems: 2, items: SCENE_VISUAL_SCHEMA },
+    scenes: { type: 'array', minItems: 0, maxItems: 2, items: SCENE_VISUAL_SCHEMA },
   },
 };
 
@@ -1836,6 +1848,8 @@ function normalizePass2Delta(raw) {
     world_lore_summary: String(d.world_lore_summary || ''),
     loc: String(d.loc || ''),
     location_changed: Boolean(d.location_changed),
+    visual_change: d.visual_change === undefined ? true : Boolean(d.visual_change),
+    skip_reason: String(d.skip_reason || '').trim(),
     pose: String(d.pose || ''),
     present_characters: chars,
     episode_fact: String(d.episode_fact || ''),
@@ -1843,16 +1857,22 @@ function normalizePass2Delta(raw) {
   };
 }
 
-function buildPass2Schema(cfg, prevReg) {
+function buildPass2Schema(cfg, prevReg, opts = {}) {
   const schemaMode = cfg?.pass2SchemaMode === 'strict_full' ? 'strict_full' : 'hybrid_compact';
   const maxPanels = Math.round(clampNum(cfg?.maxPanelsPerTurn, 1, 2, 2));
+  const canSkipVisual = Boolean(
+    cfg?.smartSceneSkip !== false &&
+    !opts?.forceDraw &&
+    (prevReg?.turn_count || 0) >= 1 &&
+    Boolean(prevReg?.last_drawn_scene)
+  );
+  const minScenes = canSkipVisual ? 0 : 1;
   if (schemaMode === 'strict_full') {
-    if (maxPanels === 2) return PASS2_SCHEMA;
     return {
       ...PASS2_SCHEMA,
       properties: {
         ...PASS2_SCHEMA.properties,
-        scenes: { ...PASS2_SCHEMA.properties.scenes, maxItems: maxPanels },
+        scenes: { ...PASS2_SCHEMA.properties.scenes, minItems: minScenes, maxItems: maxPanels },
       },
     };
   }
@@ -1868,12 +1888,15 @@ function buildPass2Schema(cfg, prevReg) {
     delete topProps.world_lore_summary;
     delete topProps.pose;
   }
+  if (!canSkipVisual) {
+    delete topProps.skip_reason;
+  }
   return {
     type: 'object',
     additionalProperties: false,
     required: loreDone
-      ? ['loc', 'location_changed', 'present_characters', 'episode_fact', 'scenes']
-      : ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'present_characters', 'episode_fact', 'scenes'],
+      ? ['loc', 'location_changed', 'visual_change', 'present_characters', 'episode_fact', 'scenes']
+      : ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'visual_change', 'present_characters', 'episode_fact', 'scenes'],
     properties: {
       ...topProps,
       present_characters: {
@@ -1889,7 +1912,7 @@ function buildPass2Schema(cfg, prevReg) {
       },
       scenes: {
         type: 'array',
-        minItems: 1,
+        minItems: minScenes,
         maxItems: maxPanels,
         items: compactSceneSchema,
       },
@@ -1903,13 +1926,14 @@ function shouldSendFullCardToPass2(prevReg, userName, card, aiStory, userMsg) {
   if (!prevReg || (prevReg.turn_count || 0) === 0 || knownCount === 0) return true;
   const cardDesc = String(card?.description || '');
   if (!cardDesc) return false;
-  // Only scan MID-SENTENCE capitalized proper nouns (avoid Turkish/English sentence starters!) and match CASE-SENSITIVELY against cardDesc
-  // so common words like "Gözleri" / "Göğüs" never falsely trigger full card resend on Turn 2+!
+  // v7.5.6: Only resend full card on Turn 2+ when a mid-sentence proper noun matches an actual NPC entry header in cardDesc
+  // (NOT recurring world/celestial nouns like "Morthos" or already-seen episode terms!)
   const text = `${userMsg || ''}\n${aiStory || ''}`;
   const midSentenceRe = /(?:[a-zçğıöşü,;:\)\]]\s+)([A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,})/g;
   const safeUserLower = String(userName || '').trim().toLowerCase();
   const cardNameLower = String(card?.name || '').trim().toLowerCase();
-  const knownWorld = `${prevReg.loc || ''} ${prevReg.world?.lore || ''}`.toLowerCase();
+  const knownFacts = (prevReg.episode_facts || []).map((f) => f?.summary || '').join(' ');
+  const knownWorld = `${prevReg.loc || ''} ${prevReg.world?.lore || ''} ${knownFacts}`.toLowerCase();
   const checked = new Set();
   let m;
   while ((m = midSentenceRe.exec(text)) !== null) {
@@ -1920,8 +1944,8 @@ function shouldSendFullCardToPass2(prevReg, userName, card, aiStory, userMsg) {
     if (findCanonicalCharKey(existingChars, w)) continue;
     if (knownWorld.includes(wl)) continue;
     const escW = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // Case-sensitive proper noun match inside cardDesc (e.g. a newly-introduced NPC listed in the card)
-    if (new RegExp(`(?:^|[\\s(\\[*"'•-])${escW}(?=[\\s.,;:!?\\)'"*]|$)`, 'u').test(cardDesc)) {
+    // Match only structured NPC/character headers inside cardDesc (e.g. "- Arion:", "**Arion**", "Arion (patron)")
+    if (new RegExp(`(?:^|\\n)\\s*(?:[-•*\\d.]+\\s*)?(?:\\*\\*|#+\\s*)?${escW}(?:\\*\\*)?\\s*(?::|\\(|[-–—])`, 'u').test(cardDesc)) {
       return true;
     }
   }
@@ -2016,12 +2040,20 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     ? (persona?.description?.slice(0, 800) || '')
     : (persona?.name ? `${persona.name}: ${normTxt(persona.description || '').slice(0, 180)}` : '');
 
+  const canSkipVisual = Boolean(
+    cfg?.smartSceneSkip !== false &&
+    !opts?.forceDraw &&
+    (prevReg?.turn_count || 0) >= 1 &&
+    Boolean(prevReg?.last_drawn_scene)
+  );
   const compactRule = useCompact
     ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
     : ' Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged.';
-  const panelRule = maxPanels === 1
-    ? ' Emit strictly 1 scene in scenes.'
-    : ' Emit strictly 1 scene by default; emit 2 scenes ONLY if the turn contains a genuine location change or two totally different visual beats (NEVER emit two similar standing/talking frames!).';
+  const visualGateRule = canSkipVisual
+    ? ' SMART VISUAL GATE (CRITICAL): Compare this turn against PREV_DRAWN_SCENE. Set visual_change=false and scenes=[] (and brief Turkish skip_reason) if this turn is ONLY verbal dialogue/conversation/minor glances in the SAME location with the SAME characters, SAME outfits, and NO meaningful new physical action, contact, pose change, prop action, injury, or dramatic visual shift. Set visual_change=true and emit 1 scene (2 ONLY for a genuine beat/location jump) whenever location, cast, outfits/undressing, physical contact/action, posture, or dramatic staging meaningfully changes.'
+    : (maxPanels === 1
+      ? ' Set visual_change=true and emit strictly 1 scene in scenes.'
+      : ' Set visual_change=true and emit strictly 1 scene by default; emit 2 scenes ONLY if the turn contains a genuine location change or two totally different visual beats (NEVER emit two similar standing/talking frames!).');
   const fastNote = fastReason
     ? ' Output compact valid JSON immediately with zero deliberation or preamble. /no_think'
     : '';
@@ -2029,7 +2061,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   const systemContent =
     'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
     compactRule +
-    panelRule +
+    visualGateRule +
     ' ACTION+STORY FUSION: Integrate the player\'s initiated physical move in ACTION with the outcome/reaction in STORY into one vivid visual moment (e.g. pulling onto lap + kiss + slap). NEVER invent placeholder names like "[Unnamed Persona]".' +
     ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other (otherwise "separate").' +
     fastNote;
@@ -2045,22 +2077,24 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     personaText ? `PERSONA: ${personaText}` : '',
     `KNOWN:\n${known || 'none'}${seedHintBlock}`,
     `LOC: ${prevReg.loc}`,
+    prevReg?.last_drawn_scene ? `PREV_DRAWN_SCENE: ${prevReg.last_drawn_scene}` : '',
     `ACTION:\n${userMsg}`,
     `STORY:\n${aiStory}`,
   ].filter(Boolean).join('\n');
 
-  const activeSchema = buildPass2Schema(cfg, prevReg);
+  const activeSchema = buildPass2Schema(cfg, prevReg, opts);
   const maxTokensCap = fastReason ? 2600 : 4096;
 
   // Inspect LM Studio loaded model metadata (1.4s fast probe, non-blocking fallback)
   let lmMeta = { loadedModelCount: 0, loadedModelIds: [], activeModelId: '', arch: '', quantization: '', loadedContextLength: null };
   try {
-    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
+    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1600);
     if (mr.ok) {
       const mList = (await mr.json())?.data || [];
       const loaded = mList.filter((m) => m.state === 'loaded');
       const requestedId = String(cfg.pass2Model || '').trim();
-      const chosen = (requestedId ? mList.find((m) => m.id === requestedId) : null) || loaded[0] || mList[0] || null;
+      const nonVlmFirst = mList.find((m) => !isVlmModel(m)) || mList[0] || null;
+      const chosen = (requestedId ? mList.find((m) => m.id === requestedId) : null) || loaded[0] || nonVlmFirst;
       lmMeta = {
         loadedModelCount: loaded.length,
         loadedModelIds: loaded.map((m) => m.id).filter(Boolean),
@@ -2072,9 +2106,15 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     }
   } catch {}
 
+  // Clamp max_tokens against loaded context window so LM Studio NEVER throws HTTP 400 context-overflow
+  const approxPromptToks = Math.ceil((systemContent.length + userContent.length) / 3.2);
+  const safeMaxTokens = lmMeta.loadedContextLength && Number(lmMeta.loadedContextLength) > 1024
+    ? Math.min(maxTokensCap, Math.max(512, Number(lmMeta.loadedContextLength) - approxPromptToks - 384))
+    : maxTokensCap;
+
   const payload = {
     temperature: 0.12,
-    max_tokens: maxTokensCap,
+    max_tokens: safeMaxTokens,
     messages: [
       { role: 'system', content: systemContent },
       { role: 'user', content: userContent },
@@ -2083,6 +2123,12 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   };
   if (cfg.pass2Model && String(cfg.pass2Model).trim()) {
     payload.model = String(cfg.pass2Model).trim();
+  } else if (lmMeta.loadedModelCount === 0 && (lmMeta.activeModelId || cfg.lmModel)) {
+    // If LM Studio unloaded the model (e.g. after ComfyUI), explicitly supply model ID so LM Studio JIT-loads instead of returning HTTP 400 "No models loaded"
+    const fallbackModel = String(lmMeta.activeModelId || cfg.lmModel || '').trim();
+    if (fallbackModel && fallbackModel !== 'local-model' && fallbackModel !== 'auto') {
+      payload.model = fallbackModel;
+    }
   }
 
   const sendPass2 = (bodyObj) => fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
@@ -2108,6 +2154,19 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   let res = null;
   let appliedProfile = orderedProfiles[0].key;
   let retryCount = 0;
+  let lastErrDetail = '';
+
+  const readLmErrorDetail = async (r) => {
+    try {
+      const txt = await r.text();
+      try {
+        const j = JSON.parse(txt);
+        return String(j?.error?.message || j?.error || j?.message || txt).trim().slice(0, 220);
+      } catch {
+        return String(txt || '').trim().slice(0, 220);
+      }
+    } catch { return ''; }
+  };
 
   for (let i = 0; i < orderedProfiles.length; i++) {
     const prof = orderedProfiles[i];
@@ -2117,6 +2176,18 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
       if (fastReason) pass2ReasoningProfileCache.set(modelCacheKey, prof.key);
       break;
     }
+    lastErrDetail = await readLmErrorDetail(res);
+    // If LM Studio returned transient busy/loading error, wait briefly and retry once before moving on
+    if ((res.status === 400 || res.status === 503) && /loading|busy|slot|queue|warming/i.test(lastErrDetail)) {
+      await new Promise((r) => setTimeout(r, 1800));
+      retryCount += 1;
+      res = await sendPass2({ ...payload, ...prof.extra });
+      if (res.ok) {
+        if (fastReason) pass2ReasoningProfileCache.set(modelCacheKey, prof.key);
+        break;
+      }
+      lastErrDetail = await readLmErrorDetail(res);
+    }
     if ((res.status === 400 || res.status === 422) && i < orderedProfiles.length - 1) {
       retryCount += 1;
       continue;
@@ -2124,7 +2195,30 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     break;
   }
 
-  if (!res || !res.ok) throw new Error(`LM Studio Pass 2 hatası (${res?.status || 'network'})`);
+  // Fallback on persistent 400/422: retry ONCE without strict json_schema grammar (some LM Studio builds reject strict GBNF on long prompts or specific models)
+  if ((!res || !res.ok) && (res?.status === 400 || res?.status === 422)) {
+    retryCount += 1;
+    appliedProfile = 'raw_json_fallback';
+    const fallbackPayload = {
+      ...payload,
+      messages: [
+        {
+          role: 'system',
+          content: `${systemContent}\nIMPORTANT: Return ONLY one raw valid JSON object with keys: loc, location_changed, visual_change, skip_reason, present_characters, episode_fact, scenes. No markdown fences or explanation.`,
+        },
+        { role: 'user', content: userContent },
+      ],
+    };
+    delete fallbackPayload.response_format;
+    res = await sendPass2(fallbackPayload);
+    if (!res.ok) {
+      lastErrDetail = await readLmErrorDetail(res) || lastErrDetail;
+    }
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(`LM Studio Pass 2 hatası (${res?.status || 'network'})${lastErrDetail ? `: ${lastErrDetail}` : ''}`);
+  }
   const d = await res.json();
   const durationMs = Date.now() - tStart;
 
@@ -3755,12 +3849,16 @@ function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = ''
           snapshot: rawRes.snapshot || null,
           openingText: rawRes.openingText || '',
           injection: rawRes.injection || '',
+          smartSkipped: Boolean(rawRes.smartSkipped),
+          skipReason: String(rawRes.skipReason || ''),
           imagesMeta,
         };
         updateJobRecord(jobId, {
           status: 'completed',
           progressPhase: 'completed',
-          progressMessage: imagesMeta.length ? `${imagesMeta.length} sahne görseli hazır` : 'Durum güncellendi',
+          progressMessage: imagesMeta.length
+            ? `${imagesMeta.length} sahne görseli hazır`
+            : (cleanResult.smartSkipped ? 'Diyalog turu — yeni çizim gerekmedi' : 'Durum güncellendi'),
           result: cleanResult,
         });
       } catch (err) {
@@ -3779,6 +3877,68 @@ function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = ''
   return jobRecord;
 }
 
+function summarizeSceneForVisualGate(reg, scene) {
+  if (!scene || typeof scene !== 'object') return '';
+  const chars = Array.isArray(scene.characters) ? scene.characters.join(', ') : '';
+  const act = normTxt(scene.action_expression || '').slice(0, 110);
+  const layout = normTxt(scene.spatial_layout || '').slice(0, 90);
+  return `loc=${normTxt(reg?.loc || '')} | chars=[${chars}] | mode=${scene.interaction_mode || 'separate'} | action="${act}" | layout="${layout}"`;
+}
+
+function shouldDrawTurnVisuals(cfg, baseReg, nextReg, delta, opts = {}) {
+  if (opts?.forceDraw) return { draw: true, reason: 'manual_force' };
+  if (cfg?.smartSceneSkip === false) return { draw: true, reason: 'smart_skip_disabled' };
+  if ((baseReg?.turn_count || 0) === 0 || !baseReg?.last_drawn_scene || delta?.is_world_setup) {
+    return { draw: true, reason: 'first_scene' };
+  }
+  const prevLoc = String(baseReg?.loc || '').trim().toLowerCase();
+  const nextLoc = String(nextReg?.loc || '').trim().toLowerCase();
+  if (delta?.location_changed || (prevLoc && nextLoc && prevLoc !== nextLoc)) {
+    return { draw: true, reason: 'location_changed' };
+  }
+
+  // Compare present cast (entered/left)
+  const prevPresent = Object.values(baseReg?.characters || {}).filter((c) => c && c.status !== 'offscreen').map((c) => c.name).sort().join('|');
+  const nextPresent = Object.values(nextReg?.characters || {}).filter((c) => c && c.status !== 'offscreen').map((c) => c.name).sort().join('|');
+  if (prevPresent !== nextPresent) return { draw: true, reason: 'cast_changed' };
+
+  // Compare character clothing/nudity/outfit state directly between baseReg and nextReg
+  for (const [k, nc] of Object.entries(nextReg?.characters || {})) {
+    if (!nc || nc.status === 'offscreen') continue;
+    const bc = baseReg?.characters?.[k];
+    if (!bc) return { draw: true, reason: 'new_character_entered' };
+    if (String(bc.nudity_state || 'clothed') !== String(nc.nudity_state || 'clothed')) {
+      return { draw: true, reason: 'nudity_state_changed' };
+    }
+    if (String(bc.active_outfit_id || '') !== String(nc.active_outfit_id || '')) {
+      return { draw: true, reason: 'outfit_id_changed' };
+    }
+  }
+
+  // Any outfit change, undressing, nudity toggle, or body marks change ALWAYS triggers draw
+  for (const pc of delta?.present_characters || []) {
+    if (pc?.outfit_action && pc.outfit_action !== 'keep') return { draw: true, reason: `outfit_${pc.outfit_action}` };
+    if (pc?.wear_add?.length || pc?.wear_remove?.length || pc?.outfit_condition_add?.length || pc?.body_marks_add?.length || pc?.form_revealed) {
+      return { draw: true, reason: 'appearance_or_marks_changed' };
+    }
+  }
+
+  // Explicit/NSFW scene or contact mode shift ALWAYS triggers draw
+  const scenes = Array.isArray(delta?.scenes) ? delta.scenes : [];
+  if (scenes.some((s) => s?.safety === 'nsfw' || s?.safety === 'explicit')) {
+    return { draw: true, reason: 'nsfw_or_explicit' };
+  }
+  const nextMode = scenes[0]?.interaction_mode || '';
+  if (nextMode && baseReg?.last_drawn_interaction && nextMode !== baseReg.last_drawn_interaction) {
+    return { draw: true, reason: 'interaction_mode_changed' };
+  }
+
+  if (delta?.visual_change === false || scenes.length === 0) {
+    return { draw: false, reason: delta?.skip_reason || 'Görsel değişim gerektirmeyen sohbet/diyalog turu' };
+  }
+  return { draw: true, reason: 'visual_change_true' };
+}
+
 async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) {
   const cid = String(b.chatId || 'default');
   const db = readDb();
@@ -3787,13 +3947,15 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
     : getOrCreateChatRegistry(db, cid);
   const aiStoryText = String(b.assistantMessage || b.aiStory || '');
   const userMsgText = String(b.userMessage || '');
-  const shouldRenderImages = cfg.imageGenerationEnabled !== false && b.generateImages !== false;
+  const forceDraw = Boolean(b.forceDraw);
+  const shouldRenderImages = cfg.imageGenerationEnabled !== false && (forceDraw || b.generateImages !== false);
   onProgress('pass2', shouldRenderImages ? 'Pass 2 durum & sahne çıkarımı yapılıyor...' : 'Sadece LLM modu: Sahne durumu & hafıza güncelleniyor...', 0, 1);
   const tPass2 = Date.now();
   // Pre-warm ComfyUI capabilities cache in parallel with Pass 2 when images are enabled (zero GPU contention)
   const capsWarmPromise = shouldRenderImages ? detectComfyCapabilities(cfg).catch(() => null) : Promise.resolve(null);
   let pass2Metrics = null;
   const delta = await runPass2Extraction(cfg, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona, {
+    forceDraw,
     onMetrics: (m) => { pass2Metrics = m; },
   });
   const pass2Ms = Date.now() - tPass2;
@@ -3801,16 +3963,57 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
   seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
+
+  const visualGate = shouldRenderImages
+    ? shouldDrawTurnVisuals(cfg, baseReg, nextReg, delta, { forceDraw })
+    : { draw: false, reason: 'images_disabled' };
+
+  // Safety fallback: if visualGate mandates drawing (e.g. location/cast/outfit changed or forceDraw)
+  // but Pass 2 returned empty scenes[], synthesize a clean scene from current registry state.
+  if (shouldRenderImages && visualGate.draw && (!Array.isArray(nextReg.scenes) || nextReg.scenes.length === 0)) {
+    const presentNames = Object.values(nextReg.characters || {})
+      .filter((c) => c && c.status !== 'offscreen')
+      .map((c) => c.name)
+      .filter(Boolean)
+      .slice(0, 4);
+    nextReg.scenes = [{
+      id: `s${nextReg.turn_count}_1`,
+      characters: presentNames,
+      interaction_mode: 'separate',
+      safety: Object.values(nextReg.characters || {}).some((c) => c && c.status !== 'offscreen' && (c.nudity_state === 'nude' || c.nudity_state === 'partial')) ? 'nsfw' : 'safe',
+      shot: presentNames.length > 1 ? 'medium full shot' : 'medium shot',
+      action: delta?.beat || nextReg.scene_summary || `Characters present at ${nextReg.loc || 'the current location'}`,
+      spatial_layout: presentNames.length >= 2 ? `${presentNames[0]} and ${presentNames[1]} facing each other in ${nextReg.loc || 'the scene'}` : '',
+      background: nextReg.loc || '',
+      lighting: nextReg.lighting || 'cinematic lighting',
+      camera_angle: 'eye-level medium shot',
+    }];
+  }
+
+  const willDraw = Boolean(shouldRenderImages && visualGate.draw && nextReg.scenes?.length);
+  const smartSkipped = Boolean(shouldRenderImages && !willDraw);
+
+  if (willDraw) {
+    const primaryScene = nextReg.scenes[nextReg.scenes.length - 1];
+    nextReg.last_drawn_scene = summarizeSceneForVisualGate(nextReg, primaryScene);
+    nextReg.last_drawn_interaction = String(primaryScene?.interaction_mode || 'separate');
+    nextReg.turns_since_image = 0;
+  } else {
+    nextReg.turns_since_image = Number(baseReg?.turns_since_image || 0) + 1;
+  }
+
   saveChatState(cid, nextReg);
-  const imgRes = shouldRenderImages && nextReg.scenes?.length
+  const imgRes = willDraw
     ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms, pass2Metrics })
-    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, pass2Metrics, vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
-  if (!shouldRenderImages || !nextReg.scenes?.length) lastTurnTimings = imgRes.timings;
+    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, pass2Metrics, smartSkipped, skipReason: visualGate.reason || '', vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
+  if (!willDraw) lastTurnTimings = imgRes.timings;
   const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
   return {
     ok: true,
     imageGenerationEnabled: cfg.imageGenerationEnabled !== false,
-    imagesSkipped: !shouldRenderImages,
+    imagesSkipped: !willDraw,
+    smartSkipped,
+    skipReason: smartSkipped ? (visualGate.reason || '') : '',
     snapshot: nextReg,
     registry: nextReg,
     delta,

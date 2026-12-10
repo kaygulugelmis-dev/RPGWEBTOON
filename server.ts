@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.5',
+      'Pass 2 v7.5.6',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.5 (RTX 5080 VRAM + Krea 2 Kart Paylasimi + Etkilesimli RP) — Hizli Baslangic',
-      '===========================================================================================================',
+      'Webtoon RPG Orkestrator v7.5.6 (Akilli Diyalog Kapisi + Anti-Tekrar RP + LM Studio 400 Zirhi) — Hizli Baslangic',
+      '===============================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1014,11 +1014,11 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.5) — RTX 5080 VRAM Korumasi, Kart Gorseli Yeniden Kullanimi & Etkilesimli RP:',
-      '   - ComfyUI --reserve-vram 1.2 + LM Studio v1/v0 dogrulamali bosaltma ile 11 GB Shared RAM tasmasi kesildi.',
-      '   - NSFW LoRA\'lar (snofs_krea, ExpressiveH) "Sadece NSFW / Acik" kapsamina alinabilir; normal sahnelerde VRAM yuklemez.',
-      '   - Giyinik karakterlerde gereksiz ciplak vucut karti yeniden cizimi durduruldu; karakter ve oyuncu kart gorselleri ilk turda dogrudan kullanilir.',
-      '   - [Unnamed Persona] ve "short hair -> 158cm" boy hatasi giderildi; anlatici artik oyuncunun baslattigi hamleleri canli sahneleyip aninda organik NPC tepkisi verir.',
+      '4) YENI (v7.5.6) — Akilli Diyalog Gorsel Kapisi, Anti-Tekrar RP & LM Studio 400 Zirhi:',
+      '   - Karsilikli sohbet turlarinda mekan, kadro, kiyafet veya belirgin fiziksel poz degismediyse gereksiz cizim atlanir; LLM KV onbellegi sicak kalir (/gorsel ciz ile istenildiginde cizilebilir).',
+      '   - Yarim kalan LLM ciktisi ve LM Studio Pass 2 (400) hatasi giderildi: uretim bitmeden Pass 2 calismaz; model JIT yukleme, max_tokens baglam koruma ve sema geri donusu eklendi.',
+      '   - Tekrarlayan ay/isik/hancer betimlemeleri kesildi; RPG.json ornekleme ayarlari (temp 0.85, presence_penalty 0.2, min_p 0.05) ve Sidecar enjeksiyonu dogal diyalog akisina ayarlandi.',
+      '   - Tur 2+ Pass 2 karakter karti sikistirmasi ve guvenli sahnelerde NSFW LoRA otomatik kapama korumasi guclendirildi.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1029,7 +1029,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.5-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.6-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1056,14 +1056,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.5';
+      let pkgVersion = '7.5.6';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.5
+        // default 7.5.6
       }
 
       const defaultSummary = pkgNotes
