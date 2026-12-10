@@ -43,7 +43,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.2.0',
+      version: '7.4.0',
       releasedAt: '2026-12-09',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -393,6 +393,163 @@ async function fixRemoteAccessAll(cfg) {
     networkInfo: netInfo,
     message: `SillyTavern config.yaml ve Güvenlik Duvarı (3847, 3848, 8000 · Any profili) güncellendi.${results.stRestarted ? ' SillyTavern yeniden başlatıldı.' : ' Eğer SillyTavern dışarıdan açıksa kapatıp yeniden başlatın.'}${tsMsg}`,
   };
+}
+
+async function inspectComfyAccelerationEnv(cfg) {
+  const target = resolveComfyScriptTarget(cfg);
+  const comfyDir = target.comfyDir || '';
+  const customNodesDir = comfyDir ? path.join(comfyDir, 'ComfyUI', 'custom_nodes') : '';
+  const pyCandidates = [
+    comfyDir ? path.join(comfyDir, 'python_embeded', 'python.exe') : '',
+    comfyDir ? path.join(comfyDir, 'python_embeded', 'python') : '',
+    comfyDir ? path.join(comfyDir, 'venv', 'Scripts', 'python.exe') : '',
+    comfyDir ? path.join(comfyDir, '.venv', 'Scripts', 'python.exe') : '',
+  ].filter(Boolean);
+  const pythonExe = pyCandidates.find((p) => fs.existsSync(p)) || '';
+
+  let batText = '';
+  if (target.exists && /\.(bat|cmd)$/i.test(target.scriptFull)) {
+    try { batText = fs.readFileSync(target.scriptFull, 'utf8'); } catch {}
+  }
+
+  const out = {
+    comfyDir,
+    scriptFull: target.scriptFull || '',
+    scriptExists: Boolean(target.exists),
+    isBatScript: Boolean(target.exists && /\.(bat|cmd)$/i.test(target.scriptFull)),
+    pythonExe,
+    pythonFound: Boolean(pythonExe),
+    torchVersion: '',
+    cudaVersion: '',
+    cudaAvailable: false,
+    gpuName: '',
+    vramTotalGb: null,
+    hasTriton: false,
+    hasSageAttention: false,
+    hasKjNodes: Boolean(customNodesDir && fs.existsSync(path.join(customNodesDir, 'ComfyUI-KJNodes'))),
+    hasWaveSpeed: Boolean(customNodesDir && (fs.existsSync(path.join(customNodesDir, 'Comfy-WaveSpeed')) || fs.existsSync(path.join(customNodesDir, 'ComfyUI-WaveSpeed')))),
+    batHasFastFlag: /--fast\b/i.test(batText),
+    batHasSageFlag: /--use-sage-attention\b/i.test(batText),
+    batHasCacheLruFlag: /--cache-lru\b/i.test(batText),
+    installCommands: [],
+    note: '',
+  };
+
+  if (pythonExe) {
+    const pyCode = [
+      'import json, importlib.util',
+      'd = {"triton": importlib.util.find_spec("triton") is not None, "sage": importlib.util.find_spec("sageattention") is not None}',
+      'try:',
+      '  import torch',
+      '  d["torch"] = str(getattr(torch, "__version__", ""))',
+      '  d["cuda"] = str(getattr(torch.version, "cuda", "") or "")',
+      '  d["cuda_ok"] = bool(torch.cuda.is_available())',
+      '  if d["cuda_ok"]:',
+      '    d["gpu"] = str(torch.cuda.get_device_name(0))',
+      '    d["vram_gb"] = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 1)',
+      'except Exception as e:',
+      '  d["err"] = str(e)',
+      'print(json.dumps(d))',
+    ].join('\n');
+    const res = await execAsync(pythonExe, ['-c', pyCode], { timeout: 14000 });
+    if (res.ok && res.stdout) {
+      try {
+        const lastLine = res.stdout.split(/\r?\n/).filter(Boolean).pop() || '{}';
+        const parsed = JSON.parse(lastLine);
+        out.torchVersion = String(parsed.torch || '');
+        out.cudaVersion = String(parsed.cuda || '');
+        out.cudaAvailable = Boolean(parsed.cuda_ok);
+        out.gpuName = String(parsed.gpu || '');
+        out.vramTotalGb = typeof parsed.vram_gb === 'number' ? parsed.vram_gb : null;
+        out.hasTriton = Boolean(parsed.triton);
+        out.hasSageAttention = Boolean(parsed.sage);
+      } catch {}
+    }
+  } else {
+    out.note = 'ComfyUI python_embeded yolu bulunamadı. Yollar sekmesinden ComfyUI klasörünü doğrulayın.';
+  }
+
+  const pyQuoted = pythonExe ? `"${pythonExe}"` : 'python_embeded\\python.exe';
+  if (!out.hasTriton) {
+    out.installCommands.push(`${pyQuoted} -m pip install -U triton-windows`);
+  }
+  if (!out.hasSageAttention) {
+    out.installCommands.push(`${pyQuoted} -m pip install -U sageattention`);
+  }
+  if (!out.hasKjNodes && customNodesDir) {
+    out.installCommands.push(`git -C "${customNodesDir}" clone https://github.com/kijai/ComfyUI-KJNodes.git`);
+  }
+  return out;
+}
+
+async function optimizeComfyLaunchScript(cfg) {
+  const env = await inspectComfyAccelerationEnv(cfg);
+  if (!env.scriptExists || !env.isBatScript) {
+    throw new Error('Optimize edilecek ComfyUI .bat başlatma dosyası bulunamadı.');
+  }
+  const raw = fs.readFileSync(env.scriptFull, 'utf8');
+  const backupPath = `${env.scriptFull}.bak.${Date.now()}`;
+  fs.writeFileSync(backupPath, raw, 'utf8');
+
+  const lines = raw.split(/\r?\n/);
+  let patchedLine = false;
+  const addedFlags = [];
+
+  const updated = lines.map((line) => {
+    if (patchedLine) return line;
+    const trimmed = line.trim();
+    if (!trimmed || /^(@?echo\b|rem\b|::|pause\b|set\b)/i.test(trimmed)) return line;
+    if (!/python(?:\.exe)?/i.test(trimmed) || !/main\.py/i.test(trimmed)) return line;
+
+    let next = line;
+    if (!/--fast\b/i.test(next)) {
+      next += ' --fast fp16_accumulation';
+      addedFlags.push('--fast fp16_accumulation');
+    }
+    if (!/--cache-lru\b/i.test(next)) {
+      next += ' --cache-lru 2';
+      addedFlags.push('--cache-lru 2');
+    }
+    // Only add --use-sage-attention when sageattention is verified installed in ComfyUI's Python!
+    if (env.hasSageAttention && !/--use-sage-attention\b/i.test(next)) {
+      next += ' --use-sage-attention';
+      addedFlags.push('--use-sage-attention');
+    }
+    patchedLine = true;
+    return next;
+  });
+
+  if (!patchedLine) {
+    throw new Error('Başlatma betiğinde ComfyUI main.py satırı bulunamadı (yedek korundu).');
+  }
+  fs.writeFileSync(env.scriptFull, updated.join('\r\n'), 'utf8');
+  return {
+    ok: true,
+    scriptFull: env.scriptFull,
+    backupPath,
+    addedFlags,
+    sageApplied: env.hasSageAttention && addedFlags.includes('--use-sage-attention'),
+    message: addedFlags.length
+      ? `Başlatma betiği yedeklenip optimize edildi (${addedFlags.join(', ')}). ComfyUI'yi yeniden başlatın.`
+      : 'Başlatma betiği zaten tüm uygun hız bayraklarını içeriyor.',
+  };
+}
+
+async function installComfyKjNodes(cfg) {
+  const target = resolveComfyScriptTarget(cfg);
+  const customNodesDir = target.comfyDir ? path.join(target.comfyDir, 'ComfyUI', 'custom_nodes') : '';
+  if (!customNodesDir || !fs.existsSync(customNodesDir)) {
+    throw new Error('ComfyUI/custom_nodes klasörü bulunamadı. Önce Yollar sekmesinden ComfyUI klasörünü doğrulayın.');
+  }
+  const kjDir = path.join(customNodesDir, 'ComfyUI-KJNodes');
+  if (fs.existsSync(kjDir)) {
+    return { ok: true, alreadyInstalled: true, message: 'ComfyUI-KJNodes zaten kurulu.' };
+  }
+  const gitRes = await execAsync('git', ['clone', '--depth', '1', 'https://github.com/kijai/ComfyUI-KJNodes.git', kjDir], { timeout: 90000 });
+  if (!gitRes.ok) {
+    throw new Error(`git clone başarısız: ${gitRes.stderr || gitRes.error || 'git kurulu olmayabilir'}`);
+  }
+  return { ok: true, alreadyInstalled: false, message: 'ComfyUI-KJNodes kuruldu! Yeni düğümlerin yüklenmesi için ComfyUI servisini yeniden başlatın.' };
 }
 
 const DEFAULT_COMFY_DIR = 'E:\\AIMODEL\\ComfyUI_windows_portable';
@@ -2128,6 +2285,20 @@ function renderLauncherHtml() {
           </div>
           <button type="button" id="recheck-diag-btn" class="btn btn-primary">Yeniden Tara</button>
         </div>
+        <div class="card" id="comfy-accel-card" style="gap:10px;">
+          <div class="row-between">
+            <div>
+              <strong style="font-size:14px;">RTX 5080 / ComfyUI Donanım Hızlandırma Yardımcısı</strong>
+              <div class="dim" style="margin-top:2px;">PyTorch/CUDA, Triton, SageAttention, ComfyUI-KJNodes ve güvenli başlatma bayraklarını (<code class="mono">--fast</code>, <code class="mono">--cache-lru</code>, <code class="mono">--use-sage-attention</code>) otomatik denetler.</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="accel-scan-btn" class="btn btn-sm">Ortamı Tara</button>
+              <button type="button" id="accel-install-kj-btn" class="btn btn-sm">KJNodes Kur</button>
+              <button type="button" id="accel-opt-bat-btn" class="btn btn-sm btn-primary">Başlatma .bat Optimize Et (Yedekli)</button>
+            </div>
+          </div>
+          <div id="comfy-accel-body" class="muted">Ortam taraması bekleniyor...</div>
+        </div>
         <div id="diag-list" class="grid-2"></div>
       </section>
 
@@ -2556,7 +2727,77 @@ function renderLauncherHtml() {
       }
     };
 
-    document.getElementById('recheck-diag-btn').addEventListener('click', loadDiagnostics);
+    async function loadComfyAccelEnv() {
+      const box = document.getElementById('comfy-accel-body');
+      if (!box) return;
+      box.innerHTML = '<span class="muted">ComfyUI Python &amp; CUDA ortamı taranıyor...</span>';
+      try {
+        const a = await api('/api/comfy-accel/inspect');
+        const chip = (ok, yesTxt, noTxt) => '<span class="mono ' + (ok ? 'ok-txt' : 'warn-txt') + '" style="padding:3px 7px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:rgba(15,23,42,0.5);">' + (ok ? '✓ ' : '○ ') + esc(ok ? yesTxt : noTxt) + '</span>';
+        const kjBtn = document.getElementById('accel-install-kj-btn');
+        if (kjBtn) kjBtn.style.display = a.hasKjNodes ? 'none' : '';
+        let outHtml = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">' +
+          chip(a.cudaAvailable, (a.gpuName || 'NVIDIA GPU') + (a.vramTotalGb ? ' (' + a.vramTotalGb + ' GB)' : ''), 'CUDA algılanmadı') +
+          chip(Boolean(a.torchVersion), 'PyTorch ' + a.torchVersion + (a.cudaVersion ? ' / CUDA ' + a.cudaVersion : ''), 'PyTorch okunamadı') +
+          chip(a.hasTriton, 'triton-windows kurulu', 'triton-windows eksik') +
+          chip(a.hasSageAttention, 'SageAttention kurulu', 'SageAttention eksik (%30-60 hız potansiyeli)') +
+          chip(a.hasKjNodes, 'ComfyUI-KJNodes kurulu', 'ComfyUI-KJNodes eksik') +
+          chip(a.batHasFastFlag, '.bat --fast aktif', '.bat --fast eklenebilir') +
+          chip(a.batHasCacheLruFlag, '.bat --cache-lru aktif', '.bat --cache-lru eklenebilir') +
+          chip(a.batHasSageFlag, '.bat --use-sage-attention aktif', a.hasSageAttention ? '.bat --use-sage-attention eklenebilir' : 'SageAttention kurulunca açılır') +
+        '</div>';
+        if (a.note) {
+          outHtml += '<div class="warn-txt" style="font-size:12px;margin-bottom:6px;">' + esc(a.note) + '</div>';
+        }
+        if (Array.isArray(a.installCommands) && a.installCommands.length > 0) {
+          const joined = a.installCommands.join('\\n');
+          outHtml += '<div class="dim" style="font-size:11px;margin-bottom:4px;">Eksik hızlandırıcılar için güvenli kurulum komutları (PowerShell / CMD):</div>' +
+            '<pre class="logs" style="height:auto;max-height:110px;padding:8px;margin:0 0 6px 0;">' + esc(joined) + '</pre>' +
+            '<button type="button" class="btn btn-sm" id="accel-copy-cmd-btn">Komutları Kopyala</button>';
+        } else if (a.pythonFound) {
+          outHtml += '<div class="ok-txt" style="font-size:12px;">Tüm önerilen RTX hızlandırma bileşenleri kurulu!</div>';
+        }
+        box.innerHTML = outHtml;
+        const copyBtn = document.getElementById('accel-copy-cmd-btn');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText((a.installCommands || []).join('\\n'));
+              notify('Kurulum komutları panoya kopyalandı.', 'ok');
+            } catch {
+              notify('Panoya kopyalanamadı — metni elle seçip kopyalayabilirsiniz.', 'warn');
+            }
+          });
+        }
+      } catch (e) {
+        box.innerHTML = '<span class="err-txt">Ortam taranamadı: ' + esc(e.message) + '</span>';
+      }
+    }
+
+    document.getElementById('accel-scan-btn')?.addEventListener('click', loadComfyAccelEnv);
+    document.getElementById('accel-opt-bat-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/comfy-accel/optimize-bat', 'POST', {});
+        notify(res.message || 'Başlatma betiği optimize edildi.', 'ok');
+        await loadComfyAccelEnv();
+      } catch (e) {
+        notify(e.message, 'err');
+      }
+    });
+    document.getElementById('accel-install-kj-btn')?.addEventListener('click', async () => {
+      try {
+        notify('ComfyUI-KJNodes kuruluyor (git clone)...', 'ok');
+        const res = await api('/api/comfy-accel/install-kjnodes', 'POST', {});
+        notify(res.message || 'ComfyUI-KJNodes kuruldu.', 'ok');
+        await loadComfyAccelEnv();
+        await loadDiagnostics();
+      } catch (e) {
+        notify(e.message, 'err');
+      }
+    });
+
+    document.getElementById('recheck-diag-btn').addEventListener('click', () => { loadDiagnostics(); loadComfyAccelEnv(); });
+    loadComfyAccelEnv();
 
     async function loadConfigIntoForms() {
       const data = await api('/api/config');
@@ -3386,6 +3627,24 @@ const server = http.createServer(async (req, res) => {
       const cfg = readLauncherConfig();
       const result = await fixRemoteAccessAll(cfg);
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/comfy-accel/inspect' && req.method === 'GET') {
+      const cfg = readLauncherConfig();
+      sendJson(res, 200, await inspectComfyAccelerationEnv(cfg));
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/comfy-accel/optimize-bat' && req.method === 'POST') {
+      const cfg = readLauncherConfig();
+      sendJson(res, 200, await optimizeComfyLaunchScript(cfg));
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/comfy-accel/install-kjnodes' && req.method === 'POST') {
+      const cfg = readLauncherConfig();
+      sendJson(res, 200, await installComfyKjNodes(cfg));
       return;
     }
 

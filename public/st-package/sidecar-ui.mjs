@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.2.0 — Saf Krea 2 Görsel Motoru + Sınırsız Omnibus Lore Stüdyo & SillyTavern World Info V3 Kütüphanesi (Mobil Arka Plan & Tailscale Desteği)
+ * v7.4.0 — Saf Krea 2 Görsel Motoru + RTX 5080 Kalite Kayıpsız Hızlandırmaları + Sınırsız Omnibus Lore Stüdyo
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,8 +69,9 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.2.0</span>
+    <span class="tag ok" id="hdrVersion">v7.4.0</span>
     <span class="tag" id="hdrJob">Hazır</span>
+    <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
   <div class="row">
     <select id="chatSelect" style="width:auto;min-width:170px;"></select>
@@ -234,7 +235,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.2.0' })),
+    api('/health').catch(() => ({ version: '7.4.0' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -249,9 +250,18 @@ async function loadAll() {
   state.config = cfgRes.config || {};
   state.diag = diagRes;
   state.loras = loraRes.loras || diagRes?.availableLoras || [];
+  updateQuickImgToggleUi();
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   renderChatSelect();
   renderActiveTab();
+}
+
+function updateQuickImgToggleUi() {
+  const btn = document.getElementById('btnQuickImgToggle');
+  if (!btn) return;
+  const enabled = state.config?.imageGenerationEnabled !== false;
+  btn.textContent = enabled ? 'Görsel: Açık' : 'Görsel: Kapalı (Sadece LLM)';
+  btn.className = 'tag ' + (enabled ? 'ok' : 'warn');
 }
 
 function renderChatSelect() {
@@ -496,6 +506,7 @@ function renderSettings() {
 
   html += '<div class="subtabs">' +
     '<button type="button" class="subtab ' + (state.settingsSubtab === 'engine' ? 'active' : '') + '" data-sub="engine">Krea 2 Motor &amp; Modeller</button>' +
+    '<button type="button" class="subtab ' + (state.settingsSubtab === 'speed' ? 'active' : '') + '" data-sub="speed">Hız &amp; RTX Optimizasyonları</button>' +
     '<button type="button" class="subtab ' + (state.settingsSubtab === 'style' ? 'active' : '') + '" data-sub="style">Stil &amp; Prompt</button>' +
     '<button type="button" class="subtab ' + (state.settingsSubtab === 'loras' ? 'active' : '') + '" data-sub="loras">LoRA Yöneticisi (' + (cfg.activeLoras || []).length + ')</button>' +
     '<button type="button" class="subtab ' + (state.settingsSubtab === 'qc' ? 'active' : '') + '" data-sub="qc">Görsel Kalite Kontrolü (QC)</button>' +
@@ -503,7 +514,21 @@ function renderSettings() {
 
   if (state.settingsSubtab === 'engine') {
     const dl = (id, arr) => '<datalist id="' + id + '">' + (arr || []).map((x) => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>';
+    const imgGenOn = cfg.imageGenerationEnabled !== false;
     html += dl('dlUnets', d.availableUnets) + dl('dlClips', d.availableClips) + dl('dlVaes', d.availableVaes) + dl('dlLoras', state.loras);
+
+    html += '<div class="panel" style="border-color:' + (imgGenOn ? 'rgba(52,211,153,0.45)' : 'rgba(251,191,36,0.45)') + ';">' +
+      '<div class="row" style="justify-content:space-between;">' +
+        '<div style="flex:1;min-width:220px;">' +
+          '<strong>Otomatik Görsel Üretimi (ComfyUI / Krea 2)</strong>' +
+          '<div class="muted" style="margin-top:3px;">Başlangıçta her zaman açık gelir. Kapatırsanız ComfyUI çalışmaz, LM Studio VRAM boşaltılmaz ve hikaye yalnızca LLM ile ilerler.</div>' +
+        '</div>' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);font-size:13px;cursor:pointer;padding:6px 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg);">' +
+          '<input id="cfgImageGenEnabled" type="checkbox" ' + (imgGenOn ? 'checked' : '') + ' />' +
+          '<span>' + (imgGenOn ? 'Açık (Görsel + LLM)' : 'Kapalı (Sadece LLM)') + '</span>' +
+        '</label>' +
+      '</div>' +
+    '</div>';
 
     html += '<div class="panel">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:10px;">' +
@@ -526,11 +551,11 @@ function renderSettings() {
         '<div><label>Identity LoRA Gücü (Önerilen: 1.0)</label><input id="cfgRefText" type="number" step="0.05" min="0" max="2" value="' + esc(cfg.refLoraTextFusion ?? 1.0) + '" /></div>' +
         '<div><label>Yedek DiT Gücü (Önerilen: 1.0)</label><input id="cfgRefDit" type="number" step="0.05" min="0" max="2" value="' + esc(cfg.refLoraDitBody ?? 1.0) + '" /></div>' +
         '<div><label>Referans Görsel Detayı</label><select id="cfgRefDetail">' +
-          ['low','normal','high','max'].map((v) => '<option value="' + v + '"' + ((cfg.refImageDetail || 'high') === v ? ' selected' : '') + '>' + v + '</option>').join('') +
+          [['auto','auto (1-2 kar: high, 3-4 kar: normal)'],['high','high'],['normal','normal'],['low','low'],['max','max']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.refImageDetail || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
         '</select></div>' +
         '<div><label>Layout Split (0.0 önerilir)</label><input id="cfgLayoutSplit" type="number" step="0.05" min="0" max="1" value="' + esc(cfg.refLayoutSplit ?? 0.0) + '" /></div>' +
         '<div><label>Sahne Adımı (Turbo=8, Raw=28)</label><input id="cfgSteps" type="number" min="4" max="60" value="' + esc(cfg.steps ?? 8) + '" /></div>' +
-        '<div><label>Referans Kart Adımı (Vücut/Kıyafet)</label><input id="cfgRefSteps" type="number" min="4" max="50" value="' + esc(cfg.refSheetSteps ?? 8) + '" /></div>' +
+        '<div><label>Referans Kart Adımı (Vücut/Kıyafet · Önerilen: 6)</label><input id="cfgRefSteps" type="number" min="4" max="50" value="' + esc(cfg.refSheetSteps ?? 6) + '" /></div>' +
         '<div><label>CFG (Turbo=1.0, Raw=3.5-4.5)</label><input id="cfgCfg" type="number" step="0.1" min="1" max="10" value="' + esc(cfg.cfg ?? 1.0) + '" /></div>' +
         '<div><label>Sampler</label><input id="cfgSampler" type="text" value="' + esc(cfg.samplerName || 'euler') + '" /></div>' +
         '<div><label>Scheduler</label><input id="cfgScheduler" type="text" value="' + esc(cfg.scheduler || 'simple') + '" /></div>' +
@@ -548,6 +573,98 @@ function renderSettings() {
       '<div><label>LM Studio URL</label><input id="cfgLmUrl" type="text" value="' + esc(cfg.lmStudioUrl || 'http://127.0.0.1:1234') + '" /></div>' +
       '<div><label>LM Studio Model</label><input id="cfgLmModel" type="text" value="' + esc(cfg.lmModel || 'local-model') + '" /></div>' +
     '</div></div>';
+  } else if (state.settingsSubtab === 'speed') {
+    const optBadge = (ok, label, warnText) => '<span class="tag ' + (ok ? 'ok' : 'warn') + '">' + (ok ? '✓ ' : '○ ') + esc(ok ? label : (warnText || label)) + '</span>';
+    const sageReady = Boolean(d.comfyHasSageCliFlag || d.hasSageAttentionKJ);
+    const t = d.lastTurnTimings || null;
+    const fmtS = (ms) => ((Number(ms) || 0) / 1000).toFixed(1) + 's';
+    const lmModels = Array.isArray(d.lmAllModels) ? d.lmAllModels : [];
+
+    html += '<div class="panel">' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+        '<strong>GPU &amp; ComfyUI Hızlandırma Durumu</strong>' +
+        '<span class="muted">' + (d.gpuName ? esc(d.gpuName) + (d.vramTotalGb ? ' · ' + esc(d.vramTotalGb) + ' GB VRAM' : '') + (d.pytorchVersion ? ' · PyTorch ' + esc(d.pytorchVersion) : '') : 'ComfyUI bağlı olduğunda GPU bilgisi otomatik okunur') + '</span>' +
+      '</div>' +
+      '<div class="row">' +
+        optBadge(d.hasFp8Fast, 'FP8 Fast (fp8_e4m3fn_fast)', 'FP8 Fast yok') +
+        optBadge(sageReady, d.comfyHasSageCliFlag ? 'SageAttention (CLI aktif)' : 'SageAttention (KJNodes hazır)', 'SageAttention kurulu değil (Launcher Yardımcısına bakın)') +
+        optBadge(d.comfyHasFastCliFlag, 'ComfyUI --fast bayrağı', 'ComfyUI --fast bayrağı yok') +
+        optBadge(d.comfyHasCacheLruFlag, 'ComfyUI --cache-lru', '--cache-lru kapalı') +
+        optBadge(d.hasTorchCompile, 'TorchCompile (' + (d.torchCompileNode || 'hazır') + ')', 'TorchCompile düğümü yok') +
+        optBadge(d.hasFirstBlockCache, 'FirstBlockCache hazır', 'FirstBlockCache kurulu değil') +
+        '<span class="tag ok">Upload Önbelleği: ' + Number(d.uploadCacheSize || 0) + ' dosya</span>' +
+      '</div>' +
+      (t ? '<div class="alert info" style="margin-top:10px;margin-bottom:0;">' +
+        '<strong>Son Tur Performans Dökümü:</strong> ' +
+        'Pass 2 LLM: <strong>' + fmtS(t.pass2Ms) + '</strong> · ' +
+        'VRAM Geçişi: <strong>' + fmtS((t.vramUnloadMs || 0) + (t.vramFreeMs || 0)) + '</strong> · ' +
+        'Referans Kartları: <strong>' + fmtS(t.assetsMs) + '</strong> (' + Number(t.assetsGenerated || 0) + ' yeni, ' + Number(t.uploadsSkipped || 0) + ' önbellek isabeti) · ' +
+        'Krea 2 Çizim: <strong>' + fmtS(t.scenesMs) + '</strong> (' + Number(t.panelCount || 0) + ' panel) · ' +
+        '<strong>Toplam: ' + fmtS(t.totalMs) + '</strong>' +
+        ((t.accelerations || []).length ? '<div class="muted" style="margin-top:4px;">Aktif hızlandırıcılar: <span class="mono">' + esc(t.accelerations.join(', ')) + '</span></div>' : '') +
+      '</div>' : '<div class="muted" style="margin-top:8px;">Bir sahne ürettiğinizde aşama bazlı süre dökümü (Pass 2 / VRAM / Kartlar / Çizim) burada canlı görünecektir.</div>') +
+    '</div>';
+
+    html += '<div class="panel">' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+        '<strong>Tek Tık Hız Profilleri</strong>' +
+        '<div class="row">' +
+          '<button type="button" class="primary" id="btnSpeedBalanced">Dengeli · RTX 5080 (Sıfır Kalite Kaybı)</button>' +
+          '<button type="button" id="btnSpeedMax">Maksimum Hız (6 Adım · 1 Panel)</button>' +
+          '<button type="button" id="btnSpeedQuality">Maksimum Kalite (8 Adım · Sabit High)</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid2">' +
+        '<div><label>UNet Hassasiyeti (UNETLoader weight_dtype)</label><select id="cfgUnetDtype">' +
+          [['auto','Otomatik (RTX 40/50 için fp8_e4m3fn_fast)'],['fp8_e4m3fn_fast','fp8_e4m3fn_fast (Donanım FP8 Hızlı)'],['default','default (Standart)'],['fp8_e4m3fn','fp8_e4m3fn'],['fp8_e5m2','fp8_e5m2']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.unetWeightDtype || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+        '<div><label>SageAttention Desteği (Sıfır Kalite Kaybı)</label><select id="cfgSageAttn">' +
+          [['auto','Otomatik (Kuruluysa devreye al)'],['on','Açık (KJNodes varsa zorla)'],['off','Kapalı']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.useSageAttention || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+        '<div><label>Akıllı Referans Detayı (Qwen3-VL-4B)</label><select id="cfgSpeedRefDetail">' +
+          [['auto','Otomatik (1-2 kar: high, 3-4 kar: normal)'],['high','Sabit high (Maks. tutarlılık)'],['normal','Sabit normal (Daha hızlı)'],['low','low']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.refImageDetail || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+        '<div><label>Tur Başına Maks. Sahne Paneli</label><select id="cfgMaxPanels">' +
+          [['2','2 Panel (Varsayılan — Geniş sahnelerde 2 kare)'],['1','1 Panel (Tek odaklı sahne — 2x hızlı)']].map(([v, l]) => '<option value="' + v + '"' + (String(cfg.maxPanelsPerTurn ?? 2) === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+        '<div><label>Referans Kart Adım Sayısı (640×1152)</label><input id="cfgSpeedRefSteps" type="number" min="4" max="30" value="' + esc(cfg.refSheetSteps ?? 6) + '" /></div>' +
+        '<div><label>TorchCompile Modu (Aktif edilirse)</label><select id="cfgTorchMode">' +
+          [['max-autotune-no-cudagraphs','max-autotune-no-cudagraphs (RTX 5080 Önerilen)'],['default','default'],['reduce-overhead','reduce-overhead']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.torchCompileMode || 'max-autotune-no-cudagraphs') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+      '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgLazyBody" type="checkbox" ' + (cfg.lazyBodySheet !== false ? 'checked' : '') + ' /> <span><strong>Tembel Vücut Kartı (Önerilen):</strong> Giyinik yeni karakterlerde önce sadece kıyafet kartı üretilir; çıplak vücut kartı yalnızca soyunma veya kıyafet değişiminde üretilir (ilk tur %40–50 hızlanır).</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgTorchCompile" type="checkbox" ' + (cfg.useTorchCompile ? 'checked' : '') + ' /> <span><strong>TorchCompileModel (Opsiyonel):</strong> İlk çizimde 20–40sn derleme süresi alır, sonraki çizimlerde %10–15 ekstra hız sağlar.</span></label>' +
+        '<div class="row">' +
+          '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgFbCache" type="checkbox" ' + (cfg.useFirstBlockCache ? 'checked' : '') + ' /> <span><strong>FirstBlockCache (Opsiyonel):</strong> Kuruluysa ekstra hız (Dengeli sıfır-kayıp modunda kapalı tutulur).</span></label>' +
+          '<input id="cfgFbThresh" type="number" step="0.01" min="0.05" max="0.35" value="' + esc(cfg.firstBlockCacheThreshold ?? 0.12) + '" style="width:90px;" title="residual_diff_threshold" />' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+    html += '<div class="panel">' +
+      '<strong>6000–8000 Kelimelik Lore Hafızası, VRAM &amp; Pass 2 Güvenli Optimizasyonu</strong>' +
+      '<div class="alert info" style="margin-top:8px;">' +
+        '<strong>Lore &amp; Hafıza Güvencesi:</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Pass 2 çıktı limiti (8192 token) korunur.' +
+      '</div>' +
+      '<div class="grid2">' +
+        '<div><label>VRAM &amp; Lore KV Cache Stratejisi</label><select id="cfgVramStrategy">' +
+          [
+            ['smart_16gb','Akıllı 16 GB (RTX 5080 Varsayılan — ComfyUI önbelleği korunur)'],
+            ['keep_resident','Bellekte Tut (Sıfır Boşaltma — 8B-14B LLM ile Lore KV Cache sıcak kalır!)'],
+            ['aggressive_swap','Agresif Boşaltma (27B-32B büyük LLM / OOM koruması)'],
+          ].map(([v, l]) => '<option value="' + v + '"' + ((cfg.vramStrategy || 'smart_16gb') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
+        '<div><label>Özel Pass 2 Modeli (Boş = Aktif RP Modeli · Önerilen)</label>' +
+          '<datalist id="dlPass2Models">' + lmModels.map((m) => '<option value="' + esc(m.id) + '"></option>').join('') + '</datalist>' +
+          '<input id="cfgPass2Model" type="text" list="dlPass2Models" value="' + esc(cfg.pass2Model || '') + '" placeholder="Boş bırakın (model takası ve Lore KV kaybı olmaz)" />' +
+          '<div class="muted" style="margin-top:3px;">Not: 16 GB tek GPU&#39;da farklı yerel model seçmek ana RP modelini ve Lore KV önbelleğini boşaltabilir; yalnızca ayrı/hafif sunucu kullanıyorsanız doldurun.</div>' +
+        '</div>' +
+      '</div>' +
+      '<div style="margin-top:10px;">' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgPass2FastReason" type="checkbox" ' + (cfg.pass2FastReasoning !== false ? 'checked' : '') + ' /> <span><strong>Pass 2 Hızlı JSON Çıkarımı (Önerilen):</strong> Destekleyen düşünme (thinking) modellerinde yalnızca görsel JSON analizi için düşük akıl yürütme bütçesi (<span class="mono">reasoning_effort: low</span>) kullanır; ana hikaye RP modelini etkilemez.</span></label>' +
+      '</div>' +
+    '</div>';
   } else if (state.settingsSubtab === 'style') {
     const custom = Array.isArray(cfg.customStylePresets) ? cfg.customStylePresets : [];
     const allPresets = [...STYLE_PRESETS, ...custom];
@@ -611,6 +728,8 @@ function renderSettings() {
 function collectCurrentSubtabPatch() {
   const patch = {};
   if (state.settingsSubtab === 'engine') {
+    const imgCb = document.getElementById('cfgImageGenEnabled');
+    if (imgCb) patch.imageGenerationEnabled = imgCb.checked;
     patch.unetName = document.getElementById('cfgUnet').value.trim();
     patch.clipName = document.getElementById('cfgClip').value.trim();
     patch.vaeName = document.getElementById('cfgVae').value.trim();
@@ -631,6 +750,20 @@ function collectCurrentSubtabPatch() {
     patch.comfyUrl = document.getElementById('cfgComfyUrl').value.trim();
     patch.lmStudioUrl = document.getElementById('cfgLmUrl').value.trim();
     patch.lmModel = document.getElementById('cfgLmModel').value.trim();
+  } else if (state.settingsSubtab === 'speed') {
+    patch.unetWeightDtype = document.getElementById('cfgUnetDtype').value;
+    patch.useSageAttention = document.getElementById('cfgSageAttn').value;
+    patch.refImageDetail = document.getElementById('cfgSpeedRefDetail').value;
+    patch.maxPanelsPerTurn = Number(document.getElementById('cfgMaxPanels').value);
+    patch.refSheetSteps = Number(document.getElementById('cfgSpeedRefSteps').value);
+    patch.lazyBodySheet = document.getElementById('cfgLazyBody').checked;
+    patch.useTorchCompile = document.getElementById('cfgTorchCompile').checked;
+    patch.torchCompileMode = document.getElementById('cfgTorchMode').value;
+    patch.useFirstBlockCache = document.getElementById('cfgFbCache').checked;
+    patch.firstBlockCacheThreshold = Number(document.getElementById('cfgFbThresh').value);
+    patch.vramStrategy = document.getElementById('cfgVramStrategy').value;
+    patch.pass2Model = document.getElementById('cfgPass2Model').value.trim();
+    patch.pass2FastReasoning = document.getElementById('cfgPass2FastReason').checked;
   } else if (state.settingsSubtab === 'style') {
     patch.stylePrefix = document.getElementById('cfgStylePrefix').value;
     patch.negativePrompt = document.getElementById('cfgNegPrompt').value;
@@ -668,11 +801,11 @@ function bindSettingsEvents() {
   document.getElementById('btnPresetTurbo')?.addEventListener('click', () => {
     document.getElementById('cfgUnet').value = 'krea2_turbo_fp8_scaled.safetensors';
     document.getElementById('cfgSteps').value = '8';
-    document.getElementById('cfgRefSteps').value = '8';
+    document.getElementById('cfgRefSteps').value = '6';
     document.getElementById('cfgCfg').value = '1.0';
     document.getElementById('cfgSampler').value = 'euler';
     document.getElementById('cfgScheduler').value = 'simple';
-    toast('Krea 2 Turbo (8 Adım · CFG 1.0) değerleri dolduruldu — kaydetmeyi unutmayın.');
+    toast('Krea 2 Turbo (8 Adım · Kart 6 Adım · CFG 1.0) dolduruldu — kaydetmeyi unutmayın.');
   });
 
   document.getElementById('btnPresetRaw')?.addEventListener('click', () => {
@@ -683,6 +816,27 @@ function bindSettingsEvents() {
     document.getElementById('cfgScheduler').value = 'simple';
     toast('Krea 2 Raw (28 Adım · CFG 4.0) değerleri dolduruldu — kaydetmeyi unutmayın.');
   });
+
+  const applySpeedPreset = (presetPatch, label) => {
+    state.config = { ...(state.config || {}), ...presetPatch };
+    renderSettings();
+    toast(label + ' dolduruldu — kaydetmek için "Krea 2 Ayarlarını Kaydet"e basın.');
+  };
+  document.getElementById('btnSpeedBalanced')?.addEventListener('click', () => applySpeedPreset({
+    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
+    maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+  }, 'Dengeli · RTX 5080 (Sıfır Kalite Kaybı)'));
+  document.getElementById('btnSpeedMax')?.addEventListener('click', () => applySpeedPreset({
+    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
+    maxPanelsPerTurn: 1, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+  }, 'Maksimum Hız (6 Adım · 1 Panel)'));
+  document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
+    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
+    maxPanelsPerTurn: 2, lazyBodySheet: false, useTorchCompile: false, useFirstBlockCache: false,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+  }, 'Maksimum Kalite (8 Adım · Sabit High)'));
 
   document.querySelectorAll('.btnApplyPreset').forEach((btn) => btn.addEventListener('click', () => {
     const all = [...STYLE_PRESETS, ...(state.config.customStylePresets || [])];
@@ -723,6 +877,7 @@ function bindSettingsEvents() {
     try {
       const res = await api('/v1/config', { method: 'PUT', body: JSON.stringify(merged) });
       state.config = res.config || merged;
+      updateQuickImgToggleUi();
       state.diag = await api('/v1/diagnostics').catch(() => state.diag);
       renderSettings();
       toast('Krea 2 ayarları kaydedildi.');
@@ -1603,9 +1758,33 @@ document.getElementById('chatSelect').addEventListener('change', (e) => {
 
 document.getElementById('btnRefreshAll').addEventListener('click', () => loadAll());
 
+document.getElementById('btnQuickImgToggle')?.addEventListener('click', async () => {
+  const nextVal = !(state.config?.imageGenerationEnabled !== false);
+  const merged = { ...(state.config || {}), imageGenerationEnabled: nextVal };
+  try {
+    const res = await api('/v1/config', { method: 'PUT', body: JSON.stringify(merged) });
+    state.config = res.config || merged;
+    updateQuickImgToggleUi();
+    if (state.tab === 'settings') renderSettings();
+    toast(nextVal ? 'Otomatik görsel üretimi AÇILDI.' : 'Görsel üretimi KAPATILDI — Sadece LLM modu aktif.');
+  } catch (e) {
+    toast('Ayar güncellenemedi: ' + e.message, 5000);
+  }
+});
+
 setInterval(async () => {
   try {
     const st = await api('/v1/status');
+    if (typeof st.imageGenerationEnabled === 'boolean' && state.config) {
+      if ((state.config.imageGenerationEnabled !== false) !== st.imageGenerationEnabled) {
+        state.config.imageGenerationEnabled = st.imageGenerationEnabled;
+        updateQuickImgToggleUi();
+        if (state.tab === 'settings' && state.settingsSubtab === 'engine') {
+          const cb = document.getElementById('cfgImageGenEnabled');
+          if (cb) cb.checked = st.imageGenerationEnabled;
+        }
+      }
+    }
     const el = document.getElementById('hdrJob');
     if (st.busy && (st.stepLabel || st.message)) {
       el.textContent = st.stepLabel || st.message;

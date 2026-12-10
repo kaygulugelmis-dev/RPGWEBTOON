@@ -245,6 +245,7 @@ function ensureDb(): OrchestratorDb {
         };
 
     mergedConfig.activeLoras = normalizeActiveLoras(mergedConfig.activeLoras);
+    mergedConfig.imageGenerationEnabled = mergedConfig.imageGenerationEnabled !== false;
     if (!String(mergedConfig.stylePrefix || '').trim()) mergedConfig.stylePrefix = DEFAULT_STYLE_PREFIX;
     if (!String(mergedConfig.negativePrompt || '').trim()) mergedConfig.negativePrompt = DEFAULT_NEGATIVE_PROMPT;
     if (!mergedConfig.refLoraName || /reference_v1/i.test(mergedConfig.refLoraName)) {
@@ -454,9 +455,12 @@ async function startServer() {
       refSheetSteps: Math.round(clampNumber(incoming.refSheetSteps, 4, 50, db.config.refSheetSteps)),
       cfg: clampNumber(incoming.cfg, 1.0, 10.0, db.config.cfg),
       qcMaxRetries: Math.round(clampNumber(incoming.qcMaxRetries, 1, 3, db.config.qcMaxRetries)),
+      imageGenerationEnabled: typeof incoming.imageGenerationEnabled === 'boolean'
+        ? incoming.imageGenerationEnabled
+        : db.config.imageGenerationEnabled !== false,
       ...({ migratedKrea2V700: true } as Record<string, unknown>),
     };
-    appendLog(db, 'Ayarlar', `Krea 2 motor yapılandırması güncellendi (${db.config.steps} adım · CFG ${db.config.cfg} · ${resolvedActiveLoras.filter((l) => l.enabled !== false).length} aktif LoRA).`);
+    appendLog(db, 'Ayarlar', `Krea 2 motor yapılandırması güncellendi (${db.config.imageGenerationEnabled !== false ? 'Görsel + LLM' : 'Sadece LLM'} · ${db.config.steps} adım · CFG ${db.config.cfg} · ${resolvedActiveLoras.filter((l) => l.enabled !== false).length} aktif LoRA).`);
     saveDb(db);
     res.json({ config: db.config });
   });
@@ -688,55 +692,58 @@ async function startServer() {
 
     const bodySheetPrompts: Array<{ character: string; reason: string; width: number; height: number; prompt: string; refImage: string | null }> = [];
     const outfitSheetPrompts: Array<{ character: string; outfitId: string; label: string; width: number; height: number; prompt: string; refImage: string | null }> = [];
+    const imageGenEnabled = db.config.imageGenerationEnabled !== false && req.body?.generateImages !== false;
 
-    for (const c of Object.values(nextReg.characters)) {
-      if (c.body_sheet.needs_regen) {
-        const hadPrev = Boolean(c.body_sheet.image_file);
-        const promptSpec = buildBodySheetPrompt(c, db.config, hadPrev ? c.body_sheet.image_file : null);
-        bodySheetPrompts.push({
-          character: c.name,
-          reason: hadPrev ? 'Vücut izi/yarası eklendi (character1 düzenleme)' : `İlk çıplak tam boy referans (${promptSpec.width}×${promptSpec.height})`,
-          width: promptSpec.width,
-          height: promptSpec.height,
-          prompt: promptSpec.prompt,
-          refImage: promptSpec.characterRefs[0]?.refImage ?? null,
-        });
-        c.body_sheet.version = (c.body_sheet.version || 0) + 1;
-        c.body_sheet.image_file = `sim_${slugifyId(c.name, 'char')}_body_v${c.body_sheet.version}.png`;
-        c.body_sheet.last_rendered_marks = [...c.body_sheet.permanent_marks];
-        c.body_sheet.needs_regen = false;
-        c.body_sheet.updated_at = new Date().toISOString();
-        c.ref_image = c.body_sheet.image_file;
-      }
-
-      if (!c.is_nude && c.active_outfit_id && c.wardrobe[c.active_outfit_id]) {
-        const outfit = c.wardrobe[c.active_outfit_id];
-        if (outfit.needs_regen) {
-          const anchorRef = outfit.base_image_file || outfit.current_image_file || c.body_sheet.image_file;
-          const promptSpec = buildOutfitSheetPrompt(c, outfit, db.config, anchorRef);
-          outfitSheetPrompts.push({
+    if (imageGenEnabled) {
+      for (const c of Object.values(nextReg.characters)) {
+        if (c.body_sheet.needs_regen) {
+          const hadPrev = Boolean(c.body_sheet.image_file);
+          const promptSpec = buildBodySheetPrompt(c, db.config, hadPrev ? c.body_sheet.image_file : null);
+          bodySheetPrompts.push({
             character: c.name,
-            outfitId: outfit.id,
-            label: outfit.label,
+            reason: hadPrev ? 'Vücut izi/yarası eklendi (character1 düzenleme)' : `İlk çıplak tam boy referans (${promptSpec.width}×${promptSpec.height})`,
             width: promptSpec.width,
             height: promptSpec.height,
             prompt: promptSpec.prompt,
             refImage: promptSpec.characterRefs[0]?.refImage ?? null,
           });
-          outfit.version = (outfit.version || 0) + 1;
-          const simFile = `sim_${slugifyId(c.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
-          if (!outfit.base_image_file) outfit.base_image_file = simFile;
-          outfit.current_image_file = simFile;
-          outfit.last_rendered_signature = computeOutfitSignature(outfit);
-          outfit.needs_regen = false;
-          outfit.updated_at = new Date().toISOString();
+          c.body_sheet.version = (c.body_sheet.version || 0) + 1;
+          c.body_sheet.image_file = `sim_${slugifyId(c.name, 'char')}_body_v${c.body_sheet.version}.png`;
+          c.body_sheet.last_rendered_marks = [...c.body_sheet.permanent_marks];
+          c.body_sheet.needs_regen = false;
+          c.body_sheet.updated_at = new Date().toISOString();
+          c.ref_image = c.body_sheet.image_file;
+        }
+
+        if (!c.is_nude && c.active_outfit_id && c.wardrobe[c.active_outfit_id]) {
+          const outfit = c.wardrobe[c.active_outfit_id];
+          if (outfit.needs_regen) {
+            const anchorRef = outfit.base_image_file || outfit.current_image_file || c.body_sheet.image_file;
+            const promptSpec = buildOutfitSheetPrompt(c, outfit, db.config, anchorRef);
+            outfitSheetPrompts.push({
+              character: c.name,
+              outfitId: outfit.id,
+              label: outfit.label,
+              width: promptSpec.width,
+              height: promptSpec.height,
+              prompt: promptSpec.prompt,
+              refImage: promptSpec.characterRefs[0]?.refImage ?? null,
+            });
+            outfit.version = (outfit.version || 0) + 1;
+            const simFile = `sim_${slugifyId(c.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
+            if (!outfit.base_image_file) outfit.base_image_file = simFile;
+            outfit.current_image_file = simFile;
+            outfit.last_rendered_signature = computeOutfitSignature(outfit);
+            outfit.needs_regen = false;
+            outfit.updated_at = new Date().toISOString();
+          }
         }
       }
     }
 
     db.registries[db.activeChatId] = nextReg;
 
-    const simRefs = hasKrea2Ref
+    const simRefs = imageGenEnabled && hasKrea2Ref
       ? Object.values(nextReg.characters)
           .map((c) => {
             const activeOutfit = !c.is_nude && c.active_outfit_id ? c.wardrobe[c.active_outfit_id] : null;
@@ -747,22 +754,26 @@ async function startServer() {
               refImage: refImg,
               sourceType: activeOutfit?.current_image_file ? ('outfit_ref' as const) : ('body_ref' as const),
               isBodyRef: !activeOutfit?.current_image_file,
-              detail: db.config.refImageDetail || 'high',
+              detail: db.config.refImageDetail && db.config.refImageDetail !== 'auto' ? db.config.refImageDetail : undefined,
             };
           })
           .filter((x): x is NonNullable<typeof x> => Boolean(x))
       : [];
 
-    const compiledScenes = nextReg.scenes.map((scene, idx) => {
-      const compiled = compileKrea2ScenePrompt(scene, nextReg, db.config, simRefs);
-      const workflow = buildKrea2ApiWorkflow(compiled, db.config, 100000 + nextReg.turn_count * 10 + idx);
-      return { compiled, workflow };
-    });
+    const compiledScenes = imageGenEnabled
+      ? nextReg.scenes.map((scene, idx) => {
+          const compiled = compileKrea2ScenePrompt(scene, nextReg, db.config, simRefs);
+          const workflow = buildKrea2ApiWorkflow(compiled, db.config, 100000 + nextReg.turn_count * 10 + idx);
+          return { compiled, workflow };
+        })
+      : [];
 
     appendLog(
       db,
-      'Pass 2 v7.0.0',
-      `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`,
+      'Pass 2 v7.4.0',
+      imageGenEnabled
+        ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
+        : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
       'ok',
       Date.now() - start
     );
@@ -770,6 +781,7 @@ async function startServer() {
 
     res.json({
       registry: nextReg,
+      imageGenerationEnabled: imageGenEnabled,
       injectionPreview: buildCurrentStateInjection(nextReg),
       compiledScenes,
       bodySheetPrompts,
@@ -933,7 +945,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.2.0 (Krea 2 + Lore Forge & SillyTavern World Info) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v7.4.0 (Krea 2 + RTX 5080 Hizlandirma + Lore Forge) — Hizli Baslangic',
       '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -951,12 +963,13 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI — Mobil, Arka Plan Kurtarma & Tailscale Uzaktan Erisim (v7.2.0):',
-      '   - Telefonda ust-orta canli bildirimler, arka planda yarim kalmayan Sidecar is kuyrugu',
-      '   - Launcher icinde tek tikla Tailscale (100.x.y.z) & Windows Guvenlik Duvari (3847/3848/8000 Any) acma!',
-      '   - http://127.0.0.1:3847 adresinde "Lore Stüdyo & Kütüphane" sekmesinden tek cumleyle cikti limitsiz',
-      '     10 kisimli Master Omnibus Lore Bible uretin, rehberi dilediginiz gibi duzenleyin, SillyTavern World Info',
-      '     JSON\'a derleyin ve tek tikla SillyTavern Global World Info\'da aktif edin!',
+      '4) YENI (v7.4.0) — RTX 5080 Sifir Kalite Kayipli Hizlandirma & Lore Hafiza Korumasi:',
+      '   - Otomatik FP8 Fast, SageAttention algilama, Lazy Vucut Karti, SHA-1 yukleme onbellegi & WebSocket takibi.',
+      '   - 6000-8000+ kelimelik Lorebook hafizasi ve RP KV onbellegi kesinlikle kirpilmaz; akilli 16 GB VRAM stratejisi.',
+      '   - Sidecar (http://127.0.0.1:3847) Ayarlar > "Hiz & RTX" sekmesinden canli sure dokumu ve hiz profilleri.',
+      '   - Launcher (http://127.0.0.1:3848) Teshis sekmesinde RTX 5080 / ComfyUI Donanim Hizlandirma Yardimcisi!',
+      '   - Opsiyonel Gorsel Uretimi: ST Eklenti Ayarlari veya /gorsel komutuyla sadece LLM moduna gecilebilir.',
+      '   - Mobil ust-orta canli bildirimler, arka planda yarim kalmayan Sidecar is kuyrugu, Tailscale destegi & Lore Studiyo.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -967,7 +980,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.2.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.4.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -994,14 +1007,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.2.0';
+      let pkgVersion = '7.4.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.2.0
+        // default 7.4.0
       }
 
       const defaultSummary = pkgNotes

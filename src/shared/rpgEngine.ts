@@ -28,7 +28,7 @@ export interface EngineConfig {
   refLoraName: string;
   refLoraTextFusion: number;
   refLoraDitBody: number;
-  refImageDetail: 'low' | 'normal' | 'high' | 'max';
+  refImageDetail: 'auto' | 'low' | 'normal' | 'high' | 'max';
   refLayoutSplit: number;
   samplingShift: number;
   steps: number;
@@ -46,6 +46,18 @@ export interface EngineConfig {
   qcStrictness: 'low' | 'medium' | 'high';
   qcMaxRetries: number;
   qcVisionModel: string;
+  imageGenerationEnabled?: boolean;
+  unetWeightDtype?: 'auto' | 'default' | 'fp8_e4m3fn' | 'fp8_e4m3fn_fast' | 'fp8_e5m2';
+  useSageAttention?: 'auto' | 'on' | 'off';
+  useTorchCompile?: boolean;
+  torchCompileMode?: string;
+  useFirstBlockCache?: boolean;
+  firstBlockCacheThreshold?: number;
+  lazyBodySheet?: boolean;
+  vramStrategy?: 'smart_16gb' | 'keep_resident' | 'aggressive_swap';
+  maxPanelsPerTurn?: number;
+  pass2Model?: string;
+  pass2FastReasoning?: boolean;
 }
 
 export interface BodySheetAsset {
@@ -291,11 +303,11 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   refLoraName: 'krea2_identity_edit_v2.safetensors',
   refLoraTextFusion: 1.0,
   refLoraDitBody: 1.0,
-  refImageDetail: 'high',
+  refImageDetail: 'auto',
   refLayoutSplit: 0.0,
   samplingShift: 0.0,
   steps: 8,
-  refSheetSteps: 8,
+  refSheetSteps: 6,
   cfg: 1.0,
   samplerName: 'euler',
   scheduler: 'simple',
@@ -309,6 +321,18 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   qcStrictness: 'medium',
   qcMaxRetries: 1,
   qcVisionModel: '',
+  imageGenerationEnabled: true,
+  unetWeightDtype: 'auto',
+  useSageAttention: 'auto',
+  useTorchCompile: false,
+  torchCompileMode: 'max-autotune-no-cudagraphs',
+  useFirstBlockCache: false,
+  firstBlockCacheThreshold: 0.12,
+  lazyBodySheet: true,
+  vramStrategy: 'smart_16gb',
+  maxPanelsPerTurn: 2,
+  pass2Model: '',
+  pass2FastReasoning: true,
 };
 
 export function normalizeTextFragment(text: string): string {
@@ -1116,6 +1140,11 @@ export function compileKrea2ScenePrompt(
     if (r?.name && r.refImage) refByChar.set(r.name.toLowerCase(), r);
   }
 
+  const effectiveSceneDetail: 'low' | 'normal' | 'high' | 'max' =
+    !cfg.refImageDetail || cfg.refImageDetail === 'auto'
+      ? (activeNames.length >= 3 ? 'normal' : 'high')
+      : cfg.refImageDetail;
+
   const orderedRefs: Krea2RefEntry[] = [];
   const slotByChar = new Map<string, string>();
   for (const name of activeNames) {
@@ -1123,7 +1152,7 @@ export function compileKrea2ScenePrompt(
     if (found && orderedRefs.length < 4) {
       orderedRefs.push({
         ...found,
-        detail: found.detail || cfg.refImageDetail || 'high',
+        detail: found.detail || effectiveSceneDetail,
       });
       slotByChar.set(name.toLowerCase(), `character${orderedRefs.length}`);
     }
@@ -1379,7 +1408,11 @@ export function buildKrea2ApiWorkflow(
       const slotNum = idx + 1;
       encodeInputs[`image${slotNum}`] = loadImageLinks[idx];
       if (caps.krea2RefHasDetail !== false) {
-        encodeInputs[`image${slotNum}_detail`] = entry.detail || cfg.refImageDetail || 'high';
+        const fallbackDetail =
+          !cfg.refImageDetail || cfg.refImageDetail === 'auto'
+            ? (refs.length >= 3 ? 'normal' : 'high')
+            : cfg.refImageDetail;
+        encodeInputs[`image${slotNum}_detail`] = entry.detail || fallbackDetail;
       }
     });
     if (caps.krea2RefHasLayoutSplit !== false) {

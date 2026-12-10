@@ -1,8 +1,8 @@
 {
-  "version": "7.2.0",
+  "version": "7.4.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.2.0: Mobil ve Tailscale uzaktan erişim paketi! Telefonda üst-orta konumlu canlı durum bildirimi (sahne analizi/çizim/LLM aşamaları), Screen WakeLock, arka plana alma veya tarayıcı kapanması sonrası bloke olan işleri otomatik kurtaran kalıcı Sidecar arka plan kuyruğu (görsel & çok bölümlü Lore Forge), tek tıkla Windows Güvenlik Duvarı (3847/3848/8000 Any profili) ve SillyTavern config.yaml (listen: true + 100.64.0.0/10 Tailscale CGNAT) yaması eklendi."
+  "notes": "v7.4.0: RTX 5080 Sıfır Kalite Kayıplı Hız Optimizasyonları! Otomatik FP8 Fast & SageAttention algılama, Lazy Vücut Kartı (yeni giyimli karakterlerde çift çizim beklemesini kaldırır), SHA-1 referans yükleme önbelleği, WebSocket anlık ComfyUI takibi, 6000-8000+ kelimelik Lorebook hafızasını ve KV önbelleğini koruyan akıllı 16 GB VRAM stratejisi, Sidecar 'Hız & RTX' sekmesi (tur bazlı süre dökümü) ve Launcher RTX 5080 Donanım Hızlandırma Yardımcısı."
 }

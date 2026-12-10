@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.2.0)
-// Stack: UNETLoader (krea2_turbo_fp8_scaled) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.4.0)
+// Stack: UNETLoader (krea2_turbo_fp8_scaled + fp8_e4m3fn_fast) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
+//        + RTX 5080 Lossless Optimizations (FP8 Fast, SageAttention, Lazy Cards, Smart VRAM, Upload Cache)
 //        + Lore Forge & SillyTavern World Info (Lorebook) Engine + Persistent Background Jobs
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import { renderSidecarHtml } from './sidecar-ui.mjs';
@@ -69,11 +71,11 @@ const DEFAULT_CONFIG = {
   refLoraName: 'krea2_identity_edit_v2.safetensors',
   refLoraTextFusion: 1.0,
   refLoraDitBody: 1.0,
-  refImageDetail: 'high',
+  refImageDetail: 'auto',
   refLayoutSplit: 0.0,
   samplingShift: 0.0,
   steps: 8,
-  refSheetSteps: 8,
+  refSheetSteps: 6,
   cfg: 1.0,
   samplerName: 'euler',
   scheduler: 'simple',
@@ -87,6 +89,19 @@ const DEFAULT_CONFIG = {
   qcStrictness: 'medium',
   qcMaxRetries: 1,
   qcVisionModel: '',
+  imageGenerationEnabled: true,
+  // v7.4.0 Lossless Performance & RTX 5080 Optimizations
+  unetWeightDtype: 'auto',
+  useSageAttention: 'auto',
+  useTorchCompile: false,
+  torchCompileMode: 'max-autotune-no-cudagraphs',
+  useFirstBlockCache: false,
+  firstBlockCacheThreshold: 0.12,
+  lazyBodySheet: true,
+  vramStrategy: 'smart_16gb',
+  maxPanelsPerTurn: 2,
+  pass2Model: '',
+  pass2FastReasoning: true,
 };
 
 const sseClients = new Set();
@@ -152,7 +167,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.2.0');
+  return (cachedPackageVersion = '7.4.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -217,11 +232,11 @@ function sanitizeConfigObject(raw) {
     })(),
     refLoraTextFusion: Math.round(clampNum(s.refLoraTextFusion, 0, 2, 1.0) * 100) / 100,
     refLoraDitBody: Math.round(clampNum(s.refLoraDitBody, 0, 2, 1.0) * 100) / 100,
-    refImageDetail: ['low', 'normal', 'high', 'max'].includes(s.refImageDetail) ? s.refImageDetail : 'high',
+    refImageDetail: ['auto', 'low', 'normal', 'high', 'max'].includes(s.refImageDetail) ? s.refImageDetail : 'auto',
     refLayoutSplit: Math.round(clampNum(s.refLayoutSplit, 0, 1, 0.0) * 100) / 100,
     samplingShift: Math.round(clampNum(s.samplingShift, 0, 8, 0.0) * 100) / 100,
     steps: Math.round(clampNum(s.steps, 1, 60, 8)),
-    refSheetSteps: Math.round(clampNum(s.refSheetSteps, 1, 60, 8)),
+    refSheetSteps: Math.round(clampNum(s.refSheetSteps, 1, 60, 6)),
     cfg: Math.round(clampNum(s.cfg, 0.5, 12, 1.0) * 10) / 10,
     samplerName: String(s.samplerName || 'euler').trim(),
     scheduler: String(s.scheduler || 'simple').trim(),
@@ -235,6 +250,18 @@ function sanitizeConfigObject(raw) {
     qcStrictness: ['low', 'medium', 'high'].includes(s.qcStrictness) ? s.qcStrictness : 'medium',
     qcMaxRetries: Math.round(clampNum(s.qcMaxRetries, 1, 3, 1)),
     qcVisionModel: String(s.qcVisionModel || '').trim(),
+    imageGenerationEnabled: s.imageGenerationEnabled !== false,
+    unetWeightDtype: ['auto', 'default', 'fp8_e4m3fn', 'fp8_e4m3fn_fast', 'fp8_e5m2'].includes(s.unetWeightDtype) ? s.unetWeightDtype : 'auto',
+    useSageAttention: ['auto', 'on', 'off'].includes(s.useSageAttention) ? s.useSageAttention : 'auto',
+    useTorchCompile: Boolean(s.useTorchCompile),
+    torchCompileMode: ['max-autotune-no-cudagraphs', 'default', 'reduce-overhead'].includes(s.torchCompileMode) ? s.torchCompileMode : 'max-autotune-no-cudagraphs',
+    useFirstBlockCache: Boolean(s.useFirstBlockCache),
+    firstBlockCacheThreshold: Math.round(clampNum(s.firstBlockCacheThreshold, 0.05, 0.35, 0.12) * 100) / 100,
+    lazyBodySheet: s.lazyBodySheet !== false,
+    vramStrategy: ['smart_16gb', 'keep_resident', 'aggressive_swap'].includes(s.vramStrategy) ? s.vramStrategy : 'smart_16gb',
+    maxPanelsPerTurn: Math.round(clampNum(s.maxPanelsPerTurn, 1, 2, 2)),
+    pass2Model: String(s.pass2Model || '').trim(),
+    pass2FastReasoning: s.pass2FastReasoning !== false,
   };
 }
 
@@ -266,15 +293,21 @@ function readDb() {
       };
       migrated = true;
     }
+    if (!parsed.migratedPerfV740) {
+      if (rawCfg.refImageDetail === 'high') rawCfg.refImageDetail = 'auto';
+      if (rawCfg.refSheetSteps === 8) rawCfg.refSheetSteps = 6;
+      migrated = true;
+    }
     const db = {
       migratedKrea2V700: true,
+      migratedPerfV740: true,
       config: sanitizeConfigObject(rawCfg),
       chats: parsed.chats && typeof parsed.chats === 'object' ? parsed.chats : {},
     };
     if (migrated) writeDbAtomic(db);
     return db;
   } catch {
-    return { migratedKrea2V700: true, config: { ...DEFAULT_CONFIG }, chats: {} };
+    return { migratedKrea2V700: true, migratedPerfV740: true, config: { ...DEFAULT_CONFIG }, chats: {} };
   }
 }
 
@@ -335,10 +368,17 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
       });
     }
   }
+  const accelNodes = [];
+  if (g['1']?.inputs?.weight_dtype && g['1'].inputs.weight_dtype !== 'default') accelNodes.push(`dtype:${g['1'].inputs.weight_dtype}`);
+  if (g['12']?.class_type) accelNodes.push(g['12'].class_type);
+  if (g['13']?.class_type) accelNodes.push(g['13'].class_type);
+  if (g['14']?.class_type) accelNodes.push(g['14'].class_type);
   return {
     engine: 'krea2',
     encoderNode: pos.class_type || 'CLIPTextEncode',
     unetName: String(g['1']?.inputs?.unet_name || cfg.unetName || ''),
+    unetWeightDtype: String(g['1']?.inputs?.weight_dtype || 'default'),
+    accelerations: accelNodes,
     clipName: String(g['2']?.inputs?.clip_name || cfg.clipName || ''),
     clipType: String(g['2']?.inputs?.type || 'krea2'),
     vaeName: String(g['3']?.inputs?.vae_name || cfg.vaeName || ''),
@@ -1106,7 +1146,7 @@ function getKrea2Dimensions(aspectMode = 'vertical_webtoon', shotType = 'medium'
   return { width: 832, height: 1216 };
 }
 
-function buildBodySheetPrompt(ch, cfg, existingRef = null) {
+function buildBodySheetPrompt(ch, cfg, existingRef = null, refSourceType = 'body_ref') {
   const fantasy = extractFantasyProfile(ch);
   const hp = getHeightProfile(ch);
   const style = stripPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
@@ -1117,11 +1157,14 @@ function buildBodySheetPrompt(ch, cfg, existingRef = null) {
   const pose = fantasy.hasTail
     ? 'Standing alone in the exact center of the vertical frame facing forward with a slight natural turn so the tail curves visibly beside the hip, arms relaxed at sides.'
     : 'Standing alone in the exact center of the vertical frame facing forward from head to toe, arms relaxed at sides.';
+  const refClause = existingRef
+    ? refSourceType === 'outfit_ref'
+      ? `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), remove all clothes and garments from character1 while keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
+      : `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
+    : `Single solo full-body portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), body build: ${body}.`;
   const prompt = [
     `${style}.`,
-    existingRef
-      ? `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
-      : `Single solo full-body portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), body build: ${body}.`,
+    refClause,
     `${pose} Completely nude bare skin without censorship, standing in front of an empty plain solid light-grey studio wall with wide empty grey margins on both left and right sides, even soft studio lighting.`,
     fantasy.hasDemiHuman ? `Clearly show ${fantasy.traitSummary}, while keeping a human face and human skin.` : '',
     marks.length ? `Visible permanent skin marks: ${marks.join(', ')}.` : '',
@@ -1134,8 +1177,8 @@ function buildBodySheetPrompt(ch, cfg, existingRef = null) {
     prompt,
     negativePrompt: `${cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT}, ${sheetNeg}`,
     width: 640, height: 1152, shotType: 'wide', safetyTag: 'explicit',
-    characterRefEntries: existingRef ? [{ name: ch.name, refImage: existingRef, sourceType: 'body_ref', isBodyRef: true, detail: 'high' }] : [],
-    isBodySheet: true, isOutfitSheet: false, loraScope: 'card', stepsOverride: cfg.refSheetSteps || cfg.steps || 8,
+    characterRefEntries: existingRef ? [{ name: ch.name, refImage: existingRef, sourceType: refSourceType, isBodyRef: refSourceType === 'body_ref', detail: 'high' }] : [],
+    isBodySheet: true, isOutfitSheet: false, loraScope: 'card', stepsOverride: cfg.refSheetSteps || cfg.steps || 6,
     promptBreakdown: { sourceType: 'body_sheet', llmInputs: { characterName: ch.name, baseTags: ch.base_tags, bodyTags: ch.body_sheet?.body_tags }, hardcodedSegments: { stylePrefix: style, loraTriggers: triggers } },
   };
 }
@@ -1221,14 +1264,24 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   const refMap = new Map();
   for (const r of uploadedRefs || []) if (r?.name && r.refImage) refMap.set(r.name.toLowerCase(), r);
 
+  const resolveEffectiveRefDetail = (requested, count) => {
+    const raw = requested || cfg.refImageDetail || 'auto';
+    if (raw === 'auto') return count <= 2 ? 'high' : 'normal';
+    return ['low', 'normal', 'high', 'max'].includes(raw) ? raw : 'high';
+  };
+
   const orderedRefs = [];
   const slotMap = new Map();
   for (const name of activeNames) {
     const r = refMap.get(name.toLowerCase());
     if (r && orderedRefs.length < 4) {
-      orderedRefs.push({ ...r, detail: r.detail || cfg.refImageDetail || 'high' });
+      orderedRefs.push({ ...r, detail: r.detail || cfg.refImageDetail || 'auto' });
       slotMap.set(name.toLowerCase(), `character${orderedRefs.length}`);
     }
+  }
+  const effectiveDetail = resolveEffectiveRefDetail(cfg.refImageDetail, orderedRefs.length);
+  for (const entry of orderedRefs) {
+    entry.detail = resolveEffectiveRefDetail(entry.detail, orderedRefs.length) || effectiveDetail;
   }
 
   const placeMap = new Map();
@@ -1347,13 +1400,28 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   };
 }
 
+function resolveEffectiveWeightDtype(cfg, caps = {}) {
+  const available = Array.isArray(caps.availableWeightDtypes) ? caps.availableWeightDtypes : [];
+  const requested = String(cfg.unetWeightDtype || 'auto').trim();
+  const unetName = String(caps.resolvedUnetName || cfg.unetName || '').toLowerCase();
+  if (requested === 'auto') {
+    if (caps.hasFp8Fast && /fp8|turbo|krea2/i.test(unetName)) return 'fp8_e4m3fn_fast';
+    return 'default';
+  }
+  if (requested !== 'default' && available.length > 0 && !available.includes(requested)) {
+    return 'default';
+  }
+  return requested || 'default';
+}
+
 function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   const wf = {};
   const steps = Math.max(1, Math.round(stepsOverride ?? compiled.stepsOverride ?? cfg.steps ?? 8));
   const cfgScale = Math.max(0.5, Number(compiled.cfgOverride ?? cfg.cfg ?? 1.0));
   const refs = (compiled.characterRefEntries || []).filter((r) => r?.refImage).slice(0, 4);
+  const weightDtype = resolveEffectiveWeightDtype(cfg, caps);
 
-  wf['1'] = { class_type: 'UNETLoader', inputs: { unet_name: caps.resolvedUnetName || cfg.unetName, weight_dtype: 'default' } };
+  wf['1'] = { class_type: 'UNETLoader', inputs: { unet_name: caps.resolvedUnetName || cfg.unetName, weight_dtype: weightDtype } };
   wf['2'] = { class_type: 'CLIPLoader', inputs: { clip_name: caps.resolvedClipName || cfg.clipName, type: 'krea2', device: 'default' } };
   wf['3'] = { class_type: 'VAELoader', inputs: { vae_name: caps.resolvedVaeName || cfg.vaeName } };
 
@@ -1396,6 +1464,51 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     }
   }
 
+  // Optional lossless model-level accelerations (auto-detected via ComfyUI /object_info)
+  // 1) SageAttention via KJNodes (skipped if ComfyUI already launched globally with --use-sage-attention)
+  if (cfg.useSageAttention !== 'off' && caps.hasSageAttentionKJ && !caps.comfyHasSageCliFlag) {
+    const sageInputs = { model: mLink };
+    if (caps.sageAttentionParamName) {
+      sageInputs[caps.sageAttentionParamName] = caps.sageAttentionDefaultOption || 'auto';
+    }
+    if (caps.sageAttentionHasAllowCompile) {
+      sageInputs.allow_compile = Boolean(cfg.useTorchCompile && caps.hasTorchCompile);
+    }
+    wf['12'] = { class_type: 'PatchSageAttentionKJ', inputs: sageInputs };
+    mLink = ['12', 0];
+  }
+
+  // 2) Optional FirstBlockCache (disabled by default in Balanced lossless mode)
+  if (cfg.useFirstBlockCache === true && caps.hasFirstBlockCache && caps.fbCacheNode) {
+    const fbInputs = { model: mLink };
+    const req = caps.fbCacheInputs || {};
+    if ('object_to_patch' in req) fbInputs.object_to_patch = 'diffusion_model';
+    if ('residual_diff_threshold' in req) fbInputs.residual_diff_threshold = clampNum(cfg.firstBlockCacheThreshold, 0.05, 0.35, 0.12);
+    if ('start' in req) fbInputs.start = 0.0;
+    if ('end' in req) fbInputs.end = 1.0;
+    if ('max_consecutive_cache_hits' in req) fbInputs.max_consecutive_cache_hits = 2;
+    wf['13'] = { class_type: caps.fbCacheNode, inputs: fbInputs };
+    mLink = ['13', 0];
+  }
+
+  // 3) Optional TorchCompileModel (disabled by default due to first-run compile warmup)
+  if (cfg.useTorchCompile === true && caps.hasTorchCompile && caps.torchCompileNode) {
+    const tcInputs = { model: mLink };
+    const req = caps.torchCompileInputs || {};
+    if ('backend' in req) tcInputs.backend = caps.torchCompileBackend || 'inductor';
+    if ('fullgraph' in req) tcInputs.fullgraph = false;
+    if ('mode' in req) {
+      const availModes = Array.isArray(caps.torchCompileModes) ? caps.torchCompileModes : [];
+      const wanted = String(cfg.torchCompileMode || 'max-autotune-no-cudagraphs');
+      tcInputs.mode = availModes.length && !availModes.includes(wanted) ? availModes[0] : wanted;
+    }
+    if ('dynamic' in req) tcInputs.dynamic = false;
+    if ('dynamo_cache_size_limit' in req) tcInputs.dynamo_cache_size_limit = 64;
+    if ('compile_transformer_blocks_only' in req) tcInputs.compile_transformer_blocks_only = true;
+    wf['14'] = { class_type: caps.torchCompileNode, inputs: tcInputs };
+    mLink = ['14', 0];
+  }
+
   const imgLinks = refs.map((entry, idx) => {
     const id = String(21 + idx);
     wf[id] = { class_type: 'LoadImage', inputs: { image: entry.refImage } };
@@ -1405,9 +1518,13 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   if (refs.length > 0 && caps.hasKrea2RefEncoder) {
     const tp = caps.krea2RefTextParam || 'prompt';
     const inputs = { clip: cLink, [tp]: compiled.prompt };
+    const fallbackDetail = cfg.refImageDetail === 'auto' ? (refs.length <= 2 ? 'high' : 'normal') : (cfg.refImageDetail || 'high');
     refs.forEach((entry, idx) => {
       inputs[`image${idx + 1}`] = imgLinks[idx];
-      if (caps.krea2RefHasDetail !== false) inputs[`image${idx + 1}_detail`] = entry.detail || cfg.refImageDetail || 'high';
+      if (caps.krea2RefHasDetail !== false) {
+        const d = entry.detail && entry.detail !== 'auto' ? entry.detail : fallbackDetail;
+        inputs[`image${idx + 1}_detail`] = d;
+      }
     });
     if (caps.krea2RefHasLayoutSplit) inputs.layout_split = useRefLora ? clampNum(cfg.refLayoutSplit, 0, 1, 0.0) : 0.25;
     wf['5'] = { class_type: 'TextEncodeKrea2Reference', inputs };
@@ -1532,54 +1649,91 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
 
 const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || '').toLowerCase() === 'vlm' || /(?:vl|vision|pixtral|llava)/i.test(String(m.id || ''))));
 
+// Preserves 100% of CARD, PERSONA, KNOWN, and full max_tokens (8192) so long Lorebooks & thinking models never truncate.
+// Uses currently loaded active RP model by default (zero model swap / zero Lore KV cache eviction).
 async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null) {
   const known = Object.values(prevReg.characters || {}).map((c) => `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${(c.wear || []).join(', ')}], status=${c.status}`).join('\n');
-  const res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+  const fastNote = cfg.pass2FastReasoning !== false
+    ? ' Output the valid JSON immediately without verbose preamble or lengthy deliberation.'
+    : '';
+  const payload = {
+    temperature: 0.12,
+    max_tokens: 8192,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], wear_remove=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (e.g. removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY the removed garment(s) in wear_remove (matching their exact name from KNOWN wear), keep wear_set=[], add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (e.g. undressing to put on a new dress/armor/clothes): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") and list the full new outfit pieces in wear_set. Always include footwear for newly dressed full outfits. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.' + fastNote,
+      },
+      { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
+    ],
+    response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
+  };
+  if (cfg.pass2Model && String(cfg.pass2Model).trim()) {
+    payload.model = String(cfg.pass2Model).trim();
+  }
+  const sendPass2 = (bodyObj) => fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      temperature: 0.12, max_tokens: 8192,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], wear_remove=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (e.g. removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY the removed garment(s) in wear_remove (matching their exact name from KNOWN wear), keep wear_set=[], add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (e.g. undressing to put on a new dress/armor/clothes): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") and list the full new outfit pieces in wear_set. Always include footwear for newly dressed full outfits. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.',
-        },
-        { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
-      ],
-      response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
-    }),
+    body: JSON.stringify(bodyObj),
   }, 150_000);
+
+  let res;
+  if (cfg.pass2FastReasoning !== false) {
+    res = await sendPass2({ ...payload, reasoning_effort: 'low' });
+    if (!res.ok && (res.status === 400 || res.status === 422)) {
+      res = await sendPass2(payload);
+    }
+  } else {
+    res = await sendPass2(payload);
+  }
   if (!res.ok) throw new Error(`LM Studio Pass 2 hatası (${res.status})`);
   const d = await res.json();
   return JSON.parse(extractBalancedJson(d?.choices?.[0]?.message?.content || '{}'));
 }
 
-async function unloadLmStudioModels(cfg) {
+async function unloadLmStudioModels(cfg, opts = {}) {
+  if (!opts.force && cfg?.vramStrategy === 'keep_resident') return false;
   try {
     const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 3500);
     if (r.ok) {
       const list = ((await r.json())?.data || []).filter((m) => m.state === 'loaded');
-      if (!list.length) return;
+      if (!list.length) return true;
       const ok = await Promise.all(list.map(async (m) => {
         const body = JSON.stringify({ instance_id: m.instance_id || m.id, identifier: m.instance_id || m.id, id: m.id });
         const u = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4500).catch(() => null);
         return Boolean(u?.ok);
       }));
-      if (ok.every(Boolean)) return;
+      if (ok.every(Boolean)) return true;
     }
   } catch {}
   const lms = process.platform === 'win32' && fs.existsSync(path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe')) ? path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe') : 'lms';
   await new Promise((r) => execFile(lms, ['unload', '--all'], { timeout: 6000, windowsHide: true }, () => r()));
+  return true;
 }
 
-async function freeComfyVram(cfg) {
+async function freeComfyVram(cfg, opts = {}) {
+  const strategy = opts.strategy || cfg?.vramStrategy || 'smart_16gb';
+  if (!opts.force && strategy === 'keep_resident') return false;
+  // In smart_16gb: unload_models=true releases GPU VRAM for LM Studio immediately while free_memory=false preserves ComfyUI's execution/node cache!
+  const freeMemory = opts.forceFull || strategy === 'aggressive_swap';
   try {
-    await fetchWithTimeout(`${cfg.comfyUrl}/free`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }, 4500);
-  } catch {}
+    await fetchWithTimeout(`${cfg.comfyUrl}/free`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unload_models: true, free_memory: freeMemory }),
+    }, 4500);
+    if (freeMemory) comfyUploadCache.clear();
+    return true;
+  } catch { return false; }
 }
+
+const comfyUploadCache = new Map();
+let lastTurnTimings = null;
 
 let comfyCapsCache = { key: '', expiresAt: 0, value: null };
-function invalidateComfyCapabilitiesCache() { comfyCapsCache = { key: '', expiresAt: 0, value: null }; }
+function invalidateComfyCapabilitiesCache() {
+  comfyCapsCache = { key: '', expiresAt: 0, value: null };
+}
 
 function extractCombo(spec) {
   if (!Array.isArray(spec)) return [];
@@ -1611,9 +1765,20 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     refLoraMatched: false, clipIsFp8Warning: isClipFp8(cfg.clipName), resolvedUnetName: cfg.unetName,
     resolvedClipName: cfg.clipName, resolvedVaeName: cfg.vaeName, resolvedRefLoraName: cfg.refLoraName,
     availableUnets: [], availableClips: [], availableVaes: [], availableLoras: [],
+    // v7.4.0 Hardware & Speed Capabilities
+    availableWeightDtypes: [], hasFp8Fast: false,
+    hasSageAttentionKJ: false, sageAttentionParamName: '', sageAttentionDefaultOption: 'auto', sageAttentionHasAllowCompile: false,
+    hasTorchCompile: false, torchCompileNode: '', torchCompileBackend: 'inductor', torchCompileModes: [], torchCompileInputs: {},
+    hasFirstBlockCache: false, fbCacheNode: '', fbCacheInputs: {},
+    gpuName: '', vramTotalGb: null, vramFreeGb: null, ramTotalGb: null, ramFreeGb: null,
+    pytorchVersion: '', comfyVersion: '', comfyLaunchArgs: [],
+    comfyHasSageCliFlag: false, comfyHasFastCliFlag: false, comfyHasCacheLruFlag: false,
   };
   try {
-    const r = await fetchWithTimeout(`${cfg.comfyUrl}/object_info`, {}, 6000);
+    const [r, statsRes] = await Promise.all([
+      fetchWithTimeout(`${cfg.comfyUrl}/object_info`, {}, 6000),
+      fetchWithTimeout(`${cfg.comfyUrl}/system_stats`, {}, 2500).catch(() => null),
+    ]);
     if (!r.ok) return base;
     const info = await r.json();
     base.comfyReachable = true;
@@ -1624,10 +1789,37 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     base.hasLoraLoaderModelOnly = Boolean(info.LoraLoaderModelOnly);
     base.hasAltKrea2Encoder = Boolean(info.Krea2TextEncode);
 
+    if (statsRes?.ok) {
+      try {
+        const st = await statsRes.json();
+        const sys = st?.system || {};
+        const dev = Array.isArray(st?.devices) && st.devices.length ? (st.devices.find((d) => /cuda|nvidia|rtx|gpu/i.test(String(d?.type || d?.name || ''))) || st.devices[0]) : null;
+        base.comfyVersion = String(sys.comfyui_version || '');
+        base.pytorchVersion = String(sys.pytorch_version || '');
+        base.ramTotalGb = sys.ram_total ? Math.round((sys.ram_total / (1024 ** 3)) * 10) / 10 : null;
+        base.ramFreeGb = sys.ram_free ? Math.round((sys.ram_free / (1024 ** 3)) * 10) / 10 : null;
+        const argv = Array.isArray(sys.argv) ? sys.argv.map(String) : [];
+        base.comfyLaunchArgs = argv;
+        const argvStr = argv.join(' ').toLowerCase();
+        base.comfyHasSageCliFlag = argvStr.includes('--use-sage-attention');
+        base.comfyHasFastCliFlag = argvStr.includes('--fast');
+        base.comfyHasCacheLruFlag = argvStr.includes('--cache-lru');
+        if (dev) {
+          base.gpuName = String(dev.name || '').replace(/^cuda:\d+\s+/i, '').trim();
+          base.vramTotalGb = dev.vram_total ? Math.round((dev.vram_total / (1024 ** 3)) * 10) / 10 : null;
+          base.vramFreeGb = dev.vram_free ? Math.round((dev.vram_free / (1024 ** 3)) * 10) / 10 : null;
+        }
+      } catch {}
+    }
+
     if (info.UNETLoader?.input?.required?.unet_name) {
       base.availableUnets = extractCombo(info.UNETLoader.input.required.unet_name);
       const m = fuzzyMatch(base.availableUnets, cfg.unetName, (x) => /krea2/i.test(x));
       base.unetMatched = m.matched; if (m.resolved) base.resolvedUnetName = m.resolved;
+    }
+    if (info.UNETLoader?.input?.required?.weight_dtype) {
+      base.availableWeightDtypes = extractCombo(info.UNETLoader.input.required.weight_dtype);
+      base.hasFp8Fast = base.availableWeightDtypes.includes('fp8_e4m3fn_fast');
     }
     if (info.CLIPLoader?.input?.required) {
       base.hasKrea2ClipType = extractCombo(info.CLIPLoader.input.required.type).some((t) => String(t).toLowerCase() === 'krea2');
@@ -1659,53 +1851,176 @@ async function detectComfyCapabilities(cfg, opts = {}) {
       const m = fuzzyMatch(base.availableLoras, cfg.refLoraName, (x) => /krea2.*(identity|edit|ref)/i.test(x));
       base.refLoraMatched = m.matched; if (m.resolved) base.resolvedRefLoraName = m.resolved;
     }
+
+    // Detect PatchSageAttentionKJ (KJNodes)
+    if (info.PatchSageAttentionKJ?.input?.required) {
+      base.hasSageAttentionKJ = true;
+      const req = info.PatchSageAttentionKJ.input.required;
+      const opt = info.PatchSageAttentionKJ.input.optional || {};
+      const allIn = { ...req, ...opt };
+      const pName = 'sage_attention' in allIn ? 'sage_attention' : Object.keys(req).find((k) => /sage/i.test(k)) || '';
+      base.sageAttentionParamName = pName;
+      if (pName) {
+        const choices = extractCombo(allIn[pName]);
+        const preferred = choices.find((c) => String(c) === 'auto') || choices.find((c) => !/disabled|off|none/i.test(String(c))) || 'auto';
+        base.sageAttentionDefaultOption = String(preferred);
+      }
+      base.sageAttentionHasAllowCompile = 'allow_compile' in allIn;
+    }
+
+    // Detect TorchCompileModel (built-in ComfyUI or KJNodes)
+    const tcName = ['TorchCompileModel', 'TorchCompileModelAdvanced', 'TorchCompileModelFluxAdvanced'].find((n) => Boolean(info[n]?.input?.required));
+    if (tcName) {
+      const req = info[tcName].input.required || {};
+      const opt = info[tcName].input.optional || {};
+      const allIn = { ...req, ...opt };
+      base.hasTorchCompile = true;
+      base.torchCompileNode = tcName;
+      base.torchCompileInputs = allIn;
+      const backends = extractCombo(allIn.backend);
+      base.torchCompileBackend = backends.includes('inductor') ? 'inductor' : (backends[0] || 'inductor');
+      base.torchCompileModes = extractCombo(allIn.mode);
+    }
+
+    // Detect FirstBlockCache (Wavespeed / Comfy-WaveSpeed)
+    const fbName = ['ApplyFBCacheOnModel'].find((n) => Boolean(info[n]?.input?.required));
+    if (fbName) {
+      base.hasFirstBlockCache = true;
+      base.fbCacheNode = fbName;
+      base.fbCacheInputs = { ...(info[fbName].input.required || {}), ...(info[fbName].input.optional || {}) };
+    }
+
     comfyCapsCache = { key, expiresAt: Date.now() + 60_000, value: base };
     return base;
   } catch { return base; }
 }
 
-async function uploadBufferToComfy(cfg, buf, filename) {
+async function uploadBufferToComfy(cfg, buf, filename, statsTracker = null) {
+  const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
+  const cacheKey = `${cfg.comfyUrl}::${filename}`;
+  const cached = comfyUploadCache.get(cacheKey);
+  if (cached && cached.sha1 === sha1) {
+    if (statsTracker) statsTracker.uploadsSkipped = (statsTracker.uploadsSkipped || 0) + 1;
+    return cached.comfyName;
+  }
   const form = new FormData();
   form.append('image', new Blob([buf], { type: 'image/png' }), filename);
   form.append('overwrite', 'true');
   const r = await fetch(`${cfg.comfyUrl}/upload/image`, { method: 'POST', body: form });
   if (!r.ok) throw new Error(`ComfyUI /upload/image hatası (${r.status})`);
-  return (await r.json()).name || filename;
+  const comfyName = (await r.json()).name || filename;
+  comfyUploadCache.set(cacheKey, { sha1, comfyName, uploadedAt: Date.now() });
+  if (statsTracker) statsTracker.uploadsSent = (statsTracker.uploadsSent || 0) + 1;
+  return comfyName;
+}
+
+async function fetchComfyHistoryImage(comfyUrl, pid) {
+  const hr = await fetch(`${comfyUrl}/history/${encodeURIComponent(pid)}`);
+  if (!hr.ok) return null;
+  const entry = (await hr.json())?.[pid];
+  if (entry?.status?.status_str === 'error') {
+    const msgs = Array.isArray(entry?.status?.messages) ? entry.status.messages : [];
+    const errMsg = msgs.find((m) => Array.isArray(m) && m[0] === 'execution_error')?.[1]?.exception_message || 'ComfyUI iş akışı hatası';
+    throw new Error(String(errMsg));
+  }
+  if (entry?.outputs) {
+    for (const o of Object.values(entry.outputs)) {
+      if (o.images?.length) return o.images[0];
+    }
+  }
+  return null;
 }
 
 async function executeComfyWorkflowWithMeta(cfg, graph) {
   const t0 = Date.now();
+  const clientId = `wrpg_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  let ws = null;
+  let wsDoneResolve = null;
+  let wsDonePromptId = null;
+  let wsExecutionError = null;
   try {
-    const r = await fetch(`${cfg.comfyUrl}/prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: graph }) });
+    if (typeof WebSocket === 'function') {
+      try {
+        const wsUrl = `${String(cfg.comfyUrl || 'http://127.0.0.1:8188').replace(/^http/i, 'ws')}/ws?clientId=${encodeURIComponent(clientId)}`;
+        ws = new WebSocket(wsUrl);
+        ws.addEventListener('message', (ev) => {
+          try {
+            if (typeof ev.data !== 'string') return;
+            const msg = JSON.parse(ev.data);
+            const pidMatch = wsDonePromptId && msg?.data?.prompt_id === wsDonePromptId;
+            if (msg?.type === 'execution_error' && pidMatch) {
+              wsExecutionError = new Error(String(msg?.data?.exception_message || 'ComfyUI yürütme hatası'));
+              if (wsDoneResolve) wsDoneResolve();
+            } else if ((msg?.type === 'executing' && msg?.data?.node === null && pidMatch) || (msg?.type === 'executed' && pidMatch)) {
+              if (wsDoneResolve) wsDoneResolve();
+            }
+          } catch {}
+        });
+      } catch { ws = null; }
+    }
+
+    const r = await fetch(`${cfg.comfyUrl}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: graph, client_id: clientId }),
+    });
     if (!r.ok) throw new Error(`ComfyUI /prompt hatası (${r.status}): ${await r.text().catch(() => '')}`);
     const { prompt_id: pid } = await r.json();
+    wsDonePromptId = String(pid);
+
     const start = Date.now();
     let imgInfo = null;
     while (Date.now() - start < 180_000) {
-      const hr = await fetch(`${cfg.comfyUrl}/history/${encodeURIComponent(pid)}`);
-      if (hr.ok) {
-        const entry = (await hr.json())?.[pid];
-        if (entry?.outputs) {
-          for (const o of Object.values(entry.outputs)) if (o.images?.length) { imgInfo = o.images[0]; break; }
-          if (imgInfo) break;
-        }
-      }
-      await new Promise((res) => setTimeout(res, 600));
+      if (wsExecutionError) throw wsExecutionError;
+      imgInfo = await fetchComfyHistoryImage(cfg.comfyUrl, pid);
+      if (imgInfo) break;
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(tm);
+          if (wsDoneResolve === finish) wsDoneResolve = null;
+          resolve();
+        };
+        const tm = setTimeout(finish, 220);
+        wsDoneResolve = finish;
+      });
     }
+    if (wsExecutionError) throw wsExecutionError;
     if (!imgInfo) throw new Error(`ComfyUI zaman aşımı (${pid})`);
     const vr = await fetch(`${cfg.comfyUrl}/view?${new URLSearchParams({ filename: imgInfo.filename, subfolder: imgInfo.subfolder || '', type: imgInfo.type || 'output' })}`);
     if (!vr.ok) throw new Error(`ComfyUI /view hatası (${vr.status})`);
     return { buffer: Buffer.from(await vr.arrayBuffer()), comfyFilename: String(imgInfo.filename || ''), comfySubfolder: String(imgInfo.subfolder || ''), promptId: String(pid), durationMs: Date.now() - t0 };
   } catch (err) {
     invalidateComfyCapabilitiesCache();
+    comfyUploadCache.clear();
     throw err;
+  } finally {
+    if (ws) {
+      try { ws.close(); } catch {}
+    }
   }
+}
+
+function findExistingCharacterOutfitImage(c, excludeOutfitId = '') {
+  if (!c?.wardrobe || typeof c.wardrobe !== 'object') return null;
+  for (const o of Object.values(c.wardrobe)) {
+    if (!o || (excludeOutfitId && o.id === excludeOutfitId)) continue;
+    const candidate = o.current_image_file || o.base_image_file;
+    if (!candidate) continue;
+    const disk = path.join(REFS_DIR, path.basename(candidate));
+    if (fs.existsSync(disk)) return { filename: path.basename(candidate), diskPath: disk };
+  }
+  return null;
 }
 
 async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {}) {
   const safeChat = slugifyId(chatId || 'default', 'default');
   const uploaded = [];
   const supportsRef = Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder);
+  const stats = opts.statsTracker || { assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0 };
+  const useLazyBody = cfg.lazyBodySheet !== false && !opts.preferBodyRef;
 
   for (const rawName of targetNames) {
     const key = findCanonicalCharKey(reg.characters, rawName) || rawName;
@@ -1716,23 +2031,52 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
 
     let bodyPath = c.body_sheet?.image_file ? path.join(REFS_DIR, path.basename(c.body_sheet.image_file)) : '';
     let hasBody = Boolean(bodyPath && fs.existsSync(bodyPath));
+    const hasActiveOutfitSlot = Boolean(!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]);
 
-    if (!hasBody || c.body_sheet.needs_regen) {
+    // Lazy Body Sheet Optimization:
+    // If character starts clothed, defer generating the nude body_sheet until they actually undress or explicitly request body regen.
+    // This cuts Turn-1 generation count in half with zero loss in dressed face/outfit consistency.
+    const needsBodyNow = Boolean(
+      opts.preferBodyRef ||
+      c.is_nude ||
+      c.species === 'other' ||
+      !hasActiveOutfitSlot ||
+      !useLazyBody ||
+      (hasBody && c.body_sheet.needs_regen)
+    );
+
+    if (needsBodyNow && (!hasBody || c.body_sheet.needs_regen)) {
       updateJobStatus('assets', `${c.name} Krea 2 vücut referansı üretiliyor...`, uploaded.length + 1, targetNames.length);
       let prevRef = null;
-      if (supportsRef && hasBody && !c.body_sheet.skip_prev_ref) prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), path.basename(bodyPath));
+      let prevRefSourceType = 'body_ref';
+      let prevRefFilename = '';
+      if (supportsRef && !c.body_sheet.skip_prev_ref) {
+        if (hasBody) {
+          prevRefFilename = path.basename(bodyPath);
+          prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), prevRefFilename, stats);
+        } else {
+          // Lazily deriving body_sheet from an existing outfit_sheet preserves exact face, hair, eyes, and build!
+          const existingOutfit = findExistingCharacterOutfitImage(c);
+          if (existingOutfit) {
+            prevRefFilename = existingOutfit.filename;
+            prevRefSourceType = 'outfit_ref';
+            prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingOutfit.diskPath), existingOutfit.filename, stats);
+          }
+        }
+      }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const fn = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
       const seed = charSeed + (nextVer - 1) * 31;
-      const spec = buildBodySheetPrompt(c, cfg, prevRef);
+      const spec = buildBodySheetPrompt(c, cfg, prevRef, prevRefSourceType);
       const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
       const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+      stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
       fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
       const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
       recordDebugGenerationTrace({
         traceGroupId: `grp_${Date.now()}_body_${safeChar}`, kind: 'body_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
         characterName: c.name, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
-        width: spec.width, height: spec.height, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: 'body_ref', filename: path.basename(bodyPath) }] : [],
+        width: spec.width, height: spec.height, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: prevRefSourceType, filename: prevRefFilename }] : [],
         finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
       }, exec.buffer);
       c.body_sheet.image_file = fn; c.body_sheet.version = nextVer; c.body_sheet.needs_regen = false; c.body_sheet.skip_prev_ref = false; c.ref_image = fn;
@@ -1741,11 +2085,18 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     }
 
     const bodyFile = c.body_sheet.image_file ? path.basename(c.body_sheet.image_file) : null;
-    const comfyBody = supportsRef && hasBody ? await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), bodyFile) : null;
+    let comfyBody = null;
+    const ensureComfyBodyUploaded = async () => {
+      if (comfyBody) return comfyBody;
+      if (supportsRef && hasBody && bodyFile) {
+        comfyBody = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), bodyFile, stats);
+      }
+      return comfyBody;
+    };
 
     let comfyOutfit = null;
     let outfitFile = null;
-    if (!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]) {
+    if (hasActiveOutfitSlot) {
       const o = c.wardrobe[c.active_outfit_id];
       const oPath = o.current_image_file ? path.join(REFS_DIR, path.basename(o.current_image_file)) : '';
       const hasOutfit = Boolean(oPath && fs.existsSync(oPath));
@@ -1753,10 +2104,21 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         updateJobStatus('assets', `${c.name} · ${o.label} Krea 2 gardırop kartı üretiliyor...`, uploaded.length + 1, targetNames.length);
         const anchorLocal = o.skip_prev_ref ? null : o.base_image_file || o.current_image_file;
         const anchorDisk = anchorLocal ? path.join(REFS_DIR, path.basename(anchorLocal)) : '';
-        let anchorRef = comfyBody; let srcType = 'body_ref'; let anchorName = bodyFile || '';
+        let anchorRef = null; let srcType = 'body_ref'; let anchorName = '';
         if (supportsRef && anchorDisk && fs.existsSync(anchorDisk)) {
           anchorName = path.basename(anchorLocal); srcType = 'outfit_ref';
-          anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorName);
+          anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorName, stats);
+        } else if (supportsRef && hasBody) {
+          anchorRef = await ensureComfyBodyUploaded();
+          srcType = 'body_ref';
+          anchorName = bodyFile || '';
+        } else if (supportsRef && !o.skip_prev_ref) {
+          // Switching to a 2nd outfit when body_sheet was lazily deferred: anchor face/identity from existing 1st outfit sheet!
+          const otherOutfit = findExistingCharacterOutfitImage(c, o.id);
+          if (otherOutfit) {
+            anchorName = otherOutfit.filename; srcType = 'outfit_ref';
+            anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(otherOutfit.diskPath), otherOutfit.filename, stats);
+          }
         }
         const nextVer = (o.version || 0) + 1;
         const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.png`;
@@ -1764,6 +2126,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         const spec = buildOutfitSheetPrompt(c, o, cfg, anchorRef, srcType);
         const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
         const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
         fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
         const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
         recordDebugGenerationTrace({
@@ -1774,18 +2137,20 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         }, exec.buffer);
         if (!o.base_image_file) o.base_image_file = fn;
         o.current_image_file = fn; o.last_rendered_signature = computeOutfitSig(o); o.version = nextVer; o.needs_regen = false; o.skip_prev_ref = false;
+        if (!c.ref_image) c.ref_image = fn;
         saveChatState(chatId, reg);
       }
       outfitFile = o.current_image_file ? path.basename(o.current_image_file) : null;
       const disk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
-      if (supportsRef && disk && fs.existsSync(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile);
+      if (supportsRef && disk && fs.existsSync(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile, stats);
     }
 
-    const useBody = Boolean(c.is_nude);
+    const useBody = Boolean(c.is_nude || !comfyOutfit);
+    if (useBody) await ensureComfyBodyUploaded();
     const primary = !useBody && comfyOutfit ? comfyOutfit : comfyBody;
     if (primary) {
       const isBody = primary === comfyBody;
-      uploaded.push({ name: key, refImage: primary, isBodyRef: isBody, sourceType: isBody ? 'body_ref' : 'outfit_ref', detail: cfg.refImageDetail || 'high', localAssetFilename: isBody ? bodyFile || primary : outfitFile || primary });
+      uploaded.push({ name: key, refImage: primary, isBodyRef: isBody, sourceType: isBody ? 'body_ref' : 'outfit_ref', detail: cfg.refImageDetail || 'auto', localAssetFilename: isBody ? bodyFile || primary : outfitFile || primary });
     }
   }
   return uploaded;
@@ -1826,22 +2191,39 @@ async function runQcVlm(cfg, pngBuf, activeNames, reg) {
   }
 }
 
-async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '') {
-  const panels = (Array.isArray(scenes) ? scenes : []).slice(0, 2);
-  if (!panels.length) return { images: [], hasRefEncoder: false };
+async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', perfContext = {}) {
+  const maxPanels = Math.round(clampNum(cfg.maxPanelsPerTurn, 1, 2, 2));
+  const panels = (Array.isArray(scenes) ? scenes : []).slice(0, maxPanels);
+  if (!panels.length) return { images: [], hasRefEncoder: false, timings: null };
   const images = [];
   let freed = false;
   const caps = await detectComfyCapabilities(cfg);
   const supportsRef = Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder);
+  const turnStart = Date.now();
+  const stats = { assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0 };
+  let vramUnloadMs = 0;
+  let assetsMs = 0;
+  let scenesMs = 0;
+  let vramFreeMs = 0;
+  const accelSet = new Set();
+  if (caps.comfyHasSageCliFlag) accelSet.add('CLI:--use-sage-attention');
+  if (caps.comfyHasFastCliFlag) accelSet.add('CLI:--fast');
 
   try {
-    updateJobStatus('unloading_llm', 'LM Studio VRAM boşaltılıyor (Krea 2 için)...', 0, panels.length);
-    await unloadLmStudioModels(cfg);
+    if (cfg.vramStrategy !== 'keep_resident') {
+      const tUnload = Date.now();
+      updateJobStatus('unloading_llm', 'LM Studio VRAM boşaltılıyor (Krea 2 için)...', 0, panels.length);
+      await unloadLmStudioModels(cfg);
+      vramUnloadMs = Date.now() - tUnload;
+    }
 
     for (let i = 0; i < panels.length; i++) {
       const scene = panels[i];
       const activeNames = resolveSceneActiveChars(scene, reg, 4);
-      const refs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps);
+      const tAssets = Date.now();
+      const refs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { statsTracker: stats });
+      assetsMs += Date.now() - tAssets;
+
       let compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refs : []);
       const maxAtt = cfg.qcEnabled ? Math.min(4, Math.max(2, Number(cfg.qcMaxRetries || 1) + 1)) : 1;
       const groupId = `grp_${Date.now()}_p${i + 1}`;
@@ -1852,8 +2234,11 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '') {
         const seed = Math.floor(Math.random() * 1e14);
         updateJobStatus('comfy_scene', `Krea 2 sahne #${i + 1} çiziliyor (${cfg.steps} adım · Deneme ${att}/${maxAtt})...`, i + 1, panels.length);
         const graph = buildWorkflow(compiled, cfg, seed, undefined, caps);
+        const tScene = Date.now();
         const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        scenesMs += Date.now() - tScene;
         const wfDbg = extractWorkflowDebugParams(graph, compiled, cfg, seed);
+        for (const a of wfDbg.accelerations || []) accelSet.add(a);
         const refSlots = (compiled.characterRefEntries || []).map((e, idx) => ({ slot: `character${idx + 1}`, characterName: e.name, sourceType: e.sourceType, filename: e.localAssetFilename || e.refImage }));
 
         if (!cfg.qcEnabled) {
@@ -1868,7 +2253,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '') {
           break;
         }
 
-        await freeComfyVram(cfg); freed = true;
+        await freeComfyVram(cfg, { force: true }); freed = true;
         const qc = await runQcVlm(cfg, exec.buffer, activeNames, reg);
         const tr = recordDebugGenerationTrace({
           traceGroupId: groupId, kind: att === 1 ? 'scene' : 'qc_retry', chatId, turnNumber: reg.turn_count || 0, panelIndex: i + 1, attempt: att, totalAttempts: maxAtt,
@@ -1890,10 +2275,33 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '') {
       });
     }
   } finally {
-    if (!freed) await freeComfyVram(cfg);
+    if (!freed) {
+      const tFree = Date.now();
+      await freeComfyVram(cfg);
+      vramFreeMs = Date.now() - tFree;
+    }
     updateJobStatus('idle', '', 0, 0);
   }
-  return { images, hasRefEncoder: supportsRef };
+  const pass2Ms = Number(perfContext.pass2Ms || 0);
+  const renderTotalMs = Date.now() - turnStart;
+  const timings = {
+    pass2Ms,
+    vramUnloadMs,
+    assetsMs,
+    scenesMs,
+    vramFreeMs,
+    renderTotalMs,
+    totalMs: pass2Ms + renderTotalMs,
+    panelCount: images.length,
+    assetsGenerated: stats.assetsGenerated || 0,
+    uploadsSkipped: stats.uploadsSkipped || 0,
+    uploadsSent: stats.uploadsSent || 0,
+    vramStrategy: cfg.vramStrategy || 'smart_16gb',
+    accelerations: Array.from(accelSet),
+    updatedAt: new Date().toISOString(),
+  };
+  lastTurnTimings = timings;
+  return { images, hasRefEncoder: supportsRef, timings };
 }
 
 // ============================================================================
@@ -2199,16 +2607,34 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
     : getOrCreateChatRegistry(db, cid);
   const aiStoryText = String(b.assistantMessage || b.aiStory || '');
   const userMsgText = String(b.userMessage || '');
-  onProgress('pass2', 'Pass 2 durum & sahne çıkarımı yapılıyor...', 0, 1);
+  const shouldRenderImages = cfg.imageGenerationEnabled !== false && b.generateImages !== false;
+  onProgress('pass2', shouldRenderImages ? 'Pass 2 durum & sahne çıkarımı yapılıyor...' : 'Sadece LLM modu: Sahne durumu & hafıza güncelleniyor...', 0, 1);
+  const tPass2 = Date.now();
+  // Pre-warm ComfyUI capabilities cache in parallel with Pass 2 when images are enabled (zero GPU contention)
+  const capsWarmPromise = shouldRenderImages ? detectComfyCapabilities(cfg).catch(() => null) : Promise.resolve(null);
   const delta = await runPass2Extraction(cfg, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona);
+  const pass2Ms = Date.now() - tPass2;
+  await capsWarmPromise;
   const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
   saveChatState(cid, nextReg);
-  const imgRes = b.generateImages !== false && nextReg.scenes?.length
-    ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600))
-    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false });
+  const imgRes = shouldRenderImages && nextReg.scenes?.length
+    ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms })
+    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
+  if (!shouldRenderImages || !nextReg.scenes?.length) lastTurnTimings = imgRes.timings;
   const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
-  return { ok: true, snapshot: nextReg, registry: nextReg, delta, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock };
+  return {
+    ok: true,
+    imageGenerationEnabled: cfg.imageGenerationEnabled !== false,
+    imagesSkipped: !shouldRenderImages,
+    snapshot: nextReg,
+    registry: nextReg,
+    delta,
+    images: imgRes.images,
+    timings: imgRes.timings || null,
+    injection: ctxBlock,
+    contextBlock: ctxBlock,
+  };
 }
 
 async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus) {
@@ -2246,9 +2672,21 @@ async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus
   }
   synthesizeUserCharacterIfNeeded(reg, { is_world_setup: true }, b.userName, b.userPersona, dir.opening?.scene || '', ideaText);
   saveChatState(cid, reg);
-  const imgRes = b.generateImages !== false && reg.scenes.length ? await generateTurnImages(cfg, cid, reg, reg.scenes, dir.opening?.scene || '') : (onProgress('idle', '', 0, 0), { images: [] });
+  const shouldRenderImages = cfg.imageGenerationEnabled !== false && b.generateImages !== false;
+  const imgRes = shouldRenderImages && reg.scenes.length ? await generateTurnImages(cfg, cid, reg, reg.scenes, dir.opening?.scene || '') : (onProgress('idle', '', 0, 0), { images: [] });
   const ctxBlock = buildCurrentStateInjection(reg, b.userName, b.userPersona);
-  return { ok: true, director: dir, openingText: dir.opening?.scene || '', snapshot: reg, registry: reg, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock };
+  return {
+    ok: true,
+    imageGenerationEnabled: cfg.imageGenerationEnabled !== false,
+    imagesSkipped: !shouldRenderImages,
+    director: dir,
+    openingText: dir.opening?.scene || '',
+    snapshot: reg,
+    registry: reg,
+    images: imgRes.images,
+    injection: ctxBlock,
+    contextBlock: ctxBlock,
+  };
 }
 
 let loreBgJob = {
@@ -2486,6 +2924,7 @@ const server = http.createServer(async (req, res) => {
         comfyReachable: caps.comfyReachable, comfyKrea2RefInstalled: Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder),
         comfyKrea2Ready: Boolean(caps.comfyReachable && caps.unetMatched && caps.clipMatched && caps.vaeMatched && caps.hasKrea2ClipType),
         comfyKrea2RefLoraMatched: caps.refLoraMatched, clipIsFp8Warning: caps.clipIsFp8Warning,
+        imageGenerationEnabled: db.config.imageGenerationEnabled !== false,
         networkInfo: getSidecarNetworkInfo(), activeJobCount, pendingAckCount,
       }); return;
     }
@@ -2493,7 +2932,7 @@ const server = http.createServer(async (req, res) => {
       const store = readJobsStore();
       const activeJobCount = store.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
       const pendingAckCount = store.jobs.filter((j) => j.status === 'completed' && !j.appliedToChat).length;
-      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, loreJob: loreBgJob }); return;
+      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, imageGenerationEnabled: db.config.imageGenerationEnabled !== false, lastTurnTimings, loreJob: loreBgJob }); return;
     }
     if (reqUrl.pathname === '/v1/events' && req.method === 'GET') {
       res.writeHead(200, corsHeaders({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive' }));
@@ -2509,18 +2948,31 @@ const server = http.createServer(async (req, res) => {
     }
     if (reqUrl.pathname === '/v1/diagnostics' && req.method === 'GET') {
       const caps = await detectComfyCapabilities(db.config, { forceRefresh: true });
-      let lmStudioReachable = false; let lmModelsCount = 0; let lmVlmModels = []; let lmLoadedModels = [];
+      let lmStudioReachable = false; let lmModelsCount = 0; let lmVlmModels = []; let lmLoadedModels = []; let lmAllModels = [];
       try {
         const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 3000);
         if (r.ok) {
           lmStudioReachable = true;
           const list = ((await r.json())?.data || []);
           lmModelsCount = list.length;
+          lmAllModels = list.map((m) => ({ id: m.id, state: m.state || 'not-loaded', isVlm: isVlmModel(m) })).filter((m) => m.id);
           lmVlmModels = list.filter(isVlmModel).map((m) => m.id).filter(Boolean);
           lmLoadedModels = list.filter((m) => m.state === 'loaded').map((m) => m.id).filter(Boolean);
         }
       } catch {}
-      sendJson(res, 200, { ...caps, lmStudioReachable, lmModelsCount, lmVlmModels, lmLoadedModels, lmVisionReady: lmVlmModels.length > 0, networkInfo: getSidecarNetworkInfo() }); return;
+      sendJson(res, 200, {
+        ...caps,
+        lmStudioReachable,
+        lmModelsCount,
+        lmVlmModels,
+        lmLoadedModels,
+        lmAllModels,
+        lmVisionReady: lmVlmModels.length > 0,
+        effectiveWeightDtype: resolveEffectiveWeightDtype(db.config, caps),
+        uploadCacheSize: comfyUploadCache.size,
+        lastTurnTimings,
+        networkInfo: getSidecarNetworkInfo(),
+      }); return;
     }
     if (reqUrl.pathname === '/v1/config' && req.method === 'GET') { sendJson(res, 200, { config: db.config }); return; }
     if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {

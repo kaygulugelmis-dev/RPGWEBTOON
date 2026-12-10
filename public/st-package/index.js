@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.2.0';
+let sidecarVersion = '7.4.0';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -58,6 +58,10 @@ let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
 let lastKnownLoreActivationRev = null;
 let lastLoreCheckAt = 0;
+
+// Optional image generation state (defaults to true on startup/fresh config)
+const IMG_GEN_STORAGE_KEY = 'webtoon_rpg_image_gen_enabled';
+let imageGenerationEnabled = true;
 
 // Mobile / background resilience state
 let stGenerationActive = false;
@@ -69,6 +73,117 @@ let statusMonitorTimer = null;
 let statusPollInFlight = false;
 let reconcileInFlight = false;
 let wakeLockSentinel = null;
+
+function loadLocalImageGenSetting() {
+  try {
+    const ctx = getContextSafe();
+    const stVal = ctx?.extensionSettings?.[EXT_ID]?.imageGenerationEnabled;
+    if (typeof stVal === 'boolean') return stVal;
+    const lsVal = typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem(IMG_GEN_STORAGE_KEY)
+      : null;
+    if (lsVal === '0' || lsVal === 'false') return false;
+    if (lsVal === '1' || lsVal === 'true') return true;
+  } catch {}
+  return true;
+}
+
+function refreshExtensionSettingsUi() {
+  try {
+    const cb = document.getElementById('wrpg-toggle-imggen');
+    if (cb) cb.checked = imageGenerationEnabled;
+    const badge = document.getElementById('wrpg-imggen-mode-badge');
+    if (badge) {
+      badge.textContent = imageGenerationEnabled ? 'Görsel + LLM Açık' : 'Sadece LLM Modu';
+      badge.style.color = imageGenerationEnabled ? '#34d399' : '#fbbf24';
+    }
+  } catch {}
+}
+
+async function setImageGenerationEnabled(nextVal, { syncSidecar = true, showToast = true } = {}) {
+  const enabled = nextVal !== false;
+  imageGenerationEnabled = enabled;
+  try {
+    const ctx = getContextSafe();
+    if (ctx?.extensionSettings) {
+      ctx.extensionSettings[EXT_ID] = ctx.extensionSettings[EXT_ID] || {};
+      ctx.extensionSettings[EXT_ID].imageGenerationEnabled = enabled;
+      if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(IMG_GEN_STORAGE_KEY, enabled ? '1' : '0');
+    }
+  } catch {}
+  refreshExtensionSettingsUi();
+
+  if (syncSidecar) {
+    try {
+      await fetchWithTimeout(`${getSidecarUrl()}/v1/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageGenerationEnabled: enabled })
+      }, 4000);
+      sidecarReachable = true;
+    } catch {}
+  }
+
+  if (showToast && typeof window.toastr?.info === 'function') {
+    window.toastr.info(
+      enabled
+        ? 'Otomatik Krea 2 görsel üretimi AÇILDI (Görsel + LLM).'
+        : 'Görsel üretimi KAPATILDI — artık sadece LLM (metin) ile ilerlenecek.',
+      'Webtoon RPG Orkestratör'
+    );
+  }
+}
+
+function mountExtensionSettingsPanel() {
+  try {
+    if (typeof document === 'undefined') return;
+    if (document.getElementById('wrpg-ext-settings')) {
+      refreshExtensionSettingsUi();
+      return;
+    }
+    const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!container) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'wrpg-ext-settings';
+    wrap.className = 'extension_settings';
+    wrap.innerHTML =
+      '<div class="inline-drawer">' +
+        '<div class="inline-drawer-toggle inline-drawer-header">' +
+          '<b>Webtoon RPG Orkestratör (Krea 2)</b>' +
+          '<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>' +
+        '</div>' +
+        '<div class="inline-drawer-content" style="padding:8px 4px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+            '<label class="checkbox_label" for="wrpg-toggle-imggen" style="margin:0;cursor:pointer;">' +
+              '<input id="wrpg-toggle-imggen" type="checkbox" ' + (imageGenerationEnabled ? 'checked' : '') + ' />' +
+              '<span>Otomatik Görsel Üretimi</span>' +
+            '</label>' +
+            '<span id="wrpg-imggen-mode-badge" style="font-size:11px;font-weight:600;color:' + (imageGenerationEnabled ? '#34d399' : '#fbbf24') + ';">' +
+              (imageGenerationEnabled ? 'Görsel + LLM Açık' : 'Sadece LLM Modu') +
+            '</span>' +
+          '</div>' +
+          '<small style="display:block;opacity:0.8;line-height:1.35;margin-bottom:8px;">' +
+            'Başlangıçta açık gelir. Kapatıldığında ComfyUI çalışmaz ve rol yapma sadece LLM ile devam eder (komut: <code>/gorsel</code>).' +
+          '</small>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<button type="button" id="wrpg-btn-open-vault" class="menu_button" style="flex:1;min-width:120px;font-size:12px;">Kasa &amp; Ayarlar (/vault)</button>' +
+            '<button type="button" id="wrpg-btn-redraw-last" class="menu_button" style="flex:1;min-width:110px;font-size:12px;">Son Sahneyi Çiz</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    container.appendChild(wrap);
+    document.getElementById('wrpg-toggle-imggen')?.addEventListener('change', (e) => {
+      void setImageGenerationEnabled(Boolean(e.target?.checked), { syncSidecar: true, showToast: true });
+    });
+    document.getElementById('wrpg-btn-open-vault')?.addEventListener('click', () => toggleVaultDrawer(true));
+    document.getElementById('wrpg-btn-redraw-last')?.addEventListener('click', () => { void runRedrawLastMessage(); });
+  } catch {}
+}
 
 function simpleTextHash(str) {
   const s = String(str || '').trim();
@@ -360,7 +475,11 @@ async function pollSidecarStatusOnce() {
     if (!res.ok) return;
     sidecarReachable = true;
     const st = await res.json();
-    if (st?.phase && st.phase !== 'idle' && st.stepLabel) {
+    if (typeof st?.imageGenerationEnabled === 'boolean' && st.imageGenerationEnabled !== imageGenerationEnabled) {
+      await setImageGenerationEnabled(st.imageGenerationEnabled, { syncSidecar: false, showToast: false });
+    }
+    const suppressPass2OnlyBadge = !imageGenerationEnabled && st?.phase === 'pass2';
+    if (st?.phase && st.phase !== 'idle' && st.stepLabel && !suppressPass2OnlyBadge) {
       const prog = st.totalSteps > 0 ? ` (${st.currentStep}/${st.totalSteps})` : '';
       currentSidecarBadge = {
         text: `${st.stepLabel}${prog}`,
@@ -838,17 +957,25 @@ async function processAssistantMessageAt(messageId) {
   const msg = chat[messageId];
   if (!msg || msg.is_user || msg.is_system || typeof msg.mes !== 'string' || !msg.mes.trim()) return;
 
+  // In LLM-only mode, if Sidecar isn't even running, skip immediately without warnings
+  if (!imageGenerationEnabled && !sidecarReachable) {
+    return;
+  }
+
   const chatId = getChatId(ctx);
   const lockKey = `${chatId}_${messageId}`;
   if (inFlightMessages.has(lockKey)) return;
   inFlightMessages.add(lockKey);
-  requestScreenWakeLock();
+  if (imageGenerationEnabled) requestScreenWakeLock();
 
   try {
-    showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`, { source: 'job' });
     const prevSnapshot = getPreviousSnapshot(chat, messageId, { allowMetadataFallback: false });
     const userMessage = getPrecedingUserMessage(chat, messageId);
     const messageHash = simpleTextHash(msg.mes);
+
+    if (imageGenerationEnabled) {
+      showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`, { source: 'job' });
+    }
 
     const submitRes = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-process`, {
       method: 'POST',
@@ -857,6 +984,7 @@ async function processAssistantMessageAt(messageId) {
         chatId,
         messageId,
         messageHash,
+        generateImages: imageGenerationEnabled,
         prevSnapshot,
         userMessage,
         assistantMessage: msg.mes,
@@ -872,20 +1000,30 @@ async function processAssistantMessageAt(messageId) {
     }
 
     const submitted = await submitRes.json();
+    if (!imageGenerationEnabled) {
+      // Pure LLM mode: wait silently in background to save state snapshot without interrupting chat
+      void waitForJobCompletion(submitted.jobId, '')
+        .then((job) => applyCompletedJobToChat(job, { showRecoveryToast: false }))
+        .catch(() => {});
+      return;
+    }
+
     const job = await waitForJobCompletion(submitted.jobId, 'Pass 2 durum & sahne çıkarımı yapılıyor...');
     await applyCompletedJobToChat(job, { showRecoveryToast: false });
   } catch (err) {
     console.error(`[${EXT_ID}] Tur işleme hatası:`, err);
-    showConnectionHintIfRemote(err?.message || '');
-    if (typeof window.toastr?.warning === 'function') {
-      const isLanHost = !/^(127\.0\.0\.1|localhost)$/i.test(window.location?.hostname || '');
-      const lanHint = isLanHost
-        ? ` Telefondan bağlanıyorsanız PC'de Sidecar (${getSidecarUrl()}) açık ve Windows Güvenlik Duvarı 3847 portuna Public/Any izinli olmalı.`
-        : ' WebtoonRPG_Launcher çalışıyor mu?';
-      window.toastr.warning(
-        `Sidecar bağlantısı veya görsel üretimi başarısız: ${err?.message || err}.${lanHint}`,
-        'Webtoon RPG Orkestratör'
-      );
+    if (imageGenerationEnabled) {
+      showConnectionHintIfRemote(err?.message || '');
+      if (typeof window.toastr?.warning === 'function') {
+        const isLanHost = !/^(127\.0\.0\.1|localhost)$/i.test(window.location?.hostname || '');
+        const lanHint = isLanHost
+          ? ` Telefondan bağlanıyorsanız PC'de Sidecar (${getSidecarUrl()}) açık ve Windows Güvenlik Duvarı 3847 portuna Public/Any izinli olmalı.`
+          : ' WebtoonRPG_Launcher çalışıyor mu?';
+        window.toastr.warning(
+          `Sidecar bağlantısı veya görsel üretimi başarısız: ${err?.message || err}.${lanHint}`,
+          'Webtoon RPG Orkestratör'
+        );
+      }
     }
   } finally {
     hideStatusBadge('job');
@@ -937,7 +1075,12 @@ async function runStoryDirector(ideaText) {
   if (!ctx || !Array.isArray(ctx.chat)) return;
 
   requestScreenWakeLock();
-  showStatusBadge('Evren, çıplak vücut sayfaları, gardırop kartları & açılış sahnesi hazırlanıyor...', { source: 'job' });
+  showStatusBadge(
+    imageGenerationEnabled
+      ? 'Evren, çıplak vücut sayfaları, gardırop kartları & açılış sahnesi hazırlanıyor...'
+      : 'Sadece LLM modu: Evren & açılış sahnesi hazırlanıyor...',
+    { source: 'job' }
+  );
   try {
     const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/director-start`, {
       method: 'POST',
@@ -945,6 +1088,7 @@ async function runStoryDirector(ideaText) {
       body: JSON.stringify({
         chatId: getChatId(ctx),
         idea: String(ideaText || ''),
+        generateImages: imageGenerationEnabled,
         userName: ctx.name1 || 'Player',
         characterCard: getCharacterCardContext(ctx),
         userPersona: getUserPersonaContext(ctx)
@@ -1242,6 +1386,29 @@ function registerSlashCommands() {
         },
         helpString: 'Sidecar adresini ayarlar veya gösterir (/sidecar http://100.x.y.z:3847 | reset).'
       }));
+
+      const handleImgToggleCmd = async (_args, value) => {
+        const arg = String(value || '').trim().toLowerCase();
+        if (arg === 'durum' || arg === 'status') {
+          window.toastr?.info(
+            `Otomatik Görsel Üretimi: <b>${imageGenerationEnabled ? 'AÇIK (Görsel + LLM)' : 'KAPALI (Sadece LLM)'}</b><br>Değiştirmek için: <code>/gorsel ac</code> veya <code>/gorsel kapat</code>`,
+            'Webtoon RPG Orkestratör'
+          );
+          return '';
+        }
+        let target = !imageGenerationEnabled;
+        if (['ac', 'aç', 'on', 'true', '1', 'enable'].includes(arg)) target = true;
+        else if (['kapat', 'off', 'false', '0', 'disable'].includes(arg)) target = false;
+        await setImageGenerationEnabled(target, { syncSidecar: true, showToast: true });
+        return '';
+      };
+
+      Parser.addCommandObject(Cmd.fromProps({
+        name: 'gorsel',
+        aliases: ['images'],
+        callback: handleImgToggleCmd,
+        helpString: 'Otomatik görsel üretimini açar/kapatır (/gorsel ac | kapat | durum; kapalıyken sadece LLM ilerler).'
+      }));
     } catch (err) {
       console.warn(`[${EXT_ID}] Slash komut kaydı uyarısı:`, err);
     }
@@ -1305,9 +1472,17 @@ function onAppResume() {
 function initExtension() {
   if (typeof eventSource === 'undefined' || !event_types) return;
 
+  imageGenerationEnabled = loadLocalImageGenSetting();
   readUrlParamSidecar();
+  mountExtensionSettingsPanel();
   registerSlashCommands();
   startGlobalStatusMonitor();
+
+  if (event_types.APP_READY) {
+    eventSource.on(event_types.APP_READY, () => {
+      mountExtensionSettingsPanel();
+    });
+  }
 
   if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
     eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
@@ -1411,18 +1586,21 @@ function initExtension() {
       if (info?.ok) {
         sidecarReachable = true;
         if (info.version) sidecarVersion = String(info.version);
-        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (${sidecarUrl}, Engine=${info.engine || 'krea2'}, ActiveJobs=${info.activeJobCount || 0}, PendingAck=${info.pendingAckCount || 0}).`);
+        if (typeof info.imageGenerationEnabled === 'boolean') {
+          void setImageGenerationEnabled(info.imageGenerationEnabled, { syncSidecar: false, showToast: false });
+        }
+        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (${sidecarUrl}, Engine=${info.engine || 'krea2'}, ImgGen=${imageGenerationEnabled ? 'ON' : 'OFF'}, ActiveJobs=${info.activeJobCount || 0}, PendingAck=${info.pendingAckCount || 0}).`);
         void syncContextInjection({ force: true });
         void checkSidecarLoreActivation(true);
         void reconcilePendingJobs();
       } else {
         console.warn(`[${EXT_ID}] Sidecar (${sidecarUrl}) yanıt vermedi.`);
-        showConnectionHintIfRemote('HTTP yanıt vermedi');
+        if (imageGenerationEnabled) showConnectionHintIfRemote('HTTP yanıt vermedi');
       }
     })
     .catch((err) => {
       console.warn(`[${EXT_ID}] Sidecar (${sidecarUrl}) kapalı veya erişilemiyor.`);
-      showConnectionHintIfRemote(err?.name === 'AbortError' ? 'zaman aşımı' : 'bağlantı reddedildi');
+      if (imageGenerationEnabled) showConnectionHintIfRemote(err?.name === 'AbortError' ? 'zaman aşımı' : 'bağlantı reddedildi');
     });
 }
 

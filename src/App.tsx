@@ -104,7 +104,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v7.2.0 (Tailscale & Mobil · Krea 2 + Lore)',
+    role: 'Tek Tıkla Windows Kurulum CMD v7.4.0 (RTX Hızlandırma & Tailscale · Krea 2 + Lore)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v7.2.0 (Tailscale, Teşhis & AI Kanıt Paketi · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v7.4.0 (RTX 5080 Hızlandırma Yardımcısı, Tailscale & Teşhis · :3848)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v7.2.0 (Arka Plan İş Kuyruğu + Krea 2 + Lore Forge · :3847)',
+    role: 'Yerel Sidecar v7.4.0 (RTX 5080 Kayıpsız Hız + Lazy Vücut + Akıllı 16 GB VRAM · :3847)',
     changed: true,
   },
   {
@@ -144,15 +144,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'lore-engine.mjs',
     url: '/st-package/lore-engine.mjs',
     targetRelative: 'sidecar\\lore-engine.mjs',
-    role: 'Çıktı Limitsiz Master Omnibus Lore Üretici & SillyTavern World Info Derleyici (v7.2.0)',
-    changed: true,
+    role: 'Çıktı Limitsiz Master Omnibus Lore Üretici & SillyTavern World Info Derleyici (v7.4.0)',
+    changed: false,
   },
   {
     id: 'sidecar-ui',
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Kasa, Motor Ayarları & Lore Stüdyo Arayüzü v7.2.0 (:3847)',
+    role: 'Sidecar Canlı Kasa, Hız & RTX Ayarları + Lore Stüdyo Arayüzü v7.4.0 (:3847)',
     changed: true,
   },
   {
@@ -184,7 +184,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.2.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.4.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -208,7 +208,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v7.0.1 (LAN Dinamik Sidecar URL, Beklemeli Enjeksiyon & Swipe Senkronu)',
+    role: 'SillyTavern Eklentisi v7.4.0 (Opsiyonel Görsel /gorsel, Mobil Bildirim & Arka Plan Kuyruğu)',
     changed: true,
   },
   {
@@ -216,7 +216,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v7.0.1',
+    role: 'Eklenti Bildirimi v7.4.0',
     changed: true,
   },
   {
@@ -991,7 +991,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v7.2.0-paket.zip';
+      a.download = 'webtoon-rpg-v7.4.0-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1240,7 +1240,7 @@ export default function App() {
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v7.2.0 · Krea 2 + Lore)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v7.4.0 · RTX Hız + Krea 2 + Lore)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -1264,7 +1264,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v7.2.0 Mobil &amp; Tailscale · Krea 2 Görsel Motoru · Lore Forge &amp; SillyTavern World Info · Unified Launcher (:3848)
+                  v7.4.0 RTX 5080 Kayıpsız Hız · Lore Hafıza Koruması · Krea 2 Motoru · Lore Forge &amp; Unified Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Krea 2 Tur Simülatörü
@@ -1289,6 +1289,11 @@ export default function App() {
                   <p className="mt-1 text-xs text-slate-400">
                     Test turlarını sırayla çalıştırarak 768×1152 vücut sayfası, <code className="text-slate-200">character1</code> sanal giydirme kartı ve <code className="text-slate-200">TextEncodeKrea2Reference</code> (<code className="text-slate-200">character1..4</code>) çoklu karakter derlemesini doğrula.
                   </p>
+                  {config && config.imageGenerationEnabled === false && (
+                    <p className="mt-1.5 text-xs text-amber-300">
+                      Motor Ayarlarında <strong>Sadece LLM Modu</strong> aktif (görsel üretim kapalı) — simülatör yalnızca RP hafızasını günceller.
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -1551,7 +1556,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v7.2.0 — Mobil Bildirimler, Arka Plan İş Kuyruğu ve Tailscale Erişim Düzeltmeleri"
+                      placeholder="Release v7.4.0 — RTX 5080 Sıfır Kalite Kayıplı Hız Optimizasyonları & Lore Hafıza Koruması"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1572,7 +1577,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v7.2.0)
+                          GitHub&apos;a Pushla (v7.4.0)
                         </>
                       )}
                     </button>
@@ -2231,7 +2236,11 @@ export default function App() {
               </div>
               <span className="text-xs text-slate-400">
                 Aktif motor:{' '}
-                <span className="font-medium text-sky-300">Krea 2 ({config.steps} adım · CFG {config.cfg})</span>
+                <span className={`font-medium ${config.imageGenerationEnabled !== false ? 'text-sky-300' : 'text-amber-300'}`}>
+                  {config.imageGenerationEnabled !== false
+                    ? `Krea 2 Açık (${config.steps} adım · CFG ${config.cfg})`
+                    : 'Sadece LLM Modu (Görsel Üretimi Kapalı)'}
+                </span>
               </span>
             </div>
 
@@ -2611,6 +2620,33 @@ export default function App() {
 
             {settingsSubTab === 'genel' && (
               <>
+            {/* Optional Image Generation Toggle */}
+            <div
+              className={`border rounded-xl bg-[#111620] p-4 flex flex-wrap items-center justify-between gap-4 ${
+                config.imageGenerationEnabled !== false ? 'border-emerald-500/40' : 'border-amber-500/45'
+              }`}
+            >
+              <div className="space-y-1 max-w-2xl">
+                <h2 className="text-sm font-semibold text-white">
+                  Otomatik Görsel Üretimi (ComfyUI / Krea 2)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Başlangıçta her zaman açık gelir. Kapatıldığında ComfyUI görsel üretimi ve LM Studio VRAM boşaltma adımları atlanır; sohbet yalnızca LLM ile ilerler. SillyTavern içinden <code className="text-slate-200">/gorsel</code> komutuyla da anlık açıp kapatabilirsiniz.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2.5 rounded-lg border border-slate-700 bg-[#0b0e14] px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0">
+                <input
+                  type="checkbox"
+                  checked={config.imageGenerationEnabled !== false}
+                  onChange={(e) => setConfig({ ...config, imageGenerationEnabled: e.target.checked })}
+                  className="rounded border-slate-700 bg-slate-900 text-sky-500 cursor-pointer"
+                />
+                <span className={config.imageGenerationEnabled !== false ? 'text-emerald-300' : 'text-amber-300'}>
+                  {config.imageGenerationEnabled !== false ? 'Açık (Görsel + LLM)' : 'Kapalı (Sadece LLM)'}
+                </span>
+              </label>
+            </div>
+
             {/* Quick Krea 2 Profiles */}
             <div className="border border-slate-800 rounded-xl bg-[#111620] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="text-slate-400">Hızlı Krea 2 Profili:</span>
@@ -2626,7 +2662,7 @@ export default function App() {
                       useRefLora: true,
                       refLoraName: config.refLoraName && !/reference_v1/i.test(config.refLoraName) ? config.refLoraName : 'krea2_identity_edit_v2.safetensors',
                       steps: 8,
-                      refSheetSteps: 8,
+                      refSheetSteps: 6,
                       cfg: 1.0,
                       samplerName: 'euler',
                       scheduler: 'simple',
@@ -2821,13 +2857,14 @@ export default function App() {
                     <div className="space-y-1">
                       <label className="text-slate-400">Referans Görsel Detayı</label>
                       <select
-                        value={config.refImageDetail || 'high'}
+                        value={config.refImageDetail || 'auto'}
                         onChange={(e) => setConfig({ ...config, refImageDetail: e.target.value as EngineConfig['refImageDetail'] })}
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-white"
                       >
+                        <option value="auto">auto (Akıllı: 1-2=high, 3-4=normal)</option>
                         <option value="low">low</option>
                         <option value="normal">normal</option>
-                        <option value="high">high (Önerilen)</option>
+                        <option value="high">high</option>
                         <option value="max">max</option>
                       </select>
                     </div>

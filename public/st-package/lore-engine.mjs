@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge & SillyTavern World Info Engine (v7.2.0)
+ * Webtoon RPG Studio — Sidecar Lore Forge & SillyTavern World Info Engine (v7.4.0)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output Lore Bible generation, SillyTavern worlds/*.json
  * compilation, settings.json globalSelect activation, and trigger simulation.
