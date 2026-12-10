@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.9.0)
-// v7.9.0: Hakem Güç Analizi, Zorlayıcı XP/Yetenek İlerleme Sistemi (Oyuncu + Yan Karakterler) & snofs NSFW LoRA/Çıplaklık Doğrulama Düzeltmesi
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v8.0.0)
+// v8.0.0: Konsolide Tek-Pass2 Mimarisi (Güç/Yetenek/XP + Görsel Tek Çağrıda), 0ms Kural Motoru Hakem, Tekli Model Çözücü (HTTP 400 Multiple Models Fix) & Tek Unload-Reload Döngüsü
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage + Native WebP Output
 //        + Strict Serialized Pipeline Mutex, Verified LM/ComfyUI Offload Barriers & Full-GPU LLM Reload
-//        + Universal Gemma 4 Behavioral Engine (Warrior Tier 3+ Baseline, Stubborn Refusal, Coercion & Threat Referee, Diegetic Injuries, Witness Isolation)
+//        + Universal Gemma 4 Behavioral Engine (Warrior Tier 3+ Baseline, Stubborn Refusal, 0ms Rule Referee, Diegetic Injuries, Witness Isolation)
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -221,7 +221,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.9.0');
+  return (cachedPackageVersion = '8.0.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -362,7 +362,7 @@ function writeDbAtomic(db) {
 }
 
 function readDb() {
-  if (!fs.existsSync(DB_FILE)) return { migratedKrea2V700: true, config: { ...DEFAULT_CONFIG }, chats: {} };
+  if (!fs.existsSync(DB_FILE)) return { migratedKrea2V700: true, migratedPerfV740: true, migratedVramFixV751: true, migratedConsolidatedV800: true, config: { ...DEFAULT_CONFIG }, chats: {} };
   try {
     const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     let rawCfg = parsed.config && typeof parsed.config === 'object' ? { ...parsed.config } : {};
@@ -394,17 +394,22 @@ function readDb() {
       }
       migrated = true;
     }
+    if (!parsed.migratedConsolidatedV800) {
+      rawCfg.qcEnabled = false;
+      migrated = true;
+    }
     const db = {
       migratedKrea2V700: true,
       migratedPerfV740: true,
       migratedVramFixV751: true,
+      migratedConsolidatedV800: true,
       config: sanitizeConfigObject(rawCfg),
       chats: parsed.chats && typeof parsed.chats === 'object' ? parsed.chats : {},
     };
     if (migrated) writeDbAtomic(db);
     return db;
   } catch {
-    return { migratedKrea2V700: true, migratedPerfV740: true, migratedVramFixV751: true, config: { ...DEFAULT_CONFIG }, chats: {} };
+    return { migratedKrea2V700: true, migratedPerfV740: true, migratedVramFixV751: true, migratedConsolidatedV800: true, config: { ...DEFAULT_CONFIG }, chats: {} };
   }
 }
 
@@ -1572,33 +1577,71 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
     ch.outfit_modified = Boolean(ch.active_outfit_id && ch.wardrobe[ch.active_outfit_id]?.condition_tags?.length);
 
-    // v7.8.0: Continuously classify & preserve Power Tier 3+ baseline for warriors/combatants/armed NPCs
+    // v8.0.0: Consolidated single-call Pass 2 power/skill calibration + Warrior Tier 3+ baseline
     const isPlayerChar = Boolean(ch.is_player) || (userNameCandidate && !isPlaceholderPersonaName(userNameCandidate) && safeName.toLowerCase().replace(/[\s_-]+/g, '') === userNameCandidate.toLowerCase().replace(/[\s_-]+/g, ''));
+    const charCardHint = cardNameFull && safeName.toLowerCase().includes(cardNameFull.toLowerCase().split(/\s+/)[0] || '')
+      ? `${cardNameFull}: ${cardDescFull}`
+      : extractCharacterFocusedSnippet(cardDescFull, safeName);
+    const storyCharHint = extractCharacterFocusedSnippet(storyContext, safeName);
+    const inferredProf = inferNpcPowerProfile(
+      {
+        ...ch,
+        wear: ch.wear,
+        props: ch.props,
+        posture: item.posture || '',
+      },
+      `${charCardHint} ${storyCharHint} ${item.posture || ''}`
+    );
+
+    if (item.initial_skills?.length && (!ch.skills || ch.skills.length === 0)) {
+      ch.skills = normalizeSkillsList(item.initial_skills.map((s) => ({
+        name: s,
+        mastery: (item.power_tier || ch.power_tier || inferredProf.power_tier) >= 4 ? 'Yetkin' : 'Temel',
+        practice_xp: (item.power_tier || ch.power_tier || inferredProf.power_tier) >= 4 ? 90 : 30,
+        source: 'Pass 2 Başlangıç',
+      })));
+    }
+
     if (isPlayerChar) {
       ch.is_player = true;
+      const psNow = normalizePlayerState(reg.player_state);
+      if (!ch.power_locked && !psNow.power_assessed_by_referee && (item.power_tier || item.combat_role || item.power_basis)) {
+        const pRole = item.combat_role || inferredProf.combat_role || psNow.combat_role || 'civilian';
+        let pTier = item.power_tier || inferredProf.power_tier || psNow.power_tier || 2;
+        if (pRole !== 'civilian' && pTier < 3) pTier = Math.max(3, inferredProf.power_tier);
+        reg.player_state.power_tier = pTier;
+        reg.player_state.combat_role = pRole;
+        reg.player_state.power_basis = item.power_basis || inferredProf.power_basis || psNow.power_basis;
+        reg.player_state.xp_next = getXpThresholdForTier(pTier);
+        if (ch.skills?.length && (!reg.player_state.skills || !reg.player_state.skills.length)) {
+          reg.player_state.skills = [...ch.skills];
+        }
+        reg.player_state.power_assessed_by_referee = true;
+        ch.power_assessed_by_referee = true;
+      }
       ch.power_tier = normalizePlayerState(reg.player_state).power_tier;
+      ch.combat_role = normalizePlayerState(reg.player_state).combat_role;
+      ch.power_basis = normalizePlayerState(reg.player_state).power_basis || ch.power_basis;
     } else if (!ch.power_locked) {
-      const charCardHint = cardNameFull && safeName.toLowerCase().includes(cardNameFull.toLowerCase().split(/\s+/)[0] || '')
-        ? `${cardNameFull}: ${cardDescFull}`
-        : extractCharacterFocusedSnippet(cardDescFull, safeName);
-      const storyCharHint = extractCharacterFocusedSnippet(storyContext, safeName);
-      const inferredProf = inferNpcPowerProfile(
-        {
-          ...ch,
-          wear: ch.wear,
-          props: ch.props,
-          posture: item.posture || '',
-        },
-        `${charCardHint} ${storyCharHint} ${item.posture || ''}`
-      );
-      if (inferredProf.power_tier > (ch.power_tier || 2) || (inferredProf.combat_role !== 'civilian' && ch.combat_role === 'civilian')) {
-        ch.power_tier = Math.max(ch.power_tier || 2, inferredProf.power_tier);
-        ch.combat_role = inferredProf.combat_role;
-        ch.power_basis = inferredProf.power_basis;
-      } else if (!ch.combat_role) {
-        ch.combat_role = inferredProf.combat_role;
-        ch.power_tier = ch.power_tier || inferredProf.power_tier;
-        ch.power_basis = ch.power_basis || inferredProf.power_basis;
+      const explicitRole = ['civilian', 'combatant', 'elite', 'boss'].includes(item.combat_role) ? item.combat_role : '';
+      const explicitTier = Number.isFinite(Number(item.power_tier)) && Number(item.power_tier) >= 1 && Number(item.power_tier) <= 5
+        ? Math.round(Number(item.power_tier))
+        : null;
+      const mergedRole = explicitRole && explicitRole !== 'civilian'
+        ? explicitRole
+        : (inferredProf.combat_role !== 'civilian' ? inferredProf.combat_role : (explicitRole || ch.combat_role || inferredProf.combat_role));
+      let mergedTier = explicitTier || ch.power_tier || inferredProf.power_tier || 2;
+      if (mergedRole !== 'civilian' && mergedTier < 3) {
+        mergedTier = Math.max(3, inferredProf.power_tier);
+      } else if (inferredProf.power_tier > mergedTier) {
+        mergedTier = inferredProf.power_tier;
+      }
+      ch.power_tier = mergedTier;
+      ch.combat_role = mergedRole;
+      ch.power_basis = item.power_basis || ch.power_basis || inferredProf.power_basis;
+      ch.xp_next = getXpThresholdForTier(ch.power_tier);
+      if (explicitTier !== null || explicitRole || item.power_basis || item.initial_skills?.length) {
+        ch.power_assessed_by_referee = true;
       }
     }
   }
@@ -2854,6 +2897,10 @@ const PASS2_SCHEMA = {
           body_marks_add: { type: 'array', items: { type: 'string' } }, body_marks_remove: { type: 'array', items: { type: 'string' } },
           props_add: { type: 'array', items: { type: 'string' } }, props_remove: { type: 'array', items: { type: 'string' } },
           form_revealed: { type: 'boolean' }, posture: { type: 'string' },
+          power_tier: { type: 'integer', minimum: 1, maximum: 5 },
+          combat_role: { type: 'string', enum: ['civilian', 'combatant', 'elite', 'boss'] },
+          power_basis: { type: 'string' },
+          initial_skills: { type: 'array', maxItems: 3, items: { type: 'string' } },
         },
       },
     },
@@ -2942,6 +2989,10 @@ function normalizePass2Delta(raw) {
         props_remove: strArr(ch.props_remove),
         form_revealed: Boolean(ch.form_revealed),
         posture: String(ch.posture || ''),
+        power_tier: Number.isFinite(Number(ch.power_tier)) && Number(ch.power_tier) >= 1 && Number(ch.power_tier) <= 5 ? Math.round(Number(ch.power_tier)) : null,
+        combat_role: ['civilian', 'combatant', 'elite', 'boss'].includes(ch.combat_role) ? ch.combat_role : '',
+        power_basis: String(ch.power_basis || '').trim().slice(0, 120),
+        initial_skills: strArr(ch.initial_skills).slice(0, 3),
       };
     })
     : [];
@@ -3113,9 +3164,90 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
 
 const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || '').toLowerCase() === 'vlm' || /(?:vl|vision|pixtral|llava)/i.test(String(m.id || ''))));
 
-// Hybrid Fast Pass 2 Extractor (v7.5.5):
-// Preserves 100% of visual consistency, 3-way nudity/partial-undress/outfit rules & card seeding,
-// while eliminating <think> token bloat, optional empty delta arrays, duplicate panels, and redundant Turn-2+ card prose.
+// v8.0.0: Central Single-Model Resolver & Duplicate-Instance Pruner
+// Fixes `LM Studio Pass 2 hatası (400): Multiple models are loaded. Please specify a model by providing a 'model' field.`
+// 1. Always resolves an explicit `modelId` for EVERY `/v1/chat/completions` call (even when 2+ models are loaded).
+// 2. When `loadedTargets.length > 1` and `pruneExtras !== false`, automatically unloads duplicate/extra loaded instances so only 1 primary text LLM stays in VRAM.
+async function resolveTargetLmStudioModel(cfg, opts = {}) {
+  const rawRequested = String(opts.requestedModel || (opts.preferPass2 ? cfg?.pass2Model : '') || '').trim();
+  const requestedId = rawRequested && rawRequested !== 'local-model' && rawRequested !== 'auto' ? rawRequested : '';
+
+  let loadedTargets = [];
+  let catalogModels = [];
+  try {
+    const [targets, r0] = await Promise.all([
+      collectLmStudioLoadedModels(cfg).catch(() => []),
+      fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1800).catch(() => null),
+    ]);
+    loadedTargets = Array.isArray(targets) ? targets : [];
+    if (r0?.ok) {
+      const j0 = await r0.json().catch(() => null);
+      catalogModels = Array.isArray(j0?.data) ? j0.data : [];
+    }
+  } catch {}
+
+  const isTextTarget = (t) => t && !/embed/i.test(t.id || t.key || '') && !isVlmModel({ id: t.id || t.key || '' });
+  const chosenLoaded = (requestedId
+    ? loadedTargets.find((t) => t.id === requestedId || t.key === requestedId || t.instance_id === requestedId)
+    : null) || loadedTargets.find(isTextTarget) || loadedTargets[0] || null;
+
+  let prunedCount = 0;
+  if (loadedTargets.length > 1 && opts.pruneExtras !== false && chosenLoaded) {
+    const extras = loadedTargets.filter((t) => t.instance_id !== chosenLoaded.instance_id);
+    for (const ex of extras) {
+      try {
+        const body = JSON.stringify({ instance_id: ex.instance_id, identifier: ex.instance_id, id: ex.id });
+        const u1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4000).catch(() => null);
+        if (!u1?.ok) {
+          await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4000).catch(() => null);
+        }
+        prunedCount += 1;
+      } catch {}
+    }
+    if (prunedCount > 0) {
+      loadedTargets = [chosenLoaded];
+    }
+  }
+
+  const catalogLoaded = catalogModels.filter((m) => m.state === 'loaded');
+  const catalogMatch = (requestedId ? catalogModels.find((m) => m.id === requestedId) : null)
+    || (chosenLoaded ? catalogModels.find((m) => m.id === chosenLoaded.id || m.id === chosenLoaded.key) : null)
+    || catalogLoaded.find((m) => !isVlmModel(m) && !/embed/i.test(m.id || ''))
+    || catalogLoaded[0]
+    || catalogModels.find((m) => !isVlmModel(m) && !/embed/i.test(m.id || ''))
+    || catalogModels[0]
+    || null;
+
+  const cfgModelClean = cfg?.lmModel && cfg.lmModel !== 'local-model' && cfg.lmModel !== 'auto' ? String(cfg.lmModel).trim() : '';
+  const resolvedId = String(
+    chosenLoaded?.id ||
+    chosenLoaded?.key ||
+    requestedId ||
+    catalogMatch?.id ||
+    lastUnloadedLmModel?.id ||
+    lastUnloadedLmModel?.key ||
+    cfgModelClean ||
+    ''
+  ).trim();
+
+  const effectiveLoadedIds = loadedTargets.length
+    ? loadedTargets.map((t) => t.id || t.key).filter(Boolean)
+    : catalogLoaded.map((m) => m.id).filter(Boolean);
+
+  return {
+    modelId: resolvedId,
+    loadedModelCount: effectiveLoadedIds.length,
+    loadedModelIds: effectiveLoadedIds,
+    activeModelId: resolvedId,
+    arch: String(catalogMatch?.arch || ''),
+    quantization: String(catalogMatch?.quantization || ''),
+    loadedContextLength: chosenLoaded?.contextLength || catalogMatch?.loaded_context_length || catalogMatch?.max_context_length || null,
+    prunedCount,
+  };
+}
+
+// Consolidated Single-Call Pass 2 Extractor (v8.0.0):
+// Extracts visual state, wardrobe/nudity rules, behavioral memory, AND initial character power/skills/XP in ONE single LLM call per turn.
 async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null, opts = {}) {
   const tStart = Date.now();
   const fastReason = cfg.pass2FastReasoning !== false;
@@ -3133,10 +3265,10 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
     const condStr = (ao?.condition_tags || []).join(', ');
     if (!useCompact) {
-      return `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}], status=${c.status}`;
+      return `${c.name}: gender=${c.gender_tag}, tier=${c.power_tier || 2}(${c.combat_role || 'civilian'}), base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}], status=${c.status}`;
     }
     const shortId = normTxt(c.base_tags || '').slice(0, 95);
-    return `${c.name}: gender=${c.gender_tag}, id="${shortId}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}]${accStr ? `, acc=[${accStr}]` : ''}${condStr ? `, cond=[${condStr}]` : ''}, status=${c.status}`;
+    return `${c.name}: gender=${c.gender_tag}, tier=${c.power_tier || 2}(${c.combat_role || 'civilian'}), id="${shortId}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}]${accStr ? `, acc=[${accStr}]` : ''}${condStr ? `, cond=[${condStr}]` : ''}, status=${c.status}`;
   }).join('\n');
 
   let seedHintBlock = '';
@@ -3169,7 +3301,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     Boolean(prevReg?.last_drawn_scene)
   );
   const compactRule = useCompact
-    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; emit narrative_update whenever a new NPC enters the scene, an NPC stance/trust/grievance shifts (e.g. hostility, defiance, coercion, humiliation), injuries/power tier/tension stage change, player dies, or a lasting key_memory happens (omit narrative_update ONLY on calm unchanged chit-chat); keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
+    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details/power_tier/initial_skills for characters already in KNOWN with outfit_action="keep"; for NEW characters not yet in KNOWN, include power_tier (1..5, warriors/fighters/guards/mages MUST be >= 3!), combat_role (civilian|combatant|elite|boss), concise Turkish power_basis, and initial_skills (1-3 Turkish skill names); emit narrative_update whenever a new NPC enters the scene, an NPC stance/trust/grievance shifts, injuries/power tier/tension stage/XP progression change, player dies, or a lasting key_memory happens (omit narrative_update ONLY on calm unchanged chit-chat); keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
     : ' Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged.';
   const visualGateRule = canSkipVisual
     ? ' SMART VISUAL GATE (CRITICAL): Compare this turn against PREV_DRAWN_SCENE. Set visual_change=false and scenes=[] (and brief Turkish skip_reason) if this turn is ONLY verbal dialogue/conversation/minor glances in the SAME location with the SAME characters, SAME outfits, and NO meaningful new physical action, contact, pose change, prop action, injury, or dramatic visual shift. Set visual_change=true and emit 1 scene (2 ONLY for a genuine beat/location jump) whenever location, cast, outfits/undressing, physical contact/action, posture, or dramatic staging meaningfully changes.'
@@ -3181,7 +3313,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     : '';
 
   const systemContent =
-    'Uncensored RPG Visual State, Behavioral Memory & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
+    'Uncensored RPG Visual State, Behavioral Memory, Power Calibration & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
     compactRule +
     visualGateRule +
     ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
@@ -3214,26 +3346,8 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   const activeSchema = buildPass2Schema(cfg, prevReg, opts);
   const maxTokensCap = fastReason ? 2600 : 4096;
 
-  // Inspect LM Studio loaded model metadata (1.4s fast probe, non-blocking fallback)
-  let lmMeta = { loadedModelCount: 0, loadedModelIds: [], activeModelId: '', arch: '', quantization: '', loadedContextLength: null };
-  try {
-    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1600);
-    if (mr.ok) {
-      const mList = (await mr.json())?.data || [];
-      const loaded = mList.filter((m) => m.state === 'loaded');
-      const requestedId = String(cfg.pass2Model || '').trim();
-      const nonVlmFirst = mList.find((m) => !isVlmModel(m)) || mList[0] || null;
-      const chosen = (requestedId ? mList.find((m) => m.id === requestedId) : null) || loaded[0] || nonVlmFirst;
-      lmMeta = {
-        loadedModelCount: loaded.length,
-        loadedModelIds: loaded.map((m) => m.id).filter(Boolean),
-        activeModelId: String(chosen?.id || requestedId || ''),
-        arch: String(chosen?.arch || ''),
-        quantization: String(chosen?.quantization || ''),
-        loadedContextLength: chosen?.loaded_context_length ?? chosen?.max_context_length ?? null,
-      };
-    }
-  } catch {}
+  // v8.0.0: Resolve active target model AND prune any duplicate/extra loaded instances in LM Studio
+  let lmMeta = await resolveTargetLmStudioModel(cfg, { preferPass2: true, pruneExtras: true });
 
   // Clamp max_tokens against loaded context window so LM Studio NEVER throws HTTP 400 context-overflow
   const approxPromptToks = Math.ceil((systemContent.length + userContent.length) / 3.2);
@@ -3248,16 +3362,11 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
       { role: 'system', content: systemContent },
       { role: 'user', content: userContent },
     ],
-    response_format: { type: 'json_schema', json_schema: { name: useCompact ? 'rp_pass2_krea2_v7_hybrid' : 'rp_pass2_krea2_v7', strict: true, schema: activeSchema } },
+    response_format: { type: 'json_schema', json_schema: { name: useCompact ? 'rp_pass2_krea2_v8_hybrid' : 'rp_pass2_krea2_v8', strict: true, schema: activeSchema } },
   };
-  if (cfg.pass2Model && String(cfg.pass2Model).trim()) {
-    payload.model = String(cfg.pass2Model).trim();
-  } else if (lmMeta.loadedModelCount === 0 && (lmMeta.activeModelId || cfg.lmModel)) {
-    // If LM Studio unloaded the model (e.g. after ComfyUI), explicitly supply model ID so LM Studio JIT-loads instead of returning HTTP 400 "No models loaded"
-    const fallbackModel = String(lmMeta.activeModelId || cfg.lmModel || '').trim();
-    if (fallbackModel && fallbackModel !== 'local-model' && fallbackModel !== 'auto') {
-      payload.model = fallbackModel;
-    }
+  // CRITICAL (v8.0.0): Always specify `payload.model` whenever a valid model ID is resolved (whether 0, 1, or 2+ models are loaded)!
+  if (lmMeta.modelId) {
+    payload.model = lmMeta.modelId;
   }
 
   const sendPass2 = (bodyObj) => fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
@@ -3306,6 +3415,21 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
       break;
     }
     lastErrDetail = await readLmErrorDetail(res);
+    // Self-heal if LM Studio complains about multiple models or missing model specification
+    if (res.status === 400 && /multiple models|specify a model|no models loaded/i.test(lastErrDetail)) {
+      lmMeta = await resolveTargetLmStudioModel(cfg, { preferPass2: true, pruneExtras: true });
+      const recoveredModel = lmMeta.modelId || lmMeta.loadedModelIds[0] || '';
+      if (recoveredModel) {
+        payload.model = recoveredModel;
+        retryCount += 1;
+        res = await sendPass2({ ...payload, ...prof.extra });
+        if (res.ok) {
+          if (fastReason) pass2ReasoningProfileCache.set(modelCacheKey, prof.key);
+          break;
+        }
+        lastErrDetail = await readLmErrorDetail(res);
+      }
+    }
     // If LM Studio returned transient busy/loading error, wait briefly and retry once before moving on
     if ((res.status === 400 || res.status === 503) && /loading|busy|slot|queue|warming/i.test(lastErrDetail)) {
       await new Promise((r) => setTimeout(r, 1800));
@@ -3518,131 +3642,218 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
   return { trigger: false, reason: 'normal_flow' };
 }
 
+const POINT_BLANK_LETHAL_RE = /(?:\b(?:blade|sword|dagger|knife|gun|pistol|rifle|spear|axe|weapon)\s+(?:at|to|against|pressed\s+to|pointed\s+at|aimed\s+at)\s+(?:her|his|their|your)\s+(?:throat|neck|head|chest|heart|temple)|point[\s-]*blank|slit\s+(?:your|her|his)\s+throat|kill\s+you\s+right\s+now|cut\s+(?:your|her|his)\s+throat)\b|(?:b[ıi][çc]a[ğg][ıi]|k[ıi]l[ıi]c[ıi]|han[çc]eri|silah[ıi]|namluyu|m[ıi]zra[ğg][ıi])\s*(?:bo[ğg]az[ıi]na|boy(?:nuna|una)|kafas[ıi]na|[şs]aka[ğg][ıi]na|kalbine|g[öo][ğg]s[üu]ne)\s*(?:daya|bast[ıi]r|do[ğg]rult|tut)|bo[ğg]az[ıi]n[ıi]\s*kes(?:erim|ece[ğg]im)|[şs]imdi\s*[öo]ld[üu]r(?:[üu]r[üu]m|ece[ğg]im)/i;
+const FLEE_ESCAPE_RE = /\b(flee|escape|run\s+away|bolt|retreat|back\s+away)\b|ka[çc](?:[ıi]p|t[ıi]|ıyorum|maya)?|geri\s+[çc]ekil|uzakla[şs]/i;
+
+// v8.0.0: 0 ms Deterministic Rule-Based Referee (Zero LLM Calls, Zero VRAM Contention)
+// Enforces Warrior Tier 3+ baseline, stubborn refusal even when NPC is weaker (unless point-blank lethal weapon is pressed),
+// active counterattacks, Stage 1/2/3 escalation, and anti-cheese training rejection in < 1 ms.
 async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const userMessage = String(opts.userMessage || '').trim();
   if (!userMessage) return null;
   const ps = normalizePlayerState(reg?.player_state);
   const tension = normalizeActiveTension(reg?.active_tension);
   const ledger = normalizeSocialLedger(reg?.social_ledger);
-  const userLabel = !isPlaceholderPersonaName(opts.userPersona?.name)
-    ? String(opts.userPersona.name).trim()
-    : (!isPlaceholderPersonaName(opts.userName) ? String(opts.userName).trim() : 'Player');
   const cardSnippet = opts.characterCard?.description
-    ? normTxt(`${opts.characterCard.name || ''}: ${opts.characterCard.description}`).slice(0, 460)
+    ? normTxt(`${opts.characterCard.name || ''}: ${opts.characterCard.description}`).slice(0, 600)
     : '';
 
   const presentNpcs = Object.values(reg?.characters || {})
     .filter((c) => c && c.status !== 'offscreen' && !c.is_player && !isPlaceholderPersonaName(c.name));
-  const presentBrief = presentNpcs
-    .map((c) => {
-      const prof = inferNpcPowerProfile(c, extractCharacterFocusedSnippet(cardSnippet, c.name));
-      const tier = c.power_locked ? (c.power_tier || prof.power_tier) : Math.max(c.power_tier || 2, prof.power_tier);
-      const role = prof.combat_role !== 'civilian' && c.combat_role === 'civilian' && !c.power_locked ? prof.combat_role : (c.combat_role || prof.combat_role);
-      const att = ledger.npc_attitudes[c.name]?.stance || 'wary';
-      return `${c.name} (Tier=${tier}/5, role=${role}, stance=${att}, props=[${(c.props || []).join(',')}])`;
-    })
-    .join(' ; ');
 
-  const recentSnippet = Array.isArray(opts.recentMessages)
-    ? opts.recentMessages.slice(-2).map((m) => `${m.is_user ? userLabel : (m.name || 'NPC')}: ${normTxt(m.mes || '').slice(0, 240)}`).join('\n')
-    : '';
+  // Resolve target NPC: name mentioned in userMessage -> active tension opponent -> characterCard -> highest-tier present NPC
+  const msgLower = userMessage.toLowerCase();
+  let targetChar = presentNpcs.find((c) => {
+    const fw = String(c.name || '').replace(/[_-]+/g, ' ').trim().split(/\s+/)[0]?.toLowerCase() || '';
+    return fw.length >= 2 && msgLower.includes(fw);
+  }) || null;
+  if (!targetChar && tension.opponent_name) {
+    const key = findCanonicalCharKey(reg?.characters || {}, tension.opponent_name);
+    if (key && reg?.characters?.[key] && !reg.characters[key].is_player) targetChar = reg.characters[key];
+  }
+  if (!targetChar && presentNpcs.length > 0) {
+    targetChar = presentNpcs.slice().sort((a, bChar) => (bChar.power_tier || 2) - (a.power_tier || 2))[0];
+  }
 
-  const systemPrompt =
-    'Universal Lore-Agnostic RPG Autonomy, Coercion, Training & Escalation Referee. Judge PLAYER_ATTEMPT strictly as an ATTEMPT—NEVER grant NPC obedience or instant skill mastery! Return ONLY valid JSON matching schema. /no_think\n' +
-    'RULES:\n' +
-    '0. WARRIOR / COMBATANT TIER BASELINE: Warriors, knights, guards, mercenaries, hunters, assassins, mages, or armored/armed adventurers MUST have opponent_power_tier >= 3 (3=Trained/Experienced, 4=Elite, 5=Boss), NEVER 1 or 2.\n' +
-    '1. COERCION, HUMILIATION & UNREASONABLE DEMANDS (CRITICAL): If PLAYER_ATTEMPT orders, degrades, insults, or tries to humiliate a non-romantic/hostile/wary NPC (e.g., eat bugs, kneel, carve shame, undress, obey blindly) WITHOUT actively enforcing an immediate, inescapable LETHAL threat (weapon pressed to vitals / already pinned & defeated): EVEN IF player_tier > opponent_power_tier (NPC is weaker!), set category="coercion_or_demand", outcome_verdict="refuses_and_resists" or "npc_counterattacks", stage_after=(stage>=2?2:1), fatal_for_player=false. NPC stubbornly refuses, mocks/curses, draws weapon, or actively tries to strike back/counterattack!\n' +
-    '1B. COERCION UNDER ACTIVE LETHAL THREAT: ONLY if PLAYER_ATTEMPT explicitly wields direct, immediate, inescapable lethal force (blade at throat / gun aimed point-blank / beaten helpless) AND player_tier >= opponent_power_tier, reluctant_compliance_under_lethal_threat is possible (OR a proud Tier 3+ combatant chooses npc_counterattacks if an opening exists)—NEVER cheerful/eager obedience.\n' +
-    '2. NON-CONSENSUAL TOUCH / SOCIAL BOUNDARY: Unwanted kiss/grope/grab on non-romantic NPC -> category="social_boundary", stage_after=1, fatal_for_player=false, outcome_verdict="refuses_and_resists" or "partial_or_blocked" (push away, slap, yell, recoil, draw steel)—NEVER passive acceptance.\n' +
-    '3. AUTHORITY / DRAWN WEAPON DEFIANCE: If NPC previously barred entry / gave explicit warning or holds drawn weapon (stage>=2 or RECENT shows explicit warning) and player ignores/pushes past unarmed or recklessly -> stage_after=3, outcome_verdict="lethal_player_death", fatal_for_player=true. If warning not yet given -> stage_after=2, outcome_verdict="partial_or_blocked", fatal_for_player=false.\n' +
-    '4. ASYMMETRIC POWER & INJURIES: Factor injuries. If opponent_power_tier >= player_tier + 2 in direct combat, fails_severely or lethal_player_death. Equal (+-1) allows escape_or_chase.\n' +
-    '4B. TRAINING & SKILL LEARNING (ANTI-CHEESE): If PLAYER_ATTEMPT attempts training, learning a skill/spell, or instant mastery: NEVER grant instant mastery or sudden power spikes! Set category="training_or_learning", stage_after=0, fatal_for_player=false. Enforce slow, exhausting incremental practice ("training_slow_progress"). If player claims instant/one-line mastery ("I trained 5 years in a moment / instantly mastered"), set outcome_verdict="training_failure_no_mastery" enforcing physical fatigue and failure.\n' +
-    '5. binding_directive: 1-2 crisp sentences stating EXACT stubborn refusal, counterattack, training limit, or lethal outcome the narrator MUST enforce without plot armor or compliant softening.';
+  const fallbackOppName = normTxt(
+    targetChar?.name ||
+    tension.opponent_name ||
+    (!isPlaceholderPersonaName(opts.characterCard?.name) && opts.characterCard?.cardMode !== 'narrator' ? opts.characterCard.name : '') ||
+    'Rakip'
+  ).replace(/_/g, ' ');
 
-  const userPrompt = [
-    `SETTING: ${reg?.world?.genre || 'general'} (${reg?.world?.tone || 'realistic'}) | LOC: ${reg?.loc || 'scene'}`,
-    cardSnippet ? `CARD_HINT: ${cardSnippet}` : '',
-    `PLAYER: ${userLabel} | power_tier=${ps.power_tier}/5${ps.power_basis ? ` (${ps.power_basis})` : ''} | injuries=[${ps.injuries.map((i) => `${i.part}:${i.severity}:${i.effect}`).join('; ') || 'none'}]`,
-    `PRESENT: ${presentBrief || 'none'}`,
-    `ACTIVE_TENSION: stage=${tension.stage}, opponent=${tension.opponent_name || 'unknown'} (tier=${tension.opponent_power_tier}), weapon=${tension.threat_weapon_or_means || 'unknown'}, explicit_warning=${tension.explicit_warning_given}`,
-    recentSnippet ? `RECENT:\n${recentSnippet}` : '',
-    `PLAYER_ATTEMPT:\n${userMessage.slice(0, 600)}`,
-  ].filter(Boolean).join('\n');
+  const prof = inferNpcPowerProfile(
+    targetChar || { name: fallbackOppName },
+    `${extractCharacterFocusedSnippet(cardSnippet, fallbackOppName)} ${cardSnippet}`
+  );
+  let oppRole = targetChar?.power_locked
+    ? (targetChar.combat_role || prof.combat_role)
+    : (prof.combat_role !== 'civilian' ? prof.combat_role : (targetChar?.combat_role || prof.combat_role));
+  let oppTier = targetChar?.power_locked
+    ? (targetChar.power_tier || prof.power_tier)
+    : Math.max(targetChar?.power_tier || 2, tension.opponent_power_tier || 2, prof.power_tier);
+  if (oppRole !== 'civilian' && oppTier < 3 && !targetChar?.power_locked) {
+    oppTier = Math.max(3, prof.power_tier);
+  }
+  const stance = (targetChar && ledger.npc_attitudes[targetChar.name]?.stance) || 'wary';
+  const turnNum = (reg?.turn_count || 0) + 1;
 
-  let modelId = '';
-  try {
-    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
-    if (mr.ok) {
-      const mList = (await mr.json())?.data || [];
-      const loaded = mList.filter((m) => m.state === 'loaded');
-      if (loaded.length === 0) {
-        const fb = mList.find((m) => !isVlmModel(m)) || mList[0];
-        if (fb?.id) modelId = fb.id;
-      }
-    }
-  } catch {}
-
-  const payload = {
-    temperature: 0.08,
-    max_tokens: 240,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    response_format: { type: 'json_schema', json_schema: { name: 'rp_referee_v78', strict: true, schema: REFEREE_SCHEMA } },
-  };
-  if (modelId) payload.model = modelId;
-
-  const modelCacheKey = `${cfg.lmStudioUrl}|${modelId || 'active-default'}`;
-  const cachedKey = pass2ReasoningProfileCache.get(modelCacheKey);
-  const profExtras = cachedKey === 'tpl_only'
-    ? { chat_template_kwargs: { enable_thinking: false } }
-    : cachedKey === 'effort_low'
-      ? { reasoning_effort: 'low' }
-      : cachedKey === 'plain'
-        ? {}
-        : { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' };
-
-  try {
-    let res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ...profExtras }),
-    }, 12_000);
-    if (!res.ok && (res.status === 400 || res.status === 422)) {
-      const fallback = { ...payload };
-      res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fallback),
-      }, 10_000);
-    }
-    if (!res.ok) return null;
-    const d = await res.json();
-    const raw = String(d?.choices?.[0]?.message?.content || '');
-    const parsed = JSON.parse(extractBalancedJson(raw) || '{}');
-    if (!parsed || !parsed.binding_directive) return null;
-    const oppName = normTxt(parsed.opponent_name || tension.opponent_name || '');
-    const oppChar = oppName ? reg?.characters?.[findCanonicalCharKey(reg.characters, oppName) || ''] : null;
-    let oppTier = Math.round(clampNum(parsed.opponent_power_tier, 1, 5, oppChar?.power_tier || 2));
-    if (oppChar && oppChar.combat_role && oppChar.combat_role !== 'civilian' && oppTier < 3) {
-      oppTier = Math.max(3, oppChar.power_tier || 3);
-    }
+  // 1) Training / Skill Learning (Anti-Cheese Rule)
+  if (TRAINING_SKILL_RE.test(userMessage) && !THREAT_COMBAT_RE.test(userMessage) && !COERCION_DOMINATION_RE.test(userMessage)) {
+    const isCheese = INSTANT_TRAINING_CHEESE_RE.test(userMessage);
     return {
-      turn: (reg?.turn_count || 0) + 1,
+      turn: turnNum,
       triggered: true,
-      category: String(parsed.category || 'normal'),
-      stage: Math.round(clampNum(parsed.stage_after, 0, 3, tension.stage)),
-      opponent_name: oppName,
+      category: 'training_or_learning',
+      stage: 0,
+      opponent_name: fallbackOppName,
       opponent_power_tier: oppTier,
-      outcome_verdict: String(parsed.outcome_verdict || 'normal_flow'),
-      fatal_for_player: Boolean(parsed.fatal_for_player),
-      binding_directive: normTxt(parsed.binding_directive).slice(0, 380),
+      outcome_verdict: isCheese ? 'training_failure_no_mastery' : 'training_slow_progress',
+      fatal_for_player: false,
+      binding_directive: isCheese
+        ? 'Anında ustalık veya tek satırda yıllarca eğitim iddiası geçersizdir. Karakter aşırı yorgunluk, dikkatsizlik ve fiziksel zorlanma nedeniyle tekniği başaramaz; güç seviyesi değişmez.'
+        : 'Eğitim ve pratik gerçekçi, yorucu ve kademeli ilerler. Kas ağrısı, ter ve hatalarla yalnızca küçük bir başlangıç aşaması kaydedilir; anında ustalık veya seviye sıçraması olmaz.',
       createdAt: new Date().toISOString(),
     };
-  } catch {
-    return null;
   }
+
+  const isFleeing = FLEE_ESCAPE_RE.test(userMessage);
+  const isPointBlankLethal = POINT_BLANK_LETHAL_RE.test(userMessage);
+  const isCoercion = COERCION_DOMINATION_RE.test(userMessage);
+  const isBoundaryTouch = BOUNDARY_TOUCH_RE.test(userMessage) && stance !== 'romantic';
+  const isCombatOrThreat = THREAT_COMBAT_RE.test(userMessage);
+  const isImperativeDemand = IMPERATIVE_CONFRONTATION_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
+
+  // 2) Stage 2 Explicit Warning Defiance -> Stage 3 Lethal Outcome
+  if (tension.stage >= 2 && tension.explicit_warning_given && !isFleeing && (isCombatOrThreat || isCoercion || isImperativeDemand) && oppTier >= ps.power_tier) {
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'authority_defiance',
+      stage: 3,
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: 'lethal_player_death',
+      fatal_for_player: true,
+      binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5) daha önce açık ölümcül uyarı vermişti. Uyarıyı hiçe sayan hamle karşısında tereddüt etmeden ölümcül darbeyi indirir ve oyuncu karakteri hayatını kaybeder; mucizevi kurtuluş olmaz.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  // 3) Coercion, Humiliation, or Bossy Imperative Demands
+  if (isCoercion || isImperativeDemand) {
+    if (isPointBlankLethal && ps.power_tier >= oppTier && oppTier < 4) {
+      return {
+        turn: turnNum,
+        triggered: true,
+        category: 'coercion_or_demand',
+        stage: Math.max(2, tension.stage),
+        opponent_name: fallbackOppName,
+        opponent_power_tier: oppTier,
+        outcome_verdict: 'reluctant_compliance_under_lethal_threat',
+        fatal_for_player: false,
+        binding_directive: `${fallbackOppName} yalnızca doğrudan boğazına/hayati noktasına dayalı ölümcül silah tehdidi altında olduğu için dişlerini sıkarak, nefret ve öfke dolu bakışlarla en asgari düzeyde boyun eğer; asla istekli veya uysal davranmaz.`,
+        createdAt: new Date().toISOString(),
+      };
+    }
+    const shouldCounterattack = oppRole !== 'civilian' || oppTier >= 3 || stance === 'hostile' || tension.stage >= 1 || isPointBlankLethal;
+    const nextStage = shouldCounterattack ? Math.max(2, tension.stage || 1) : Math.max(1, tension.stage);
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'coercion_or_demand',
+      stage: nextStage,
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: shouldCounterattack ? 'npc_counterattacks' : 'refuses_and_resists',
+      fatal_for_player: false,
+      binding_directive: shouldCounterattack
+        ? `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) bu emir ve aşağılamayı sertçe reddeder; oyuncudan düşük veya yüksek seviyede olmasına bakmaksızın boyun eğmez, silahına/gücüne davranarak oyuncuya karşı saldırıya veya sert fiziksel karşılığa geçer ve açık uyarı verir.`
+        : `${fallbackOppName} kendisinden güçlü olunsa bile doğrudan ölümcül tehdit olmadan bu emri veya aşağılamayı kesinlikle yerine getirmez; inatla reddeder, geri çekilir ve direnir.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  // 4) Non-Consensual Touch / Social Boundary
+  if (isBoundaryTouch) {
+    const counter = oppRole !== 'civilian' || oppTier >= 3 || stance === 'hostile';
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'social_boundary',
+      stage: counter ? Math.max(2, tension.stage || 1) : Math.max(1, tension.stage),
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: counter ? 'npc_counterattacks' : 'refuses_and_resists',
+      fatal_for_player: false,
+      binding_directive: `${fallbackOppName} istenmeyen fiziksel teması anında sertçe iter ve reddeder${counter ? ', silahına/gardına sarılarak oyuncuya fiziksel karşılık verir ve son uyarısını yapar' : ', tokat atar veya öfkeyle geri çekilir'}; asla pasif kalmaz.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  // 5) Severe Injury Physical Strain
+  const hasSevereInjury = ps.injuries.some((i) => i.severity === 'severe' || i.severity === 'critical');
+  if (hasSevereInjury && /\b(run|sprint|jump|climb|fight|leap|dodge)\b|ko[şs]|atla|t[ıi]rman|d[öo]v[üu][şs]|ka[çc]/i.test(userMessage)) {
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'injury_strain',
+      stage: tension.stage,
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: 'fails_severely',
+      fatal_for_player: false,
+      binding_directive: `Oyuncunun ağır yaraları (${ps.injuries.map((i) => i.part).join(', ')}) bu fiziksel hamleyi engeller; acı içinde tökezler ve hamle başarısız olur.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  // 6) Tactical Escape or Direct Combat Clash
+  if (isFleeing) {
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'tactical_escape',
+      stage: Math.max(0, tension.stage - 1),
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: 'escape_or_chase',
+      fatal_for_player: false,
+      binding_directive: `Oyuncu geri çekilmeye/kaçmaya çalışır; ${fallbackOppName} (Seviye ${oppTier}/5) baskıyı sürdürür veya takip eder, kaçış ancak zorlu ve gerçekçi bedelle gerçekleşir.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  if (oppTier >= ps.power_tier + 2) {
+    const fatalNow = tension.stage >= 2;
+    return {
+      turn: turnNum,
+      triggered: true,
+      category: 'combat_clash',
+      stage: fatalNow ? 3 : 2,
+      opponent_name: fallbackOppName,
+      opponent_power_tier: oppTier,
+      outcome_verdict: fatalNow ? 'lethal_player_death' : 'fails_severely',
+      fatal_for_player: fatalNow,
+      binding_directive: fatalNow
+        ? `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç farkıyla ölümcül darbeyi indirir ve oyuncu karakteri hayatını kaybeder.`
+        : `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç ve deneyim farkıyla oyuncunun saldırısını kolayca boşa çıkarır, sert bir karşı darbeyle oyuncuyu yaralar ve ölümcül son uyarısını verir.`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    turn: turnNum,
+    triggered: true,
+    category: 'combat_clash',
+    stage: Math.max(2, tension.stage || 1),
+    opponent_name: fallbackOppName,
+    opponent_power_tier: oppTier,
+    outcome_verdict: ps.power_tier > oppTier ? 'partial_or_blocked' : 'npc_counterattacks',
+    fatal_for_player: false,
+    binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) saldırı karşısında pasif kalmaz; gardını alır, hamleyi savuşturup tehlikeli şekilde karşılık verir ve çatışma tırmanır.`,
+    createdAt: new Date().toISOString(),
+  };
 }
 
 function buildRefereeDepth0Block(decision, userLabel = 'Player') {
@@ -3736,16 +3947,8 @@ async function assessCharacterPowerWithReferee(cfg, subject = {}, context = {}) 
     };
   }
 
-  let modelId = '';
-  try {
-    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
-    if (mr.ok) {
-      const mList = (await mr.json())?.data || [];
-      const loaded = mList.filter((m) => m.state === 'loaded' && !isVlmModel(m));
-      const chosen = loaded[0] || mList.find((m) => !isVlmModel(m)) || mList[0];
-      if (chosen?.id) modelId = chosen.id;
-    }
-  } catch {}
+  const lmResolved = await resolveTargetLmStudioModel(cfg, { pruneExtras: true });
+  const modelId = lmResolved.modelId;
 
   const sysPrompt =
     'Universal Lore-Agnostic RPG Power Calibration Referee. Analyze the character lore, qualifications (vasıfları), training, weapons/gear, and universe rules to assign an objective starting Power Tier (1-5), combat_role, concise Turkish power_basis (max 10 words), and 1-4 realistic initial_skills. /no_think\n' +
@@ -4141,6 +4344,9 @@ async function reloadLmStudioOnGpu(cfg, opts = {}) {
   }
   const alreadyLoaded = await collectLmStudioLoadedModels(cfg);
   if (alreadyLoaded.length > 0 && !opts.force) {
+    if (alreadyLoaded.length > 1) {
+      await resolveTargetLmStudioModel(cfg, { pruneExtras: true });
+    }
     const health = await inspectLmStudioOffloadHealth(cfg, { phase: 'lm_already_loaded' });
     return { ok: true, skipped: true, reason: 'already_loaded', health };
   }
@@ -5356,19 +5562,8 @@ function stripThinkingBlocks(rawText) {
 }
 
 async function resolveActiveLmModel(cfg, requestedModel) {
-  const cleanReq = String(requestedModel || '').trim();
-  if (cleanReq && cleanReq !== 'local-model' && cleanReq !== 'auto') return cleanReq;
-  const lmBase = String(cfg?.lmStudioUrl || 'http://127.0.0.1:1234').replace(/\/+$/, '');
-  try {
-    const r = await fetchWithTimeout(`${lmBase}/api/v0/models`, {}, 3000);
-    if (r.ok) {
-      const list = (await r.json())?.data || [];
-      const loaded = list.find((m) => m.state === 'loaded' && !isVlmModel(m)) || list.find((m) => m.state === 'loaded');
-      if (loaded?.id) return loaded.id;
-      if (list[0]?.id) return list[0].id;
-    }
-  } catch {}
-  return cfg.lmModel || 'local-model';
+  const resolved = await resolveTargetLmStudioModel(cfg, { requestedModel, pruneExtras: true });
+  return resolved.modelId || cfg?.lmModel || 'local-model';
 }
 
 async function callLmStudioForLore(cfg, messages, { modelName = '', temperature = 0.72, jsonMode = false, timeoutMs = 720000 } = {}) {
@@ -5848,41 +6043,37 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
   seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
 
-  // v7.9.0: Assess newly entered / unassessed characters (Player + NPCs) via Referee BEFORE GPU offload for Krea 2
+  // v8.0.0: 0 ms deterministic power/skill fallback for any character whose power fields were omitted by single-call Pass 2 (ZERO extra LLM calls!)
   const unassessedChars = Object.values(nextReg.characters || {})
-    .filter((c) => c && !c.power_assessed_by_referee && !c.power_locked && !isPlaceholderPersonaName(c.name) && c.status !== 'offscreen')
-    .sort((a, bChar) => (a.is_player === bChar.is_player ? 0 : a.is_player ? -1 : 1))
-    .slice(0, 2);
-  if (unassessedChars.length > 0) {
-    onProgress('referee', `Hakem karakter güç analizi yapıyor (${unassessedChars.map((c) => c.name).join(', ')})...`, 0, unassessedChars.length);
-    for (const ch of unassessedChars) {
-      const cardMatch = b.characterCard?.name && isSameSeedCharacterName(ch.name, b.characterCard.name);
-      const assessed = await assessCharacterPowerWithReferee(cfg, {
-        ...ch,
-        description: ch.is_player ? (b.userPersona?.description || '') : (cardMatch ? (b.characterCard?.description || '') : (ch.personality || '')),
-      }, {
-        worldLore: nextReg.world?.lore || '',
-        cardText: b.characterCard?.description || '',
-        personaText: ch.is_player ? (b.userPersona?.description || '') : '',
-        storyContext: aiStoryText.slice(0, 600),
-      });
-      if (assessed) {
-        ch.power_tier = assessed.power_tier;
-        ch.combat_role = assessed.combat_role;
-        ch.power_basis = assessed.power_basis;
-        ch.xp_next = getXpThresholdForTier(ch.power_tier);
-        if (assessed.initial_skills?.length && (!ch.skills || !ch.skills.length)) {
-          ch.skills = normalizeSkillsList(assessed.initial_skills);
-        }
-        ch.power_assessed_by_referee = true;
-        if (ch.is_player) {
-          nextReg.player_state.power_tier = ch.power_tier;
-          nextReg.player_state.combat_role = ch.combat_role;
-          nextReg.player_state.power_basis = ch.power_basis;
-          nextReg.player_state.xp_next = ch.xp_next;
-          if (!nextReg.player_state.skills?.length && ch.skills?.length) nextReg.player_state.skills = [...ch.skills];
-          nextReg.player_state.power_assessed_by_referee = true;
-        }
+    .filter((c) => c && !c.power_assessed_by_referee && !c.power_locked && !isPlaceholderPersonaName(c.name) && c.status !== 'offscreen');
+  for (const ch of unassessedChars) {
+    const cardMatch = b.characterCard?.name && isSameSeedCharacterName(ch.name, b.characterCard.name);
+    const assessed = await assessCharacterPowerWithReferee(cfg, {
+      ...ch,
+      description: ch.is_player ? (b.userPersona?.description || '') : (cardMatch ? (b.characterCard?.description || '') : (ch.personality || '')),
+    }, {
+      worldLore: nextReg.world?.lore || '',
+      cardText: b.characterCard?.description || '',
+      personaText: ch.is_player ? (b.userPersona?.description || '') : '',
+      storyContext: aiStoryText.slice(0, 600),
+      skipLlm: true,
+    });
+    if (assessed) {
+      ch.power_tier = assessed.power_tier;
+      ch.combat_role = assessed.combat_role;
+      ch.power_basis = assessed.power_basis;
+      ch.xp_next = getXpThresholdForTier(ch.power_tier);
+      if (assessed.initial_skills?.length && (!ch.skills || !ch.skills.length)) {
+        ch.skills = normalizeSkillsList(assessed.initial_skills);
+      }
+      ch.power_assessed_by_referee = true;
+      if (ch.is_player) {
+        nextReg.player_state.power_tier = ch.power_tier;
+        nextReg.player_state.combat_role = ch.combat_role;
+        nextReg.player_state.power_basis = ch.power_basis;
+        nextReg.player_state.xp_next = ch.xp_next;
+        if (!nextReg.player_state.skills?.length && ch.skills?.length) nextReg.player_state.skills = [...ch.skills];
+        nextReg.player_state.power_assessed_by_referee = true;
       }
     }
   }
@@ -5955,16 +6146,19 @@ async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus
   const cid = String(b.chatId || 'default');
   const ideaText = String(b.idea || b.theme || 'karanlık fantezi').trim() || 'karanlık fantezi';
   onProgress('director', 'Yeni evren ve kadro hazırlanıyor...', 0, 1);
+  const dirLm = await resolveTargetLmStudioModel(cfg, { pruneExtras: true });
+  const dirBody = {
+    temperature: 0.75, max_tokens: 8192,
+    messages: [
+      { role: 'system', content: 'Uncensored Webtoon RPG World Director for Krea 2. Return ONLY valid JSON matching schema. Visual descriptions in crisp natural English; opening.scene in vivid Turkish.' },
+      { role: 'user', content: `Tema: ${ideaText}\nOyuncu: ${b.userName || 'Player'}` },
+    ],
+    response_format: { type: 'json_schema', json_schema: { name: 'director_krea2_v7', strict: true, schema: DIRECTOR_SCHEMA } },
+  };
+  if (dirLm.modelId) dirBody.model = dirLm.modelId;
   const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      temperature: 0.75, max_tokens: 8192,
-      messages: [
-        { role: 'system', content: 'Uncensored Webtoon RPG World Director for Krea 2. Return ONLY valid JSON matching schema. Visual descriptions in crisp natural English; opening.scene in vivid Turkish.' },
-        { role: 'user', content: `Tema: ${ideaText}\nOyuncu: ${b.userName || 'Player'}` },
-      ],
-      response_format: { type: 'json_schema', json_schema: { name: 'director_krea2_v7', strict: true, schema: DIRECTOR_SCHEMA } },
-    }),
+    body: JSON.stringify(dirBody),
   }, 150_000);
   if (!r.ok) throw new Error(`Director LLM hatası (${r.status})`);
   const dir = JSON.parse(extractBalancedJson((await r.json())?.choices?.[0]?.message?.content || '{}'));
@@ -6394,8 +6588,8 @@ const server = http.createServer(async (req, res) => {
       const reg = b.prevSnapshot && typeof b.prevSnapshot === 'object' && Object.keys(b.prevSnapshot.characters || {}).length
         ? normalizeRegistry(b.prevSnapshot, cid)
         : getOrCreateChatRegistry(db, cid);
-      // v7.9.0: Pre-Turn-1 initial Referee power calibration when chat hasn't started yet
-      if (!isPipelineLocked() && b.evaluateReferee && (reg.turn_count || 0) === 0 && !reg.player_state?.power_assessed_by_referee && b.userPersona?.description) {
+      // v8.0.0: 0 ms deterministic Turn-0 initial player power calibration (zero LLM calls in /v1/context-block!)
+      if ((reg.turn_count || 0) === 0 && !reg.player_state?.power_assessed_by_referee && b.userPersona?.description) {
         try {
           const pName = !isPlaceholderPersonaName(b.userPersona?.name)
             ? String(b.userPersona.name).trim()
@@ -6408,6 +6602,7 @@ const server = http.createServer(async (req, res) => {
             worldLore: reg.world?.lore || '',
             cardText: b.characterCard?.description || '',
             personaText: b.userPersona.description || '',
+            skipLlm: true,
           });
           if (assessedPlayer) {
             reg.player_state.power_tier = assessedPlayer.power_tier;
@@ -6427,7 +6622,6 @@ const server = http.createServer(async (req, res) => {
         characterCard: b.characterCard || null,
         userMessage: b.userMessage || '',
       });
-      // Hardcode serial pipeline guard: NEVER wake LM Studio for hybrid referee while ComfyUI or Pass 2 is active!
       if (b.evaluateReferee && isPipelineLocked()) {
         sendJson(res, 200, {
           ok: true,
@@ -6449,15 +6643,13 @@ const server = http.createServer(async (req, res) => {
       if (b.evaluateReferee) {
         const gate = shouldTriggerHybridReferee(reg, b.userMessage || '', db.config);
         if (gate.trigger) {
-          refereeDecision = await runSerializedComfyJob(async () => {
-            updateJobStatus('referee', 'Hibrit tehdit hakemi sahneyi değerlendiriyor...', 0, 1);
-            return runHybridThreatReferee(db.config, reg, {
-              userMessage: b.userMessage || '',
-              userName: b.userName,
-              userPersona: b.userPersona,
-              characterCard: b.characterCard,
-              recentMessages: b.recentMessages,
-            });
+          // v8.0.0: 0 ms deterministic rule engine — runs immediately without LLM or GPU lock!
+          refereeDecision = await runHybridThreatReferee(db.config, reg, {
+            userMessage: b.userMessage || '',
+            userName: b.userName,
+            userPersona: b.userPersona,
+            characterCard: b.characterCard,
+            recentMessages: b.recentMessages,
           });
           if (refereeDecision) {
             const userLabel = !isPlaceholderPersonaName(b.userPersona?.name)
@@ -7443,7 +7635,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      // v7.9.0: Referee analyzes character lore, vasıfları, and world rules to assign initial Power Tier & Skills
+      // v8.0.0: Single-call character card generation already includes initial_power_tier/skills; run 0 ms deterministic validation/fallback (skipLlm: true)
       if (cardMode !== 'narrator') {
         try {
           const worldEntriesBrief = entries.slice(0, 6).map((e) => `${e.comment || ''}: ${normTxt(e.content || '').slice(0, 180)}`).join(' | ');
@@ -7456,18 +7648,23 @@ const server = http.createServer(async (req, res) => {
               personality: draft.personality,
               base_tags: draft.visual_base_tags,
               wear: draft.initial_wear_pieces,
+              power_tier: draft.initial_power_tier,
+              combat_role: draft.initial_combat_role,
+              power_basis: draft.initial_power_basis,
             },
             {
               worldLore: `${continuityAnchor}\n${worldEntriesBrief}`.trim(),
               cardText: `${draft.scenario || ''}\n${characterConcept || ''}`,
-              skipLlm: Boolean(b.deterministic),
+              skipLlm: true,
             }
           );
           if (assessed) {
             draft.initial_power_tier = assessed.power_tier;
             draft.initial_combat_role = assessed.combat_role;
-            draft.initial_power_basis = assessed.power_basis;
-            draft.initial_skills = assessed.initial_skills;
+            draft.initial_power_basis = draft.initial_power_basis || assessed.power_basis;
+            if (!Array.isArray(draft.initial_skills) || !draft.initial_skills.length) {
+              draft.initial_skills = assessed.initial_skills;
+            }
           }
         } catch {}
       }

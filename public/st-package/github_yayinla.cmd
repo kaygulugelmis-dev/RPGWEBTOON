@@ -79,7 +79,7 @@ git branch -M main >nul 2>&1
 git remote remove origin >nul 2>&1
 git remote add origin "%FULL_URL%"
 
-set "PKG_VER=7.9.0"
+set "PKG_VER=8.0.0"
 for /f "delims=" %%V in ('node -e "try{const v=JSON.parse(require('fs').readFileSync('version.json','utf8')).version;if(v)console.log(v);}catch{}" 2^>nul') do set "PKG_VER=%%V"
 
 git add -A

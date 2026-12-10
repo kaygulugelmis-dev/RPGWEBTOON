@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.9.0',
+      'Pass 2 v8.0.0',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,7 +996,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.9.0 (Hakem Guc Analizi + Zorlayici XP Bari + NSFW LoRA Denetim) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v8.0.0 (Konsolide Tek-Pass2 + 0ms Kural Hakem + Coklu Model 400 Fix) — Hizli Baslangic',
       '==============================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -1014,10 +1014,10 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.9.0) — Hakem Guc Analizi, Zorlayici XP Bari & NSFW LoRA Denetim:',
-      '   - Lore-Analizli Baslangic Guc Seviyesi: Yeni karakter kartlarinda ve hikayeye giren tum karakterlerde Hakem lore/vasif analiziyle Tier 1-5 guc seviyesi ve baslangic yetenekleri belirler (savascilar Tier 3+).',
-      '   - Zorlayici XP & Yetenek Bari (Oyuncu + Yan Karakterler): Egitim ve gercek catismada Sidecar Kasa/Hafiza uzerinden izlenen tecrube bari dolar (100/250/600/1200 esikleri, hizli egitim hilelerine Hakem reddi).',
-      '   - NSFW LoRA Denetim & Tutarlilik: Launcher Hata Ayiklama ve Kanit Paketi artik aktif/atlanan tum LoRA\'lari (loraAudit) gosterir; yari soyunuk/aksesuarli sahnelerde body_ref + CLIP=0 (LoraLoaderModelOnly) ile tutarli cizim saglanir.',
+      '4) YENI (v8.0.0) — Konsolide Tek-Pass2 Mimarisi, 0ms Kural Hakem & Coklu Model 400 Duzeltmesi:',
+      '   - LM Studio HTTP 400 (Multiple models are loaded) Duzeltmesi: Her LLM cagrisinda model kimligi acikca gonderilir ve fazlalik yuklu model ornekleri otomatik bosaltilir.',
+      '   - 0ms Kural Motoru Hakem: Mesaj oncesi tehdit, zorlama, savasci Seviye 3+ tabani ve egitim hilesi hakemi LLM cagirmadan aninda (<1ms) karar uretir.',
+      '   - Tek Pass 2 Cagrisi & Tek Unload-Reload Dongusu: Karakter guc seviyesi, baslangic yetenekleri ve XP analizi tek Pass 2 cagrisinda birlestirildi; VLM QC varsayilan kapali tutularak tur basina yalnizca tek unload-reload yapilir.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1028,7 +1028,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.9.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v8.0.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1055,14 +1055,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.9.0';
+      let pkgVersion = '8.0.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.9.0
+        // default 8.0.0
       }
 
       const defaultSummary = pkgNotes
