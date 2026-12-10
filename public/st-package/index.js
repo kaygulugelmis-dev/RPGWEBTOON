@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.5.1';
+let sidecarVersion = '7.5.2';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;

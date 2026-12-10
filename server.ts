@@ -75,12 +75,29 @@ function readServerLoreDb(): ServerLoreDb {
   try {
     const parsed = JSON.parse(fs.readFileSync(LORE_DB_PATH, 'utf8')) as Partial<ServerLoreDb>;
     const guides = Array.isArray(parsed.guides) && parsed.guides.length ? parsed.guides : [defGuide];
-    if (!guides.some((g) => g.id === defGuide.id)) guides.unshift(defGuide);
-    return {
+    let upgradedDefault = false;
+    const defIdx = guides.findIndex((g) => g.id === defGuide.id);
+    if (defIdx === -1) {
+      guides.unshift(defGuide);
+      upgradedDefault = true;
+    } else {
+      const existingText = String(guides[defIdx]?.systemPrompt || '');
+      const hasLegacyHeroSchema = /ANA KARAKTERLERİN KLİNİK PSİKOLOJİSİ|Sinematik Açılış Sahnesi Kurgusu|Omnibus Lore Bible/i.test(existingText);
+      const hasWorldOnlySchema = /Saf Dünya Mimarisi|Saf Evren/i.test(String(guides[defIdx]?.name || '') + '\n' + existingText);
+      if (hasLegacyHeroSchema || !hasWorldOnlySchema) {
+        guides[defIdx] = { ...guides[defIdx], ...defGuide };
+        upgradedDefault = true;
+      }
+    }
+    const result: ServerLoreDb = {
       guides,
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       library: Array.isArray(parsed.library) ? parsed.library : [],
     };
+    if (upgradedDefault) {
+      saveServerLoreDb(result);
+    }
+    return result;
   } catch {
     return { guides: [defGuide], projects: [], library: [] };
   }
@@ -113,12 +130,40 @@ function stripLoreThinking(raw: string): string {
     .trim();
 }
 
+async function resolveServerActiveLmModel(baseUrl: string, requestedModel?: string): Promise<string> {
+  const cleanReq = String(requestedModel || '').trim();
+  if (cleanReq && cleanReq !== 'local-model' && cleanReq !== 'auto') return cleanReq;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const r = await fetch(`${baseUrl}/api/v0/models`, { signal: ctrl.signal });
+      if (r.ok) {
+        const data = (await r.json()) as { data?: Array<{ id?: string; state?: string; type?: string }> };
+        const list = Array.isArray(data?.data) ? data.data : [];
+        const isVlm = (m: { id?: string; type?: string }) =>
+          String(m?.type || '').toLowerCase() === 'vlm' || /(-vl-|qwen\d*vl|vision|llava|pixtral|minicpm-v)/i.test(String(m?.id || ''));
+        const loaded = list.find((m) => m.state === 'loaded' && !isVlm(m)) || list.find((m) => m.state === 'loaded');
+        if (loaded?.id) return loaded.id;
+        if (list[0]?.id) return list[0].id;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // ignore probe errors
+  }
+  return 'local-model';
+}
+
 async function runLoreLlm(params: {
   engine: 'lmstudio' | 'gemini';
   modelName?: string;
   lmStudioUrl: string;
   messages: Array<{ role: 'system' | 'user'; content: string }>;
   jsonMode?: boolean;
+  temperature?: number;
+  timeoutMs?: number;
 }): Promise<{ text: string; model: string }> {
   if (params.engine === 'gemini') {
     const ai = getServerGeminiClient();
@@ -143,9 +188,9 @@ async function runLoreLlm(params: {
 
   // Local LM Studio
   const baseUrl = String(params.lmStudioUrl || 'http://127.0.0.1:1234').replace(/\/+$/, '');
-  const model = String(params.modelName || 'local-model').trim() || 'local-model';
+  const model = await resolveServerActiveLmModel(baseUrl, params.modelName);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 720000);
+  const timer = setTimeout(() => ctrl.abort(), Math.max(15000, Number(params.timeoutMs) || 720000));
   try {
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -153,7 +198,7 @@ async function runLoreLlm(params: {
       body: JSON.stringify({
         model,
         messages: params.messages,
-        temperature: params.jsonMode ? 0.35 : 0.75,
+        temperature: typeof params.temperature === 'number' ? params.temperature : (params.jsonMode ? 0.35 : 0.75),
         stream: false,
       }),
       signal: ctrl.signal,
@@ -775,7 +820,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.1',
+      'Pass 2 v7.5.2',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -950,8 +995,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.1 (Krea 2 + Lore + ST Karakter Karti & RTX Hiz) — Hizli Baslangic',
-      '==================================================================================================',
+      'Webtoon RPG Orkestrator v7.5.2 (Krea 2 + Saf Evren Lore + ST Karakter Rol Karti) — Hizli Baslangic',
+      '=======================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -968,12 +1013,12 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.1) — VRAM/RAM Sismeden Krea 2 + Otomatik ST Karakter Karti (.png V2):',
-      '   - Lore Studiyo > "ST Karakter Karti" sekmesinden onaylanan Lorebook\'tan tek tikla Odak Karakter veya RPG Anlatici',
-      '     karti (.png V2) uretin; kart data.extensions.world ile Lorebook\'a baglanir ve dogrudan ST characters/ klasorune yazilir!',
-      '   - Opsiyonel Krea 2 kapak portresi + 2 alternatif acilis sahnesi ile SillyTavern\'de karta tiklayip hemen yeni sohbet baslatin.',
-      '   - RTX 5080 kayipsiz hizlandirmalari: FP8 Fast, SageAttention, Lazy Vucut Karti, akilli 16 GB VRAM & Lore hafiza korumasi.',
-      '   - Opsiyonel Gorsel Uretimi (/gorsel), mobil ust-orta bildirimler, arka plan kuyrugu ve Tailscale destegi.',
+      '4) YENI (v7.5.2) — Saf Evren Lore + Evren-Ici Karakter Rol Karti & LM Studio Taslak Onarimi:',
+      '   - Lore Uretici artik kahraman/olay dayatmadan yalnizca Evreni (cografya, devletler, ekonomi, buyu yasalari,',
+      '     gerilim odaklari, RPG hakem kurallari) uretir.',
+      '   - ST Karakter Karti sekmesinde istege bagli "Karakter Konsepti / Bu Evrendeki Rolu" alanina fikrinizi yazarak',
+      '     secili evrenin icine uygun karakter ve rol tasiyan V2 .PNG karti uretebilirsiniz (extensions.world ile baglanir).',
+      '   - LM Studio ile kart taslagi uretirken ortaya cikan baglanti/ayristirma hatalari tamamen giderildi.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -984,7 +1029,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.1-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.2-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1011,14 +1056,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.1';
+      let pkgVersion = '7.5.2';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.1
+        // default 7.5.2
       }
 
       const defaultSummary = pkgNotes
@@ -1641,24 +1686,28 @@ async function startServer() {
         : null;
       const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProj?.seedPrompt || '').trim();
       const continuityAnchor = String(b.continuityAnchor || linkedProj?.continuityAnchor || '').trim();
+      const characterConcept = String(b.characterConcept || '').trim();
       const cardMode: CharacterCardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
       const language = String(b.language || linkedProj?.language || 'Türkçe').trim();
       const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
       const modelName = String(b.modelName || b.model || '').trim();
 
-      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode });
+      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode, characterConcept });
       let draft = fallbackDraft;
       let usedLlm = false;
       let warning = '';
 
       if (!b.deterministic) {
         try {
-          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language });
+          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language, characterConcept });
           const result = await runLoreLlm({
             engine,
             modelName,
             lmStudioUrl: db.config.lmStudioUrl,
             messages: msgs,
+            jsonMode: engine === 'gemini',
+            temperature: 0.72,
+            timeoutMs: 360000,
           });
           draft = parseCharacterCardLlmJson(result.text, fallbackDraft);
           draft.cardMode = cardMode;

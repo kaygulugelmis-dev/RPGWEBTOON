@@ -1,8 +1,8 @@
 {
-  "version": "7.5.1",
+  "version": "7.5.2",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.5.1 (Kritik VRAM/RAM Şişmesi & Yavaşlama Düzeltmesi): 1) ComfyUI tur sonu temizliğinde free_memory: true geri getirildi ve LM Studio/ComfyUI boşaltma sonrası gerçek VRAM serbest kalma doğrulaması eklendi — paylaşılan GPU belleği (Shared Memory) ve RAM/SSD şişmesi tamamen engellendi. 2) Launcher artık --cache-lru bayrağı eklemiyor, mevcut .bat dosyasındaki --cache-lru bayraklarını tek tıkla otomatik temizliyor. 3) 16 GB GPU'da scaled FP8 (krea2_turbo_fp8_scaled) ile çakışan fp8_e4m3fn_fast zorlaması kaldırılıp varsayılan default hassasiyetine alındı. 4) Sidecar Hız sekmesine canlı VRAM/RAM göstergesi ve tek tıkla 'VRAM & RAM Temizle' butonu eklendi."
+  "notes": "v7.5.2 (Saf Evren Lore Mimarisi + Evren-İçi Karakter Rol Kartı & LM Studio Taslak Onarımı): 1) Lore Üretici (10 Kısım · 50 Madde Master Anayasa) artık kahraman veya açılış hikayesi dayatmadan yalnızca saf evreni (coğrafya, devletler, ekonomi, büyü/teknoloji yasaları, kurumlar ve gerilim odakları) üretir. 2) ST Karakter Kartı sekmesine isteğe bağlı 'Karakter Konsepti / Bu Evrendeki Rolü' alanı eklendi — seçili evrenin içine uygun karakter ve rol tanımlanır. 3) 'LLM ile kart taslağı üret' butonunda 'LM studio erişilemedi' hatasına yol açan Sidecar çağrı/JSON ayrıştırma hataları (callLmStudioForLore & stripThinkingAndFences) tamamen giderildi."
 }

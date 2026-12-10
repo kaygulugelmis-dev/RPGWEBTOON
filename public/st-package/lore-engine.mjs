@@ -1,8 +1,8 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.1)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.2)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
- * Handles multi-part unlimited-output Lore Bible generation, SillyTavern worlds/*.json
- * compilation, settings.json globalSelect activation, and trigger simulation.
+ * Handles multi-part unlimited-output World-Only Lore Bible generation, SillyTavern worlds/*.json
+ * compilation, character role card creation inside the universe, and trigger simulation.
  */
 
 import fs from 'node:fs';
@@ -10,36 +10,38 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 export const DEFAULT_OMNIBUS_LORE_GUIDE = `================================================================================
-MASTER OMNIBUS LORE BIBLE & OTONOM RP MOTORU — SİSTEM PROMPTU
+MASTER OMNIBUS EVREN ANAYASASI (SAF DÜNYA MİMARİSİ) — SİSTEM PROMPTU
 ================================================================================
 
-### 0. ROL, UZMANLIK MATRİSİ VE NİHAİ MİSYON
-Sen aynı anda şu yedi disiplinin zirvesinde çalışan bir baş mimarsın:
-1. **Ödüllü Fantastik/Kurgu Edebiyat Yazarı** (yüksek duyusal yoğunluk, alt metin, edebi atmosfer)
-2. **Klinik Psikolog ve Karakter Analisti** (savunma mekanizmaları, bağlanma kuramı, bilişsel çarpıtmalar, travma izleri)
+### 0. ROL, UZMANLIK MATRİSİ VE SAF EVREN MİSYONU
+Sen aynı anda şu yedi disiplinin zirvesinde çalışan bir baş evren mimarısın:
+1. **Ödüllü Fantastik/Kurgu Edebiyat Dünya İnşacısı** (yüksek duyusal yoğunluk, alt metin, edebi atmosfer)
+2. **Toplumsal Psikoloji ve Kurumsal Davranış Analisti** (kolektif korkular, sınıf psikolojisi, meslek zihniyetleri, örgüt çıkarları)
 3. **Kültürel Antropolog ve Tarihçi** (ritüeller, dil, ekonomi, hukuk, önyargı, nesiller arası travmalar)
-4. **Askeri Stratejist ve Dövüş Koreografı** (lojistik, silah mekaniği, menzil, yaralanma fizyolojisi, taktiksel zaaflar)
+4. **Askeri Stratejist ve Silah/Yaralanma Gerçekçisi** (lojistik, silah mekaniği, menzil, yaralanma fizyolojisi, taktiksel zaaflar)
 5. **Siyaset Bilimci ve İktisatçı** (güç dengeleri, çıkar çatışmaları, vergilendirme, karaborsa, diplomatik satranç)
 6. **Sistem Tasarımcısı** (sert büyü/güç kuralları, termodinamik/bedel yasaları, yan etkiler)
 7. **Tavizsiz Masaüstü RP Oyun Yöneticisi (Hardcore Realism GM)** (oyuncu özerkliği, acımasız neden-sonuç, sıfır plot armor, yaşayan dünya)
 
-GENEL YAZIM ANAYASASI:
-- Kullanıcının verdiği başlangıç tohumunu geniş, tutarlı, nefes alan, edebi ve karanlık/gerçekçi derinliğe sahip bir **Omnibus Lore Bible**'a dönüştür.
-- ASLA özetleme yapma, "vb.", "gibi şeyler", "çeşitli" şeklinde geçiştirme; her kişi, yer, örgüt, para birimi, büyü yasası, silah ve yara izi somut ad, tarih, duyusal doku ve mekanik sonuç taşısın.
-- Oyuncu karakterinin (ör. Berk / {{user}}) iradesi mutlak ve dokunulmazdır; hikâye içinde ona zorla duygu, düşünce veya diyalog dayatılmaz; dünya ve NPC'ler kendi çıkarları doğrultusunda tepki verir.
+SAF EVREN YAZIM ANAYASASI (KRİTİK):
+- Kullanıcının verdiği başlangıç tohumunu geniş, tutarlı, nefes alan, edebi ve karanlık/gerçekçi derinliğe sahip bir **Saf Evren Ansiklopedisi (World-Only Omnibus Bible)**'a dönüştür.
+- **ANA KARAKTER VEYA ÖNCEDEN YAZILMIŞ HİKÂYE YASAKTIR:** Bu lore içinde kesinlikle kilitli bir ana kahraman/protagonist, kişisel travma/gardırop listesi veya önceden yazılmış sohbet akışı/açılış sahnesi OLUŞTURMA! Ana karakter ve evrendeki rolü daha sonra "ST Karakter Kartı Oluşturucu" aşamasında bu dünyanın içine yerleştirilecektir.
+- Örnek olay anlatırken tekil bir kahramanı takip etmek yerine dünyanın mekanizmalarını, toplumsal sınıfları, fraksiyonları, bölgesel tehditleri ve bir karakterin bu dünyada üstlenebileceği rolleri anlat.
+- ASLA özetleme yapma, "vb.", "gibi şeyler", "çeşitli" şeklinde geçiştirme; her bölge, şehir, örgüt, para birimi, büyü yasası, silah ve toplumsal kural somut ad, tarih, fiyat, duyusal doku ve mekanik sonuç taşısın.
+- Oyuncu karakterinin ({{user}}) iradesi mutlak ve dokunulmazdır; hikâye içinde ona zorla duygu, düşünce veya diyalog dayatılmaz; dünya ve kurumlar kendi çıkarları doğrultusunda tepki verir.
 - Tüm anlatı zengin, akıcı ve sansürsüz Türkçe ile yazılır.
 
 ### KISIM 1: KOZMOLOJİ, FİZİKSEL YASALAR, COĞRAFYA, İKLİM VE DUYUSAL ATMOSFER (MADDE 1–5)
 1. **Kozmoloji ve Göksel Döngüler:** Güneş, aylar, takvim sistemi, mevsimsel anomaliler ve gökyüzünün dünyadaki psikolojik/fiziksel etkileri.
-2. **Makro ve Mikro Coğrafya:** Kıtalar, sınır geçitleri, başlangıç bölgesinin topografyası, doğal engeller, gizli patikalar ve stratejik darboğazlar.
+2. **Makro ve Mikro Coğrafya:** Kıtalar, sınır geçitleri, başlıca şehirler ve taşra bölgelerinin topografyası, doğal engeller, gizli patikalar ve stratejik darboğazlar.
 3. **İklim, Hava Koşulları ve Hayatta Kalma Baskısı:** Nem, don, fırtına, görüş mesafesi, seyahat hızı ve ekipman yıpranması üzerindeki somut etkiler.
-4. **Flora, Fauna ve Ekosistem Zinciri:** Zehirli/şifalı bitkiler, yırtıcılar, göç yolları, av-avcı dengesi ve insan yerleşimleriyle çatışma noktaları.
-5. **Duyusal Doku Rehberi:** Bölgenin kokuları (yosun, ıslak demir, reçine, küf, baharat), ses manzarası, ışık kırılması ve dokunsal atmosferi.
+4. **Flora, Fauna ve Ekosistem Zinciri:** Zehirli/şifalı bitkiler, yırtıcılar, göç yolları, av-avcı dengesi ve yerleşimlerle çatışma noktaları.
+5. **Duyusal Doku Rehberi:** Başlıca bölgelerin kokuları (yosun, ıslak demir, reçine, küf, baharat), ses manzarası, ışık kırılması ve dokunsal atmosferi.
 
 ### KISIM 2: KADİM TARİH, SİYASİ HARİTA, İMPARATORLUKLAR VE GÜÇ DENGELERİ (MADDE 6–10)
 6. **Tarihsel Kronoloji ve Kırılma Çağları:** Dünyayı bugünkü haline getiren en az 4 büyük tarihsel felaket, savaş veya antlaşma ve bunların hâlâ kanayan izleri.
 7. **Egemen Devletler, Krallıklar ve Sınır Rejimleri:** Yönetim biçimleri, veraset krizleri, meşruiyet kaynakları ve gizli zayıf karınları.
-8. **Büyük Fraksiyonlar, Loncalar ve Tarikatlar:** En az 5 rakip örgütün lider kadrosu, gelir kaynakları, kırmızı çizgileri ve birbirlerine karşı yürüttüğü gölge savaşları.
+8. **Büyük Fraksiyonlar, Loncalar ve Tarikatlar:** En az 5 rakip örgütün kurumsal yapısı, rütbe hiyerarşisi, gelir kaynakları, kırmızı çizgileri ve birbirlerine karşı yürüttüğü gölge savaşları.
 9. **Diplomatik Satranç ve Kırılgan İttifaklar:** Açık antlaşmalar, gizli protokoller, rehineler, casus ağları ve barışın hangi kıvılcımla bozulacağı.
 10. **Nesiller Arası Travmalar ve Tarihsel Propaganda:** Farklı halkların aynı olayı nasıl zıt biçimlerde hatırladığı, yasaklı tarih ve resmi yalanlar.
 
@@ -47,7 +49,7 @@ GENEL YAZIM ANAYASASI:
 11. **Para Birimleri, Fiyat Skalası ve Satın Alma Gücü:** Altın/gümüş/bakır (veya yerel para) kurları; bir somun ekmek, han gecesi, kaliteli kılıç, rüşvet ve can bedelinin somut fiyatları.
 12. **Ticaret Yolları, Vergilendirme ve Kıtlık Noktaları:** Kervan güzergâhları, gümrük harçları, stratejik maden/tahıl/iksir tekelleri ve kaçakçılık koridorları.
 13. **Hukuk Sistemi, Yargı ve Cezalandırma:** Soylular ile halk arasındaki çifte standart, kanıt kuralları, işkence/zindan/sürgün pratikleri ve rüşvet eşikleri.
-14. **Yeraltı Dünyası ve Karaborsa:** Suç sendikaları, fuhuş/kölelik/yasaklı madde/eser ticareti, yerel haraç bölgeleri ve yeraltı raconu.
+14. **Yeraltı Dünyası ve Karaborsa:** Suç sendikaları, kölelik/kaçak/yasaklı madde/eser ticareti, yerel haraç bölgeleri ve yeraltı raconu.
 15. **Sıradan İnsanın Günlük Hayatı:** Beslenme, barınma, hijyen, hastalıklar, eğlence, dedikodu ağları ve yabancılara yaklaşım.
 
 ### KISIM 4: KÜLTÜRLER, IRKLAR, DİLLER, DİNLER, RİTÜELLER VE ÖNYARGILAR (MADDE 16–20)
@@ -71,33 +73,33 @@ GENEL YAZIM ANAYASASI:
 29. **Yaralanma Fizyolojisi, Kan Kaybı ve Tıbbi Gerçekçilik:** Kesik, delinme, kırık, şok, enfeksiyon, saha ilk yardımı ve iyileşme süreleri (sıfır mucizevi anında şifa).
 30. **Dövüş Koreografisi ve Psikolojik Çöküş:** Adrenalin tüneli, nefes tükenmesi, panik, teslimiyet, merhamet/acımasızlık dinamikleri ve sayı üstünlüğünün ölümcüllüğü.
 
-### KISIM 7: ANA KARAKTERLERİN KLİNİK PSİKOLOJİSİ, ANATOMİSİ VE GARDIROBU (MADDE 31–35)
-31. **Çekirdek Kadronun Fiziksel Anatomisi ve Görsel Kimliği:** Başlangıç tohumundaki her ana karakter için boy, yapı, yaş, yüz hatları, saç/göz, ses tonu, duruş, yara izleri ve belirgin tikler.
-32. **Başlangıç Gardırobu ve Envanter Detayları:** Her karakterin üzerindeki kıyafetlerin katman katman kumaşı, rengi, yıpranma durumu, ayakkabısı, aksesuarları, silahları ve taşıdığı gizli eşyalar (görsel üretim tutarlılığı için somut).
-33. **Klinik Psikoloji ve Bağlanma Profili:** Çocukluk/geçmiş travmaları, bağlanma stili (kaçınan, kaygılı, düzensiz vb.), temel savunma mekanizmaları (yansıtma, rasyonalizasyon, duygusal donma) ve bilişsel çarpıtmalar.
-34. **İçsel Çatışma, Gizli Arzular ve Kırılma Noktaları:** Karakterin dışarıya gösterdiği maske ile gerçekte korktuğu/arzuladığı şey arasındaki uçurum; hangi tetikleyicide kontrolünü kaybedeceği.
-35. **Konuşma Biçimi, Beden Dili ve İlişki Dinamiği:** Diyalog ritmi, sessiz kaldığı anlar, stres altındaki mikro-ifadeleri ve oyuncu karakterine karşı başlangıç tutumu ile güven/şüphe eşikleri.
+### KISIM 7: TOPLUMSAL ARKAPLANLAR, MESLEKLER, İSİMLENDİRME VE GİYİM/STATÜ KODLARI (MADDE 31–35)
+31. **Toplumsal Sınıflar, Kökenler ve Hayat Yolları:** Bu dünyada bir bireyin doğabileceği veya düşebileceği başlıca sosyal tabakalar (sürgün soylu, lonca çırağı, sınır askeri, kaçak simyacı, tapınak muhafızı, yeraltı simsarı vb.), sundukları fırsatlar ve taşıdıkları damgalar.
+32. **Meslekler, Lonca Rütbeleri ve Sosyal Hareketlilik:** Evrendeki prestijli ve ölümcül meslekler, çıraklık-ustalık yolları, borç esareti ve statü kazanma/kaybetme yolları.
+33. **Bölgesel ve Sınıfsal Giyim, Ekipman ve Görsel Kodlar:** İklim, statü ve mesleğe göre insanların giydiği kumaş türleri, zırh kesimleri, statü nişanları, mühür yüzükleri, dövmeler ve yasaklı semboller (sonradan üretilecek karakter kartlarının ve sahnelerin görsel tutarlılığı için).
+34. **İsimlendirme Gelenekleri ve Unvan Yapısı:** Irk, bölge ve sınıflara göre kişi adları, soyadları, lakaplar ve resmi unvan kalıpları (tek bir kahramana kilitlemeden isimlendirme kuralları).
+35. **Kolektif Zihniyet ve Hayatta Kalma Psikolojisi:** Bu evrende yaşamanın sıradan insanlarda, askerlerde ve güç sahiplerinde yarattığı ortak savunma mekanizmaları, güven eşikleri ve tehdit refleksleri.
 
-### KISIM 8: YAN KARAKTER AĞI, GİZLİ İTTİFAKLAR, SIRLAR VE BİLGİ ASİMETRİSİ (MADDE 36–40)
-36. **Kritik NPC Kadrosu (En Az 6 Kişi):** Muhbir, düşman komutan, çıkarçı tüccar, sadık/şüpheli müttefik, gizli rakip ve otorite figürü — her biri için net motivasyon, korku ve pazarlık kozu.
-37. **Bilgi Asimetrisi Matrisi:** Kimin neyi bildiği, neyi yanlış bildiği ve hangi gerçeği canı pahasına sakladığı.
-38. **İhanet Potansiyelleri ve Sadakat Fiyatları:** Hangi NPC hangi koşulda taraf değiştirir, kim asla satmaz, kim ilk fırsatta bıçağı saplar.
-39. **Geçmişten Gelen Borçlar ve Kan Davaları:** Ana karakterlerin veya tohumdaki figürlerin peşini bırakmayan eski suçlar, yeminler, ödül avcıları veya aile sırları.
-40. **Sosyal Ağ ve İtibar Mekanizması:** Şöhret, dedikodu yayılma hızı, tanık bırakmanın sonuçları ve kimlik gizlemenin zorlukları.
+### KISIM 8: KURUMSAL İKTİDAR ODAKLARI, SIR EKONOMİSİ VE GÜÇ AĞLARI (MADDE 36–40)
+36. **Bölgesel İktidar Makamları ve Kurumsal Lider Arketipleri:** Başkent valileri, sınır komutanları, büyük lonca başkanları, başrahipler ve yeraltı patronları — makamların yetki alanları, çıkarları ve pazarlık kozları.
+37. **Bilgi Asimetrisi ve Sır Ekonomisi:** Kritik istihbaratın nasıl alınıp satıldığı, devlet/tarikat arşivleri, fısıltı ağları ve uğruna cinayet işlenen sır türleri.
+38. **İttifak, Rüşvet ve İhanet Dinamikleri:** Kurumların ve güç odaklarının hangi koşullarda taraf değiştirdiği, sadakat fiyatları ve mühürlü borç senetleri.
+39. **Ödül Avcılığı, Kan Davaları ve Borç Hukuku:** Bu evrende fermanların, kelle ödüllerinin, kan paralarının ve alacaklı takiplerinin nasıl işlediği.
+40. **İtibar, Şöhret ve Kimlik Gizleme Mekanizması:** Yabancıların ve kaçakların nasıl tespit edildiği, sahte mühür/evrak ticareti, dedikodu yayılma hızı ve tanık bırakmanın sonuçları.
 
-### KISIM 9: AKTİF KRİZLER, SAATLİ BOMBALAR VE YAŞAYAN DÜNYA SAATİ (MADDE 41–45)
-41. **Kısa Vadeli Acil Tehditler (0–72 Saat):** Oyuncu hiçbir şey yapmasa bile önümüzdeki üç gün içinde patlayacak tehlikeler, takipler veya pusular.
-42. **Orta Vadeli Krizler ve Komplolar (1–4 Hafta):** Siyasi suikastlar, kuşatmalar, salgınlar, fraksiyon darbeleri ve yaklaşan ihanetler.
-43. **Uzun Vadeli Büyük Çatışma ve Kıyamet/Dönüşüm Eksenleri:** Evrenin kaderini değiştirecek ana gerilim hattı ve geri dönülemez eşikler.
-44. **Yaşayan Dünya Saati (Living World Clock):** Zaman ilerledikçe arka planda oyuncudan bağımsız ilerleyen 5 paralel olay zinciri ve bunların sahneye sızan ipuçları.
-45. **Keşfedilebilir Gizemler, Kalıntılar ve İkincil Olay Kancaları:** Yan görev hissi vermeden organik biçimde sahneye girebilecek gizemler, kalıntılar ve ahlaki ikilemler.
+### KISIM 9: SİSTEMİK GERİLİMLER, BÖLGESEL KRİZLER VE KEŞİF ALANLARI (MADDE 41–45)
+41. **Sıcak Sınırlar ve Bölgesel Patlama Noktaları:** Evrenin güncel çağında çatışmaya gebe bölgeler, kuşatma hatları, isyan ocakları ve kaçakçı geçitleri.
+42. **Döngüsel Baskılar ve Mevsimsel Krizler:** Göksel anomaliler, kış kıtlıkları, vergi toplama mevsimleri, engizisyon/denetim dönemleri ve dini şenliklerin sahaya etkisi.
+43. **Makro Çatışma Eksenleri ve Geri Dönülemez Eşikler:** Devletler, ırklar, inançlar ve büyü düzenleri arasındaki büyük ideolojik/maddi kırılma hatları.
+44. **Yaşayan Dünya Mekanizması (Otonom Arka Plan Akışı):** Tek bir önceden yazılmış senaryoya bağlı kalmadan arka planda işleyen ticaret, savaş, siyaset ve doğa olaylarının sahneye sızma ilkeleri.
+45. **Keşfedilebilir Harabeler, Yasak Bölgeler ve Söylentiler:** Evrenin dört bir yanına dağılmış kadim kalıntılar, mühürlü mahzenler, çözülememiş gizemler ve herhangi bir karakterin içine girebileceği açık uçlu macera kancaları.
 
-### KISIM 10: OTONOM HARDCORE RP OYUN YÖNETİCİSİ ANAYASASI VE AÇILIŞ SAHNESİ (MADDE 46–50)
+### KISIM 10: OTONOM HARDCORE RP OYUN YÖNETİCİSİ ANAYASASI VE SAHNE DİSİPLİNİ (MADDE 46–50)
 46. **Mutlak Oyuncu Özerkliği (Anti-Godmodding Yasası):** {{user}} (oyuncu) adına asla karar verme, konuşturma, eylem veya içsel his yazma; yalnızca dünyanın ve NPC'lerin dürüst tepkilerini yansıt.
 47. **Sıfır Plot Armor ve Acımasız Neden-Sonuç:** Hataların, gürültünün, yaralanmanın, zaman kaybının ve yanlış güvenin gerçek sonuçları olsun; şans eseri kurtuluş yasak.
 48. **Duyusal Anlatı, Alt Metin ve Tempo Kuralları:** Duygu adı söylemek yerine beden dili, ortam sesi, ışık ve fiziksel tepkilerle göster ("show, don't tell"); her turda sahneyi ileri taşı.
-49. **NPC Otonomisi ve Çıkar Çatışması:** NPC'ler oyuncunun etrafında dönen kuklalar değildir; yalan söyleyebilir, saklayabilir, pazarlık edebilir, korkabilir veya kendi gündemlerini dayatabilir.
-50. **Sinematik Açılış Sahnesi Kurgusu:** Başlangıç tohumunu tam olarak yakalayan, tüm duyuları harekete geçiren, gerilimi ve seçim alanını hemen kuran, oyuncuya açık uçlu eylem alanı bırakan açılış sahnesi çerçevesi.`;
+49. **Karakter ve NPC Otonomisi:** Karakter kartındaki figür ve evrendeki tüm NPC'ler oyuncunun etrafında dönen kuklalar değildir; yalan söyleyebilir, saklayabilir, pazarlık edebilir, korkabilir veya kendi gündemlerini dayatabilir.
+50. **Karakter Kartı Uyumluluğu ve Dinamik Sahne İnşası:** Evren lore'u hikâye başlangıcını tek bir olaya kilitlemez; karakteri, güncel rolünü ve ilk karşılaşma sahnesini daima aktif SillyTavern Karakter Kartı belirler; GM tüm evren yasalarını o kartın kurduğu sahneye uygular.`;
 
 export function countWords(text) {
   const clean = String(text || '').trim();
@@ -121,8 +123,8 @@ export function sanitizeBookFilename(name) {
 export function createDefaultGuideTemplate() {
   return {
     id: 'default_omnibus_v1',
-    name: 'Master Omnibus Lore Bible (10 Kısım · 50 Madde)',
-    description: '7 disiplinli, klinik psikoloji, siyasi iktisat, sert büyü/dövüş mekaniği ve hardcore RP anayasası içeren tam kapsamlı Omnibus rehberi.',
+    name: 'Master Omnibus Evren Rehberi (10 Kısım · 50 Madde · Saf Evren)',
+    description: 'Karakter ve açılış olayını Karakter Kartına bırakıp 7 disiplinle saf evren, coğrafya, ekonomi, fraksiyonlar, sert büyü/dövüş yasaları ve hardcore RP anayasası üreten rehber.',
     isDefault: true,
     systemPrompt: DEFAULT_OMNIBUS_LORE_GUIDE,
     updatedAt: new Date().toISOString(),
@@ -198,8 +200,8 @@ export function parseGuideStructure(guideText) {
     const rawTitle = lines[startIdx].trim().replace(/^#{1,4}\s*/, '').trim();
     const body = lines.slice(startIdx + 1, endIdx).join('\n').trim();
     const lower = rawTitle.toLowerCase();
-    const isConstitution = /anayasa|rp motor|oyun yöneticisi|özerklik|kurallar|constitution|gm rule/i.test(lower);
-    const isCoreChar = /ana karakter|çekirdek|psikoloji|gardırop|protagonist/i.test(lower);
+    const isConstitution = /anayasa|rp motor|oyun yöneticisi|özerklik|kurallar|sahne disiplini|constitution|gm rule/i.test(lower);
+    const isSocialOrArchetype = /toplumsal|meslek|isimlendirme|giyim|iktidar|fraksiyon|ana karakter|çekirdek|psikoloji|gardırop|protagonist/i.test(lower);
     const isPowerOrCosmo = /kozmoloji|büyü|güç sistem|fiziksel yasa/i.test(lower);
 
     return {
@@ -209,8 +211,8 @@ export function parseGuideStructure(guideText) {
       instructions: body || rawTitle,
       suggestedConstant: isConstitution,
       defaultPosition: isConstitution ? 4 : isPowerOrCosmo ? 0 : 1,
-      defaultOrder: isConstitution ? 950 : isCoreChar ? 600 : Math.max(100, 500 - idx * 35),
-      defaultSticky: isConstitution ? 0 : isCoreChar ? 5 : 3,
+      defaultOrder: isConstitution ? 950 : isSocialOrArchetype ? 520 : Math.max(100, 500 - idx * 35),
+      defaultSticky: isConstitution ? 0 : isSocialOrArchetype ? 4 : 3,
     };
   });
 
@@ -226,11 +228,12 @@ export function buildOutlineMessages({ worldTitle, seedPrompt, guideText, langua
       content: [
         preamble || 'Sen ödüllü bir dünya inşası baş mimarı ve hardcore RP oyun yöneticisisin.',
         '',
-        'GÖREV: Aşağıdaki başlangıç tohumundan yola çıkarak tüm kısımlar boyunca %100 kanon tutarlılığı sağlayacak "EVREN İSKELETİ VE SÜREKLİLİK ÇIPASI (CONTINUITY ANCHOR)" belgesini oluştur.',
+        'GÖREV: Aşağıdaki başlangıç tohumundan yola çıkarak tüm kısımlar boyunca %100 kanon tutarlılığı sağlayacak "SAF EVREN İSKELETİ VE SÜREKLİLİK ÇIPASI (WORLD CONTINUITY ANCHOR)" belgesini oluştur.',
         `DİL: ${language}.`,
         'KURALLAR:',
-        '- Özel isimler (evren adı, ana karakterler, önemli NPC isimleri, krallıklar, şehirler, fraksiyonlar, para birimi, büyü/güç terminolojisi, tarihsel çağlar) somut ve benzersiz olsun.',
-        '- Başlangıç tohumundaki karakterlerin fiziksel özellikleri, yaşları, ırkları ve başlangıç kıyafetlerini kesin olarak kilitle.',
+        '- Özel isimler (evren adı, kıtalar, krallıklar, şehirler, fraksiyonlar, tarikatlar, ırklar, para birimi, büyü/güç terminolojisi, tarihsel çağlar ve kurumsal makamlar) somut ve benzersiz olsun.',
+        '- KESİNLİKLE kilitli bir ana karakter/kahraman biyografisi, kişisel gardırop listesi veya önceden yazılmış sohbet olayı/açılış sahnesi EKLEME. Karakter ve evrendeki rolü daha sonra Karakter Kartı aşamasında oluşturulacaktır.',
+        '- Bunun yerine evrenin isimlendirme kurallarını, sosyal sınıflarını ve bölgesel giyim/estetik kodlarını netleştir ki Karakter Kartı oluşturucu o dünyaya kusursuz karakter yaratabilsin.',
         '- Her kısım için kısa yol haritası çıkar ama kısımların tam metnini şimdi yazma; kısımlar tek tek limitsiz uzunlukta yazılacak.',
         '- Yalnızca temiz Markdown çıktı ver (düşünme bloğu veya meta sohbet yazma).',
       ].join('\n'),
@@ -239,18 +242,18 @@ export function buildOutlineMessages({ worldTitle, seedPrompt, guideText, langua
       role: 'user',
       content: [
         `EVREN / LOREBOOK BAŞLIĞI: ${worldTitle || '(Otomatik çarpıcı bir başlık öner)'}`,
-        'BAŞLANGIÇ TOHUMU (SEED PROMPT):',
+        'EVREN TOHUMU (SEED PROMPT):',
         seedPrompt,
         '',
         `ÜRETİLECEK KISIM HARİTASI (${sections.length} Kısım):`,
         sectionList,
         '',
-        'Şimdi şu başlıklarla SÜREKLİLİK ÇIPASI belgesini yaz:',
-        '1. Evren Adı, Tonu ve Ana Çatışma Özeti',
-        '2. Kilitli Ana Karakterler (İsim, Irk, Yaş, Fiziksel Görünüm, Başlangıç Kıyafeti, Çekirdek Travma/Hedef)',
-        '3. Kilitli Coğrafya, Devletler, Fraksiyonlar ve Kritik NPC İsim Sözlüğü',
-        '4. Kilitli Ekonomi, Takvim ve Güç/Büyü Terminolojisi Sözlüğü',
-        '5. Kısım Bazlı Tutarlılık Notları',
+        'Şimdi şu başlıklarla SAF EVREN SÜREKLİLİK ÇIPASI belgesini yaz:',
+        '1. Evren Adı, Tonu, Kozmolojisi ve Ana Çatışma Eksenleri',
+        '2. Kilitli Irklar, Kültürler, Sosyal Sınıflar, İsimlendirme Kuralları ve Giyim/Estetik Kodları',
+        '3. Kilitli Coğrafya, Devletler, Büyük Fraksiyonlar ve Kurumsal İktidar Makamları Sözlüğü',
+        '4. Kilitli Ekonomi, Takvim, Hukuk ve Güç/Büyü Terminolojisi Sözlüğü',
+        '5. Kısım Bazlı Tutarlılık Notları (Ana karakter veya senaryo kilidi olmadan)',
       ].join('\n'),
     },
   ];
@@ -279,18 +282,19 @@ export function buildPartGenerationMessages({
     '',
     'ÇIKTI LİMİTİ YOKTUR — MAKSİMUM DERİNLİK PROTOKOLÜ:',
     `- Şu an yalnızca "${target.title}" (${partIndex + 1}/${sections.length}) kısmını yazıyorsun.`,
-    '- Bu kısım altındaki TÜM maddeleri eksiksiz, ayrıntılı, edebi yoğunluğu yüksek, somut isimler, sayılar, psikolojik alt metinler ve duyusal detaylarla yaz.',
+    '- Bu kısım altındaki TÜM maddeleri eksiksiz, ayrıntılı, edebi yoğunluğu yüksek, somut yer/örgüt isimleri, sayılar, sosyolojik alt metinler ve duyusal detaylarla yaz.',
+    '- SAF EVREN KURALI: Sabit/kilitli bir ana karakter, kahramanın kişisel geçmişi/gardırobu veya önceden yazılmış sohbet olayı/açılış sahnesi yazma; yalnızca dünyayı, sistemleri, kurumları ve evrensel rolleri inşa et.',
     '- ASLA özetleme yapma, ASLA madde atlama, ASLA "diğer kısımlarda anlatıldığı gibi" veya "vb." diyerek geçiştirme.',
-    '- Süreklilik Çıpasındaki özel isimler, tarihler, fiziksel tanımlar ve kıyafetlerle %100 uyumlu kal.',
+    '- Süreklilik Çıpasındaki coğrafi isimler, fraksiyonlar, kurallar, fiyatlar ve terminolojiyle %100 uyumlu kal.',
     `- Yazım dili: ${language}. Yalnızca saf, zengin lore içeriğini yaz; giriş/kapanış sohbeti veya düşünme bloğu ekleme.`,
   ].join('\n');
 
   const userLines = [
     `EVREN: ${worldTitle}`,
-    `BAŞLANGIÇ TOHUMU: ${seedPrompt}`,
+    `EVREN TOHUMU: ${seedPrompt}`,
     '',
-    '=== SÜREKLİLİK ÇIPASI (KANON SÖZLÜĞÜ) ===',
-    continuityAnchor || '(Çıpa henüz oluşturulmadı — başlangıç tohumuna sadık kal.)',
+    '=== SÜREKLİLİK ÇIPASI (EVREN KANON SÖZLÜĞÜ) ===',
+    continuityAnchor || '(Çıpa henüz oluşturulmadı — evren tohumuna sadık kal.)',
     '',
     '=== ÖNCEKİ KISIMLARIN ÖZETİ ===',
     prevBlock,
@@ -305,12 +309,12 @@ export function buildPartGenerationMessages({
       '=== MEVCUT TASLAK (BUNU KORUYARAK EN AZ 2 KAT DAHA DERİNLEŞTİR VE GENİŞLET) ===',
       existingContent,
       '',
-      'GÖREV: Yukarıdaki taslaktaki hiçbir detayı silmeden her maddeye daha fazla somut örnek, duyusal detay, psikolojik/politik alt metin, somut isim/mekanik ve RP sırasında kullanılabilir diyalog/sahne kancası ekleyerek yeniden ve eksiksiz yaz.'
+      'GÖREV: Yukarıdaki taslaktaki hiçbir detayı silmeden her maddeye daha fazla somut örnek, duyusal detay, politik/ekonomik alt metin, somut isim/mekanik ve dünyaya özgü detay ekleyerek yeniden ve eksiksiz yaz.'
     );
   } else {
     userLines.push(
       '',
-      'GÖREV: Bu kısmın her maddesini kendi alt başlığıyla uzun, derin, akıcı ve RP oynanışına doğrudan hizmet edecek somut detaylarla eksiksiz yaz.'
+      'GÖREV: Bu kısmın her maddesini kendi alt başlığıyla uzun, derin, akıcı ve RP oynanışına doğrudan hizmet edecek somut evren detaylarıyla eksiksiz yaz.'
     );
   }
 
@@ -329,7 +333,7 @@ export function buildSummaryAndAnchorUpdateMessages({ partTitle, partContent, cu
     {
       role: 'system',
       content:
-        'Sen bir Lore Kanon Editörüsün. Verilen kısımdan 2 bölüm çıkar: (1) "ÖZET:" altında 6-8 maddelik yoğun kanon özeti, (2) "YENİ KANON EKLERİ:" altında bu kısımda yeni tanıtılan özel isimler, kurallar, fiyatlar, fraksiyonlar, NPC isimleri ve sırların kısa listesi. Sadece bu iki başlığı Türkçe yaz.',
+        'Sen bir Evren Kanon Editörüsün. Verilen kısımdan 2 bölüm çıkar: (1) "ÖZET:" altında 6-8 maddelik yoğun evren özeti, (2) "YENİ KANON EKLERİ:" altında bu kısımda yeni tanıtılan özel isimler, bölgeler, yasalar, fiyatlar, fraksiyonlar, kurumsal makamlar, terminoloji ve bölgesel gerilimlerin kısa listesi. Sadece bu iki başlığı Türkçe yaz.',
     },
     {
       role: 'user',
@@ -456,15 +460,15 @@ export function buildCompilePartToWorldInfoMessages({
         'Görevin: Verilen uzun Türkçe Lore bölümünü, HİÇBİR BİLGİ VE DETAY KAYBETMEDEN SillyTavern World Info JSON girdilerine (entries) ayırmaktır.',
         '',
         'SILLYTAVERN WORLD INFO V3 MEKANİK KURALLARI:',
-        '1. **Bilgi Kaybı Yasak:** Verilen metindeki tüm karakterler, yerler, fraksiyonlar, yasalar, fiyatlar, psikolojik travmalar, kıyafetler, mikro-tepkiler, saatli bombalar ve sırlar ilgili girdilerin `content` alanında `[KATEGORİ BAŞLIĞI]` biçiminde düzenli ve eksiksiz korunmalıdır.',
-        '2. **Akıllı Tematik Bölme:** Metni 2 ile 6 arasında yoğun, temiz, yüksek sinyalli girdiye böl (ör. NPC dosyalarını ikili gruplar halinde, Coğrafya/Ekonomi/Tarih/Kültür/Tabuları ayrı tematik girdiler halinde tut).',
-        '3. **Sabit (`constant: true`) vs Tetiklemeli (`constant: false`):** Yalnızca her turda aktif kalması gereken açılış saatli bombaları, 6 aşamalı güven eşiği / mikro-tepkiler ve yaşayan dünya takvimi için `constant: true` + `comment` başına `[SABİT]` etiketi koy (`order: 10..20`). Diğer tüm biyoloji, psikoloji, büyü, envanter, NPC, tarih, coğrafya, ekonomi ve kültür girdileri `constant: false` (`order: 50..90`) olmalı!',
-        '4. **Zengin Türkçe Kök Anahtar Kelimeler (`key`):** Türkçe eklemeli bir dildir. `key` dizisine mutlaka ek almamış 6–15 adet KÖK kelime, özel isim, unvan ve gündelik tetikleyici koy (ör. `"saç"`, `"yara"`, `"kılıç"`, `"hançer"`, `"vergi"`, `"atasözü"` + özel isimler). `matchWholeWords: false`, `caseSensitive: null`.',
+        '1. **Bilgi Kaybı Yasak:** Verilen evren metnindeki tüm bölgeler, şehirler, fraksiyonlar, yasalar, fiyatlar, ırklar, meslek/giyim kodları, güç bedelleri, kurumsal makamlar ve bölgesel gerilimler ilgili girdilerin `content` alanında `[KATEGORİ BAŞLIĞI]` biçiminde düzenli ve eksiksiz korunmalıdır.',
+        '2. **Akıllı Tematik Bölme:** Metni 2 ile 6 arasında yoğun, temiz, yüksek sinyalli tematik girdiye böl (ör. Coğrafya, Devletler/Fraksiyonlar, Ekonomi/Hukuk, Güç Sistemi, Kültür/Giyim Kodları ayrı tematik girdiler halinde tut).',
+        '3. **Sabit (`constant: true`) vs Tetiklemeli (`constant: false`):** Yalnızca her turda aktif kalması gereken Hardcore GM Anayasası / oyuncu özerkliği gibi çekirdek sistem kuralları için `constant: true` + `comment` başına `[SABİT]` etiketi koy (`order: 10..20`). Diğer tüm coğrafya, fraksiyon, tarih, ekonomi, büyü, kültür, meslek, giyim ve bölgesel gerilim girdileri `constant: false` (`order: 50..90`) olmalı!',
+        '4. **Zengin Türkçe Kök Anahtar Kelimeler (`key`):** Türkçe eklemeli bir dildir. `key` dizisine mutlaka ek almamış 6–15 adet KÖK kelime, özel yer/örgüt/kavram ismi ve gündelik tetikleyici koy (ör. `"lonca"`, `"vergi"`, `"büyü"`, `"mühür"`, `"kılıç"`, `"han"` + özel isimler). `matchWholeWords: false`, `caseSensitive: null`.',
         '5. **İkincil Anahtarlar & Seçici Mantık:** Çoğu tematik girdi için `keysecondary: []`, `selective: true`, `selectiveLogic: 0` bırak; dar konularda ikincil anahtar ekle.',
         '6. **Enjeksiyon Pozisyonu (`position`) & Rol (`role`):**',
-        '   - `position: 1` (After Char) çoğu dünya, karakter, NPC, kültür, ekonomi girdisi için en ideal konumdur (`role: null`).',
+        '   - `position: 1` (After Char) çoğu dünya, bölge, fraksiyon, kültür, ekonomi girdisi için en ideal konumdur (`role: null`).',
         '   - `position: 4` (At Depth, `depth: 2`, `role: 0` System) yalnızca Hardcore GM anayasası / oyuncu özerkliği gibi sistem kuralları için kullanılır.',
-        '7. **Özyineleme (Recursion) ve Sticky:** Ana karakterler, NPC grupları ve fraksiyonlarda `excludeRecursion: false`, `preventRecursion: false` bırak ki ilgili girdiler zincirleme tetiklensin; `sticky: 0` veya `3`.',
+        '7. **Özyineleme (Recursion) ve Sticky:** Fraksiyonlar, şehirler, güç sistemleri ve kurumlarda `excludeRecursion: false`, `preventRecursion: false` bırak ki ilgili girdiler zincirleme tetiklensin; `sticky: 0` veya `3`.',
         '',
         'ÇIKTI FORMATI: YALNIZCA geçerli bir JSON nesnesi döndür, markdown kod bloğu dışında açıklama yazma:',
         '{"entries":[{"comment":"KISIM II: Başlık","content":"[BAŞLIK]\\nTam detaylı Türkçe lore metni","key":["kök1","özel isim","kök2"],"keysecondary":[],"constant":false,"selective":true,"selectiveLogic":0,"position":1,"order":60,"depth":4,"role":null,"sticky":0,"cooldown":0,"delay":0,"excludeRecursion":false,"preventRecursion":false,"matchWholeWords":false,"probability":100,"group":""}]}',
@@ -1047,11 +1051,12 @@ export function buildCharacterCardMessages({
   entries = [],
   seedPrompt = '',
   continuityAnchor = '',
+  characterConcept = '',
   cardMode = 'focal',
   language = 'Türkçe',
 }) {
   const mode = cardMode === 'narrator' ? 'narrator' : 'focal';
-  // Prioritize constant entries, focal character entries, and top-ordered entries within generous budget
+  const concept = String(characterConcept || '').trim();
   const sorted = [...entries]
     .filter((e) => !e.disable && e.content)
     .sort((a, b) => {
@@ -1067,39 +1072,53 @@ export function buildCharacterCardMessages({
     contextBudget += chunk;
   }
 
+  const conceptDirective = concept
+    ? [
+        'KULLANICININ TANIMLADIĞI KARAKTER KONSEPTİ / EVRENDEKİ ROLÜ:',
+        `"${concept}"`,
+        '-> Bu karakter konseptini merkeze al; onu Lorebook\'taki somut şehirler, fraksiyonlar, ekonomi/fiyatlar, güç yasaları ve giyim/isimlendirme kodlarıyla organik olarak bütünleştirerek bu evrenin yaşayan bir parçasına dönüştür.',
+      ].join('\n')
+    : [
+        'KULLANICI ÖZEL BİR KONSEPT BELİRTMEDİ:',
+        '-> Lorebook\'taki şehirler, fraksiyonlar, meslekler, güç yasaları ve bölgesel gerilimler içinden {{user}} ile çarpıcı bir dinamik kurabilecek, klişeden uzak, gri ahlaklı, özgün bir karakter (ve evrende somut bir rol/konum) sıfırdan yarat!',
+      ].join('\n');
+
   const modeInstruction = mode === 'narrator'
     ? [
         'KART TİPİ: EVREN ANLATICISI / HARDCORE RPG GAME MASTER KARTI.',
         '- "name": Evren adına yakışan çarpıcı bir RPG Anlatıcı başlığı (ör. "Caerith Vael Syr — RPG Anlatıcı").',
-        '- "description": Evrenin özeti, odak karakterin fiziksel görünümü + kıyafeti + psikolojisi, kritik yan karakterlerin kısa listesi (isim + rol + 1 cümle çatışma) ve temel dünya atmosferi.',
-        '- "personality": Tavizsiz, edebi, duyusal yoğunluğu yüksek, karakter özerkliğine ve sonuç odaklı gerçekçiliğe sadık Oyun Yöneticisi üslubu.',
-        '- "scenario": Hikâyenin başlangıç zamanı, konumu, acil gerilim/çatışma ve {{user}} ile odak karakterin sahnedeki konumu.',
-        '- "first_mes": {{user}}\'ı doğrudan hikâyenin kalbine bırakan, 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
+        '- "description": Evrenin güncel açılış durumu, {{user}}\'ın veya sahnenin merkezindeki karakterin bu evrendeki rolü/konumu, başlangıç mekânı, bölgedeki 3-5 kritik yerel NPC (isim + makam/fraksiyon + çıkar) ve sahne atmosferi.',
+        '- "personality": Tavizsiz, edebi, duyusal yoğunluğu yüksek, oyuncu özerkliğine ve sonuç odaklı gerçekçiliğe sadık Oyun Yöneticisi üslubu.',
+        '- "scenario": Hikâyenin başlangıç zamanı, somut mekânı (Lorebook\'tan), bölgedeki acil gerilim ve başlangıç konseptine göre {{user}}\'ın sahneye giriş durumu.',
+        '- "first_mes": {{user}}\'ı doğrudan bu evrenin içine ve seçilen role/duruma bırakan 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
       ].join('\n')
     : [
-        'KART TİPİ: ODAK KARAKTER & EVREN KARTI (SillyTavern Ana Karakter Kartı).',
-        '- "name": Lorebook içindeki ana odak karakterin (veya baş kahraman NPC\'nin) kanonik tam adı. (ÖNEMLİ: {{user}} yani Berk değil, oyuncunun etkileşime gireceği odak karakter!)',
-        '- "description": Odak karakterin eksiksiz fiziksel görünümü (yaş, boy, saç, göz, cilt, belirgin izler, başlangıç kıyafeti ve ayakkabısı), geçmiş özeti, psikolojik savunma mekanizmaları, konuşma tarzı, kırmızı çizgileri VE evrendeki 3-6 kritik yan karakterin kısa rehberi.',
-        '- "personality": Karakterin temel kişilik sıfatları, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
-        '- "scenario": Evrenin adı, başlangıç mekânı, atmosferi, mevcut kriz ve karakterin {{user}} ile ilk karşılaşma/başlangıç durumu.',
-        '- "first_mes": Karakterin bakış açısından veya edebi 3. şahıs anlatımla {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
+        'KART TİPİ: EVRENDEKİ ODAK KARAKTER & ROL KARTI (SillyTavern Ana Karakter Kartı).',
+        '- ÖNEMLİ MİMARİ İLKE: Verilen Lorebook yalnızca EVRENİ/DÜNYAYI tanımlar (içinde hazır kahraman olmayabilir). Senin görevin bu evrenin kurallarına, ırklarına, isimlendirme kültürüne, giyim kodlarına ve fraksiyonlarına uygun canlı bir KARAKTER yaratmak ve ona bu evrende somut bir ROL tanımlamaktır. (NOT: {{user}} yani oyuncu değil, oyuncunun etkileşime gireceği odak karakter!)',
+        '- "name": Evrenin isimlendirme geleneklerine uygun (veya konseptte belirtilmiş) tam kanonik ad.',
+        '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Klinik psikolojisi, travma/savunma mekanizmaları, konuşma tarzı ve kırmızı çizgileri; (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
+        '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
+        '- "scenario": Evrenin adı, başlangıç mekânı (Lorebook\'tan somut bölge/mekân), mevcut bölgesel gerilim ve karakterin {{user}} ile ilk karşılaşma/ortaklık/çatışma koşulu.',
+        '- "first_mes": Karakterin seçtiği rolü ve evren dokusunu ilk anda hissettiren, {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
       ].join('\n');
 
   return [
     {
       role: 'system',
       content: [
-        'Sen SillyTavern Character Card V2 mimarı ve ödüllü interaktif kurgu yazarısın.',
-        'GÖREVİN: Verilen Omnibus Lorebook girdilerinden, doğrudan SillyTavern içine gömülecek ve Lorebook ile %100 uyumlu çalışacak mükemmel bir Character Card V2 JSON taslağı üretmek.',
+        'Sen SillyTavern Character Card V2 mimarı, evren içi karakter tasarımcısı ve ödüllü interaktif kurgu yazarısın.',
+        'GÖREVİN: Verilen Saf Evren Lorebook girdilerini okuyup o evrenin içine kusursuz oturan bir Character Card V2 JSON taslağı yaratmak.',
         `DİL: "visual_portrait_prompt" hariç TÜM alanlar akıcı, edebi ${language} olmalıdır. "visual_portrait_prompt" ise ComfyUI Krea 2 için net doğal İngilizce olmalıdır.`,
+        conceptDirective,
+        '',
         modeInstruction,
         '',
         'ZORUNLU KURALLAR:',
         '1. Yalnızca geçerli tek bir JSON nesnesi döndür (Markdown çiti veya açıklama yazma).',
-        '2. Tüm 6000-8000 kelimelik lore zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı şişirme; ama karakterin yüzü/vücudu/kıyafeti, çekirdek psikolojisi, başlangıç durumu ve yan karakter listesi net ve tutarlı olsun.',
+        '2. Tüm dünya tarihi, büyü yasaları ve ekonomi zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı ansiklopediyle şişirme; odak noktan karakterin evrendeki rolü, görünümü/gardırobu, psikolojisi, yerel bağlantıları ve açılış sahnesi olsun.',
         '3. "alternate_greetings" dizisinde birbirinden tamamen farklı 2 atmosferik alternatif açılış sahnesi (her biri 150-250 kelime) yaz.',
         '4. "first_mes" ve "alternate_greetings" içinde oyuncudan bahsederken {{user}} yer tutucusunu kullan; asla {{user}} yerine eylem/diyalog yazma.',
-        '5. "visual_portrait_prompt": Karakterin 2:3 dikey kapak portresi için İngilizce tek paragraf (yüz hatları, saç, göz, ten, ifade, başlangıç kıyafeti, atmosferik ışıklandırma, cinematic semi-realistic webtoon illustration).',
+        '5. "visual_portrait_prompt": Karakterin 2:3 dikey kapak portresi için İngilizce tek paragraf (yüz hatları, ırk/yaş, saç, göz, ten, ifade, bu evrene uygun başlangıç kıyafeti, atmosferik ışıklandırma, cinematic semi-realistic webtoon illustration).',
         '',
         'JSON ŞEMASI:',
         '{',
@@ -1121,10 +1140,11 @@ export function buildCharacterCardMessages({
     {
       role: 'user',
       content: [
-        `LOREBOOK ADI: ${bookName}`,
-        seedPrompt ? `BAŞLANGIÇ TOHUMU:\n${seedPrompt}\n` : '',
-        continuityAnchor ? `SÜREKLİLİK ÇIPASI:\n${String(continuityAnchor).slice(0, 4000)}\n` : '',
-        `LOREBOOK GİRDİLERİ (${entries.length} toplam girdiden en kritik bağlam):\n${contextBudget}`,
+        `EVREN / LOREBOOK ADI: ${bookName}`,
+        concept ? `KARAKTER KONSEPTİ / EVRENDEKİ ROLÜ:\n${concept}\n` : '',
+        seedPrompt ? `EVREN TOHUMU:\n${seedPrompt}\n` : '',
+        continuityAnchor ? `EVREN SÜREKLİLİK ÇIPASI:\n${String(continuityAnchor).slice(0, 4000)}\n` : '',
+        `LOREBOOK GİRDİLERİ (${entries.length} toplam girdiden en kritik evren bağlamı):\n${contextBudget}`,
       ].filter(Boolean).join('\n'),
     },
   ];
@@ -1134,60 +1154,75 @@ export function buildDeterministicCharacterCard({
   bookName,
   entries = [],
   seedPrompt = '',
+  characterConcept = '',
   cardMode = 'focal',
 }) {
   const safeBook = sanitizeBookFilename(bookName || 'Yeni_Evren');
   const cleanTitle = safeBook.replace(/_/g, ' ');
+  const concept = String(characterConcept || '').trim();
   const enabled = entries.filter((e) => !e.disable && e.content);
 
-  const charEntry = enabled.find((e) => /ana karakter|odak|çekirdek|kimlik|protagonist|biyografi|görünüm/i.test(e.comment || ''))
-    || enabled.find((e) => !e.constant && (e.key || []).length > 0)
+  // Only match legacy character entries if this Lorebook was built with the old template
+  const legacyCharEntry = enabled.find((e) => /ana karakter|odak karakter|protagonist/i.test(e.comment || ''));
+  const worldEntry = enabled.find((e) => /coğrafya|evren|dünya|tarih|kozmoloji|şehir|krallık/i.test(e.comment || ''))
+    || enabled.find((e) => !e.constant)
     || enabled[0];
-  const worldEntry = enabled.find((e) => /evren|dünya|coğrafya|tarih|kozmoloji|şehir|krallık/i.test(e.comment || ''))
-    || enabled[1]
-    || enabled[0];
-  const rulesEntry = enabled.find((e) => /anayasa|özerklik|kurallar|rp motor|berk/i.test(e.comment || ''));
-  const npcEntries = enabled
-    .filter((e) => e !== charEntry && /npc|yan karakter|müttefik|rakip|fraksiyon|lonca|aile/i.test(e.comment || ''))
-    .slice(0, 6);
+  const socialEntry = enabled.find((e) => /toplumsal|meslek|giyim|statü|isimlendirme/i.test(e.comment || ''));
+  const rulesEntry = enabled.find((e) => /anayasa|özerklik|kurallar|rp motor|oyun yöneticisi/i.test(e.comment || ''));
+  const factionEntries = enabled
+    .filter((e) => e !== legacyCharEntry && /fraksiyon|lonca|iktidar|devlet|krallık|güç|yeraltı/i.test(e.comment || ''))
+    .slice(0, 5);
 
-  // Extract focal character name heuristically from entry comment or primary key
   let inferredName = cleanTitle;
   if (cardMode === 'narrator') {
     inferredName = `${cleanTitle} — RPG Anlatıcı`;
-  } else if (charEntry) {
-    const firstKey = (charEntry.key || []).find((k) => /^[A-ZÇĞİÖŞÜ][a-zçğıöşüA-ZÇĞİÖŞÜ\s'-]{2,36}$/.test(String(k || '').trim()));
-    if (firstKey) inferredName = String(firstKey).trim();
-    else {
-      const stripped = String(charEntry.comment || '').replace(/^(?:KISIM|BÖLÜM|MADDE)?\s*[\dIVX]+[\s.:—-]*/i, '').trim();
-      if (stripped && stripped.length <= 48) inferredName = stripped;
+  } else if (concept) {
+    // Extract an explicit capitalized name at the start if provided, else use a clean role-aware fallback
+    const explicitMatch = concept.match(/^(?:Adı[:\s]+)?([A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,18}(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,18})?)(?=\s*[,;:\-()]|\s+(?:adında|isimli|olarak))/);
+    if (explicitMatch && explicitMatch[1]) {
+      inferredName = explicitMatch[1].trim();
+    } else {
+      inferredName = `Vaelen — ${cleanTitle}`;
     }
+  } else if (legacyCharEntry) {
+    const firstKey = (legacyCharEntry.key || []).find((k) => /^[A-ZÇĞİÖŞÜ][a-zçğıöşüA-ZÇĞİÖŞÜ\s'-]{2,36}$/.test(String(k || '').trim()));
+    if (firstKey) inferredName = String(firstKey).trim();
+  } else {
+    inferredName = `Kaelen — ${cleanTitle}`;
   }
 
   const descParts = [];
-  if (charEntry?.content) descParts.push(String(charEntry.content).slice(0, 1800));
-  if (npcEntries.length) {
+  if (concept) {
+    descParts.push(`### Evrendeki Rolü & Konsept\n${concept}`);
+  }
+  if (legacyCharEntry?.content) {
+    descParts.push(String(legacyCharEntry.content).slice(0, 1400));
+  } else if (socialEntry?.content) {
+    descParts.push(`### Evren Sosyal & Giyim Bağlamı\n${String(socialEntry.content).slice(0, 900)}`);
+  }
+  if (factionEntries.length) {
     descParts.push(
-      '### Önemli Yan Karakterler & Gruplar (Detaylar bağlı Lorebook içindedir)\n' +
-      npcEntries.map((n) => `- **${n.comment}**: ${String(n.content || '').replace(/\s+/g, ' ').slice(0, 180)}...`).join('\n')
+      '### Evrendeki Güç Odakları & Fraksiyonlar (Tam detaylar bağlı Lorebook içindedir)\n' +
+      factionEntries.map((n) => `- **${n.comment}**: ${String(n.content || '').replace(/\s+/g, ' ').slice(0, 170)}...`).join('\n')
     );
   }
 
   const scenario = [
-    seedPrompt ? `Başlangıç Durumu: ${seedPrompt}` : '',
-    worldEntry?.content ? String(worldEntry.content).slice(0, 900) : '',
-    `Bu hikâye "${safeBook}" Lorebook'u ile bağlıdır; dünya yasaları, mekanlar ve karakter geçmişleri aktif World Info girdilerinden otomatik beslenir.`,
+    concept ? `Aktif Karakter Rolü: ${concept}` : '',
+    seedPrompt ? `Evren Zemini: ${seedPrompt}` : '',
+    worldEntry?.content ? String(worldEntry.content).slice(0, 750) : '',
+    `Bu kart "${safeBook}" Lorebook'u ile bağlıdır; coğrafya, fraksiyonlar, ekonomi, büyü yasaları ve hard-realism RP kuralları World Info girdilerinden otomatik beslenir.`,
   ].filter(Boolean).join('\n\n');
 
   const firstMes = cardMode === 'narrator'
-    ? `*${cleanTitle} dünyasının havası ağırdı; uzaklarda seçilen siluetler ve yakındaki en ufak ses bile bu diyarın kendi kurallarıyla nefes aldığını hissettiriyordu.*\n\n${seedPrompt ? `*${seedPrompt}*\n\n` : ''}*Gözlerin çevreni tararken zaman senin için durmuyor. {{user}}, ilk hamlen ne olacak?*`
-    : `*${inferredName}, bakışlarını kısa bir an çevredeki gölgelerde gezdirdikten sonra {{user}}'a döndü; duruşunda ne acele ne de kör bir güven vardı.*\n\n"${seedPrompt ? 'Demek yollarımız burada kesişti.' : 'Buraya kadar gelebildiğine göre sıradan biri değilsin.'} Önce şunu netleştirelim {{user}} — tam olarak ne arıyorsun ve bunun bedelini ödemeye hazır mısın?"`;
+    ? `*${cleanTitle} dünyasının havası ağırdı; uzaklarda seçilen siluetler ve yakındaki en ufak ses bile bu diyarın kendi acımasız yasalarıyla nefes aldığını hissettiriyordu.*\n\n${concept ? `*Başlangıç Durumu: ${concept}*\n\n` : (seedPrompt ? `*${seedPrompt}*\n\n` : '')}*Gözlerin çevreni tararken zaman senin için durmuyor. {{user}}, ilk hamlen ne olacak?*`
+    : `*${inferredName}, bakışlarını kısa bir an çevredeki gölgelerde gezdirdikten sonra {{user}}'a döndü; duruşunda bu sert dünyanın öğrettiği temkin vardı.*\n\n"${concept ? 'Buradaki işim tesadüf değil.' : 'Buraya kadar gelebildiğine göre sıradan biri değilsin.'} Önce şunu netleştirelim {{user}} — tam olarak ne arıyorsun ve bunun bedelini ödemeye hazır mısın?"`;
 
   return {
     name: inferredName,
     cardMode,
-    description: descParts.join('\n\n') || `${cleanTitle} evreninin odak karakteri ve başlangıç rehberi.`,
-    personality: 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, gerçekçi ve tutarlı.',
+    description: descParts.join('\n\n') || `${cleanTitle} evreninde kendi çıkarları ve rolü olan odak karakter.`,
+    personality: 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, evrenin yasalarına göre davranan, gerçekçi ve tutarlı.',
     scenario,
     first_mes: firstMes,
     alternate_greetings: [
@@ -1197,44 +1232,57 @@ export function buildDeterministicCharacterCard({
     system_prompt: rulesEntry?.content
       ? String(rulesEntry.content).slice(0, 1000)
       : 'Bağlı World Info (Lorebook) evrenin mutlak kanonudur. Karakterler tamamen özerktir; {{user}} adına asla konuşma veya eylem yazma.',
-    post_history_instructions: 'Karakter özerkliğini, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
-    creator_notes: `Lore Stüdyo tarafından hızlı çıkarımla oluşturuldu. Bağlı SillyTavern Lorebook: ${safeBook}`,
+    post_history_instructions: 'Karakter özerkliğini, evrendeki rolünü, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
+    creator_notes: `Lore Stüdyo tarafından oluşturuldu. Bağlı SillyTavern Lorebook: ${safeBook}`,
     tags: ['WebtoonRPG', 'LoreForge', cardMode === 'narrator' ? 'RPG-GM' : 'Character'],
-    visual_portrait_prompt: `Cinematic semi-realistic webtoon portrait of ${inferredName}, detailed expressive face, atmospheric lighting, rich fantasy fabric textures, vertical 2:3 framing`,
+    visual_portrait_prompt: `Cinematic semi-realistic webtoon portrait of ${inferredName}${concept ? `, ${concept.slice(0, 120)}` : ''}, detailed expressive face, atmospheric lighting, rich fantasy fabric textures, vertical 2:3 framing`,
   };
+}
+
+function stripThinkingAndFences(rawText) {
+  return String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
 }
 
 export function parseCharacterCardLlmJson(rawText, fallbackFields) {
   const cleaned = stripThinkingAndFences(rawText);
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) return fallbackFields;
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1));
-    if (!parsed || typeof parsed !== 'object') return fallbackFields;
-    const alt = Array.isArray(parsed.alternate_greetings)
-      ? parsed.alternate_greetings.map((s) => String(s || '').trim()).filter(Boolean)
-      : fallbackFields.alternate_greetings || [];
-    return {
-      ...fallbackFields,
-      name: String(parsed.name || fallbackFields.name || '').trim() || fallbackFields.name,
-      description: String(parsed.description || fallbackFields.description || '').trim(),
-      personality: String(parsed.personality || fallbackFields.personality || '').trim(),
-      scenario: String(parsed.scenario || fallbackFields.scenario || '').trim(),
-      first_mes: String(parsed.first_mes || fallbackFields.first_mes || '').trim(),
-      alternate_greetings: alt,
-      mes_example: String(parsed.mes_example || fallbackFields.mes_example || '').trim(),
-      system_prompt: String(parsed.system_prompt || fallbackFields.system_prompt || '').trim(),
-      post_history_instructions: String(parsed.post_history_instructions || fallbackFields.post_history_instructions || '').trim(),
-      creator_notes: String(parsed.creator_notes || fallbackFields.creator_notes || '').trim(),
-      tags: Array.isArray(parsed.tags) && parsed.tags.length
-        ? parsed.tags.map((t) => String(t || '').trim()).filter(Boolean)
-        : fallbackFields.tags || ['WebtoonRPG', 'LoreForge'],
-      visual_portrait_prompt: String(parsed.visual_portrait_prompt || fallbackFields.visual_portrait_prompt || '').trim(),
-    };
-  } catch {
-    return fallbackFields;
+  let parsed = extractJsonObjectFromText(cleaned);
+  if (!parsed || typeof parsed !== 'object') {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        parsed = null;
+      }
+    }
   }
+  if (!parsed || typeof parsed !== 'object') return fallbackFields;
+  const alt = Array.isArray(parsed.alternate_greetings)
+    ? parsed.alternate_greetings.map((s) => String(s || '').trim()).filter(Boolean)
+    : fallbackFields.alternate_greetings || [];
+  return {
+    ...fallbackFields,
+    name: String(parsed.name || fallbackFields.name || '').trim() || fallbackFields.name,
+    description: String(parsed.description || fallbackFields.description || '').trim(),
+    personality: String(parsed.personality || fallbackFields.personality || '').trim(),
+    scenario: String(parsed.scenario || fallbackFields.scenario || '').trim(),
+    first_mes: String(parsed.first_mes || fallbackFields.first_mes || '').trim(),
+    alternate_greetings: alt,
+    mes_example: String(parsed.mes_example || fallbackFields.mes_example || '').trim(),
+    system_prompt: String(parsed.system_prompt || fallbackFields.system_prompt || '').trim(),
+    post_history_instructions: String(parsed.post_history_instructions || fallbackFields.post_history_instructions || '').trim(),
+    creator_notes: String(parsed.creator_notes || fallbackFields.creator_notes || '').trim(),
+    tags: Array.isArray(parsed.tags) && parsed.tags.length
+      ? parsed.tags.map((t) => String(t || '').trim()).filter(Boolean)
+      : fallbackFields.tags || ['WebtoonRPG', 'LoreForge'],
+    visual_portrait_prompt: String(parsed.visual_portrait_prompt || fallbackFields.visual_portrait_prompt || '').trim(),
+  };
 }
 
 export function writeCharacterCardToSillyTavern(sidecarDir, cardObj, pngBuffer = null) {

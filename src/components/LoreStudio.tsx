@@ -90,6 +90,8 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
   const [cardBookId, setCardBookId] = useState('');
   const [cardMode, setCardMode] = useState<CharacterCardMode>('focal');
   const [cardEngine, setCardEngine] = useState<LoreEngineProvider>('lmstudio');
+  const [cardLmModel, setCardLmModel] = useState('');
+  const [cardConcept, setCardConcept] = useState('');
   const [cardDraft, setCardDraft] = useState<CharacterCardDraft | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
   const [cardGenPortrait, setCardGenPortrait] = useState(false);
@@ -1037,6 +1039,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         entries: book.entries,
         seedPrompt: book.seedPrompt,
         cardMode,
+        characterConcept: cardConcept,
       });
       setCardDraft(fast);
       flash('ok', 'Hızlı karakter kartı taslağı hazır — dilediğiniz alanı düzenleyip kaydedebilirsiniz.');
@@ -1055,14 +1058,16 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
           entries: book.entries,
           seedPrompt: book.seedPrompt,
           cardMode,
+          characterConcept: cardConcept,
           engine: cardEngine,
+          modelName: cardEngine === 'lmstudio' ? cardLmModel : '',
           deterministic: false,
         }),
       });
       const data = await r.json();
       if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
       setCardDraft(data.draft);
-      flash(data.warning ? 'info' : 'ok', data.warning || 'LLM karakter kartı taslağı oluşturuldu!');
+      flash(data.warning ? 'info' : 'ok', data.warning || 'LLM karakter rol kartı taslağı oluşturuldu!');
     } catch (err) {
       flash('err', `Taslak oluşturulamadı: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1404,13 +1409,13 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="lg:col-span-8 space-y-1.5">
                 <label className="block text-xs font-medium text-slate-400">
-                  Başlangıç Cümlesi / Evren Tohumu (Seed Prompt)
+                  Evren Tohumu (Yalnızca Evren · Kahraman veya Açılış Olayı Yazmadan)
                 </label>
                 <textarea
                   rows={3}
                   value={activeProject.seedPrompt}
                   onChange={(e) => setActiveProject((prev) => ({ ...prev, seedPrompt: e.target.value }))}
-                  placeholder="Örn: Gezgin bir savaşçı olan Berk, kadim bir ormanda asil görünüşlü, beyaz saçlı ve mavi gözlü kaçak bir elf prensesiyle karşılaşır. Peşlerinde hem insan engizisyonu hem de elf suikastçıları vardır..."
+                  placeholder="Yalnızca evreni, coğrafyayı, güç/büyü yasalarını ve fraksiyonları tanımlayın (karakteri sonra ST Karakter Kartı sekmesinde ekleyeceksiniz). Örn: Büyünün kan ve borçla ödendiği, demir loncalarının kıyı şehirlerini yönettiği, kadim engizisyonun yasak kalıntıları avladığı karanlık feodal evren..."
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
                 />
               </div>
@@ -1529,7 +1534,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
               <div className="space-y-2 border-t border-slate-800 pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-300">
-                    Süreklilik Çıpası (Tüm kısımlara aktarılan kilitli isimler, kıyafetler ve yasalar)
+                    Süreklilik Çıpası (Tüm kısımlara aktarılan kilitli devletler, kurumlar, coğrafya ve evren yasaları)
                   </span>
                   <button
                     type="button"
@@ -2445,10 +2450,10 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  SillyTavern Karakter Kartı Oluşturucu (.png V2 · Otomatik Lorebook Bağlantılı)
+                  SillyTavern Karakter &amp; Rol Kartı Oluşturucu (.png V2 · Otomatik Lorebook Bağlantılı)
                 </h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  Onayladığınız Lorebook’tan odak karakter veya RPG Anlatıcı kartı oluşturun. Kart <code className="text-teal-300">extensions.world</code> ile doğrudan bu Lorebook’a bağlanır; SillyTavern’de karta tıklayıp hemen yeni sohbet başlatabilirsiniz.
+                  Lorebook yalnızca evreni kurar; burada seçtiğiniz evrenin içine karakterinizi ve rolünü tanımlayıp <code className="text-teal-300">extensions.world</code> ile doğrudan bu Lorebook’a bağlı <code className="text-teal-300">.png</code> kartı oluşturabilirsiniz.
                 </p>
               </div>
             </div>
@@ -2461,7 +2466,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
               <>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Kaynak Lorebook</label>
+                    <label className="block text-xs text-slate-400 mb-1">Kaynak Lorebook (Evren)</label>
                     <select
                       value={activeCardBook.id}
                       onChange={(e) => {
@@ -2485,7 +2490,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                       onChange={(e) => setCardMode(e.target.value === 'narrator' ? 'narrator' : 'focal')}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
                     >
-                      <option value="focal">Odak Karakter &amp; Evren Kartı (Önerilen)</option>
+                      <option value="focal">Evrende Karakter &amp; Rol Oluştur (Önerilen)</option>
                       <option value="narrator">Evren Anlatıcısı / Hardcore RPG GM</option>
                     </select>
                   </div>
@@ -2502,6 +2507,37 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                       </option>
                     </select>
                   </div>
+                </div>
+
+                {cardEngine === 'lmstudio' && lmModels.length > 0 && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">LM Studio Modeli (Taslak için)</label>
+                    <select
+                      value={cardLmModel}
+                      onChange={(e) => setCardLmModel(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white md:max-w-md"
+                    >
+                      <option value="">Aktif / Varsayılan LM Studio Modeli</option>
+                      {lmModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id} {m.state === 'loaded' ? '(Yüklü)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Karakter Konsepti / Bu Evrendeki Rolü (İsteğe Bağlı)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={cardConcept}
+                    onChange={(e) => setCardConcept(e.target.value)}
+                    placeholder="Örn: Başkentteki Demir Loncası'na borçlu, yasak mühür kırabilen yarı-elf sürgün bir simyacı... (Boş bırakırsanız LLM seçili evrene organik bir rol ve başlangıç karakteri türetir)"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

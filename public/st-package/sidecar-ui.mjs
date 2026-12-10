@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.1 — Saf Krea 2 Motoru + 16 GB VRAM/RAM Korumalı RTX Hız + Lore Stüdyo & ST Karakter Kartı (.png V2)
+ * v7.5.2 — Saf Evren Lore Mimarisi + Evren-İçi Karakter Rol Kartı (.png V2) + 16 GB VRAM/RAM Korumalı Krea 2 Motoru
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.1</span>
+    <span class="tag ok" id="hdrVersion">v7.5.2</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -129,6 +129,7 @@ const state = {
   loreStatus: '',
   cardBookId: '',
   cardMode: 'focal',
+  cardConcept: '',
   cardDraft: null,
   cardBusy: false,
   cardStatus: '',
@@ -243,7 +244,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.5.1' })),
+    api('/health').catch(() => ({ version: '7.5.2' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -660,7 +661,7 @@ function renderSettings() {
     html += '<div class="panel">' +
       '<strong>6000–8000 Kelimelik Lore Hafızası, VRAM &amp; Pass 2 Güvenli Optimizasyonu</strong>' +
       '<div class="alert info" style="margin-top:8px;">' +
-        '<strong>Lore &amp; VRAM Güvencesi (v7.5.1):</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Her görsel turu sonunda ComfyUI VRAM + CUDA/RAM önbelleği (<span class="mono">unload_models + free_memory</span>) tamamen boşaltılıp doğrulandığı için paylaşılan GPU belleği (Shared Memory) şişmez.' +
+        '<strong>Lore &amp; VRAM Güvencesi (v7.5.2):</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Her görsel turu sonunda ComfyUI VRAM + CUDA/RAM önbelleği (<span class="mono">unload_models + free_memory</span>) tamamen boşaltılıp doğrulandığı için paylaşılan GPU belleği (Shared Memory) şişmez.' +
       '</div>' +
       '<div class="grid2">' +
         '<div><label>VRAM &amp; RAM Boşaltma Stratejisi</label><select id="cfgVramStrategy">' +
@@ -1100,8 +1101,8 @@ function renderLore() {
           guides.map((g) => '<option value="' + esc(g.id) + '"' + (g.id === state.loreGuideId ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('') +
         '</select></div>' +
       '</div>' +
-      '<div style="margin-top:8px;"><label>Giriş Cümlesi / Çekirdek Fikir (Seed Prompt)</label>' +
-        '<textarea id="newLoreSeed" style="min-height:85px;" placeholder="Tek cümle veya uzun bir konsept yazın. Örn: Büyünün kan ve borçla ödendiği, yarı insan loncalarının yasak zindanları yağmaladığı karanlık feodal evren..."></textarea></div>' +
+      '<div style="margin-top:8px;"><label>Evren Tohumu (Yalnızca Evren · Kahraman veya Açılış Olayı Yazmadan)</label>' +
+        '<textarea id="newLoreSeed" style="min-height:85px;" placeholder="Yalnızca evreni, coğrafyayı, devletleri ve güç/büyü yasalarını tarif edin (karakteri sonra Kart stüdyosunda ekleyeceksiniz). Örn: Büyünün kan ve borçla ödendiği, kıyı loncalarının kadim kiliseyle çekiştiği karanlık feodal evren..."></textarea></div>' +
       '<div class="row" style="margin-top:8px;">' +
         '<button type="button" class="primary" id="btnCreateLoreProject" ' + (state.loreRunning ? 'disabled' : '') + '>Projeyi Oluştur &amp; 10 Bölümlük Plan Çıkar</button>' +
         '<button type="button" id="btnCreateLoreProjectFast" ' + (state.loreRunning ? 'disabled' : '') + '>Hızlı Oluştur (Ön Plan Atla)</button>' +
@@ -1134,10 +1135,10 @@ function renderLore() {
           '<button type="button" class="danger" id="btnDeleteLoreProject" ' + (state.loreRunning ? 'disabled' : '') + '>Projeyi Sil</button>' +
         '</div>' +
       '</div>' +
-      '<details style="margin-top:8px;"><summary>Tutarlılık Çapası (Continuity Anchor) &amp; Giriş Cümlesi</summary>' +
+      '<details style="margin-top:8px;"><summary>Tutarlılık Çapası (Continuity Anchor) &amp; Evren Tohumu</summary>' +
         '<div class="grid2" style="margin-top:8px;">' +
-          '<div><label>Giriş Cümlesi</label><textarea id="editProjSeed">' + esc(proj.seedPrompt || '') + '</textarea></div>' +
-          '<div><label>Tutarlılık Çapası (İsimler, Kurallar, Tarihçe)</label><textarea id="editProjAnchor">' + esc(proj.continuityAnchor || '') + '</textarea></div>' +
+          '<div><label>Evren Tohumu (Saf Dünya Konsepti)</label><textarea id="editProjSeed">' + esc(proj.seedPrompt || '') + '</textarea></div>' +
+          '<div><label>Tutarlılık Çapası (Devletler, Kurallar, Tarihçe &amp; Kurumlar — Kahraman Dayatmaz)</label><textarea id="editProjAnchor">' + esc(proj.continuityAnchor || '') + '</textarea></div>' +
         '</div>' +
         '<div style="margin-top:6px;"><button type="button" id="btnSaveProjMeta">Proje Bilgilerini Kaydet</button></div>' +
       '</details></div>';
@@ -1340,22 +1341,26 @@ function renderLore() {
 
     html += '<div class="panel">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
-        '<div><strong>SillyTavern Karakter Kartı Oluşturucu (.png · V2 + Otomatik Lorebook Bağlantısı)</strong>' +
-        '<div class="muted">Oluşturulan kart doğrudan <span class="mono">' + esc(stInfo.charactersDir || 'SillyTavern/data/default-user/characters/') + '</span> klasörüne yazılır ve <span class="mono">extensions.world</span> ile Lorebook&#39;a otomatik bağlanır.</div></div>' +
+        '<div><strong>SillyTavern Karakter &amp; Rol Kartı Oluşturucu (.png · V2 + Otomatik Lorebook Bağlantısı)</strong>' +
+        '<div class="muted">Lorebook yalnızca evreni kurar; burada seçtiğiniz evrenin içine karakterinizi ve rolünü tanımlayıp doğrudan <span class="mono">' + esc(stInfo.charactersDir || 'SillyTavern/data/default-user/characters/') + '</span> klasörüne yazarsınız (<span class="mono">extensions.world</span> ile bağlanır).</div></div>' +
       '</div>' +
       (!cardBook ? '<div class="muted">Önce bir Lorebook derleyin veya Kütüphaneye içe aktarın.</div>' : (
-        '<div class="grid3" style="margin-bottom:10px;">' +
-          '<div><label>Kaynak Lorebook</label><select id="selCardBook">' +
+        '<div class="grid2" style="margin-bottom:10px;">' +
+          '<div><label>Kaynak Lorebook (Evren)</label><select id="selCardBook">' +
             library.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === cardBook.id ? ' selected' : '') + '>' + esc(getBookName(b)) + ' (' + getBookEntries(b).length + ' girdi)</option>').join('') +
           '</select></div>' +
           '<div><label>Kart Tipi</label><select id="selCardMode">' +
-            '<option value="focal"' + (state.cardMode !== 'narrator' ? ' selected' : '') + '>Odak Karakter &amp; Evren Kartı (Önerilen)</option>' +
+            '<option value="focal"' + (state.cardMode !== 'narrator' ? ' selected' : '') + '>Evrende Karakter &amp; Rol Oluştur (Önerilen)</option>' +
             '<option value="narrator"' + (state.cardMode === 'narrator' ? ' selected' : '') + '>Evren Anlatıcısı / Hardcore RPG GM</option>' +
           '</select></div>' +
           '<div><label>LM Studio Modeli (Taslak için)</label><select id="selCardModel">' +
             '<option value="">Aktif / Varsayılan LM Studio Modeli</option>' +
             lmModels.map((m) => '<option value="' + esc(m.id) + '"' + (state.loreLmModel === m.id ? ' selected' : '') + '>' + esc(m.id) + '</option>').join('') +
           '</select></div>' +
+        '</div>' +
+        '<div style="margin-bottom:10px;">' +
+          '<label>Karakter Konsepti / Bu Evrendeki Rolü (İsteğe Bağlı)</label>' +
+          '<textarea id="cfConcept" style="min-height:60px;" placeholder="Örn: Başkentteki Demir Loncası&#39;na borçlu, yasak mühür kırabilen yarı-elf sürgün bir simyacı... (Boş bırakırsanız LLM seçili evrene organik bir rol ve başlangıç karakteri türetir)">' + esc(state.cardConcept || '') + '</textarea>' +
         '</div>' +
         '<div class="row">' +
           '<button type="button" class="primary" id="btnCardGenLlm"' + (state.cardBusy ? ' disabled' : '') + '>LLM ile Kart Taslağı Üret (Açılış Sahnesi + 2 Alt. Giriş)</button>' +
@@ -1910,6 +1915,9 @@ function bindLoreEvents() {
   document.getElementById('selCardModel')?.addEventListener('change', (e) => {
     state.loreLmModel = e.target.value;
   });
+  document.getElementById('cfConcept')?.addEventListener('input', (e) => {
+    state.cardConcept = e.target.value;
+  });
   document.getElementById('chkCardGenPortrait')?.addEventListener('change', (e) => {
     state.cardGenPortrait = Boolean(e.target.checked);
   });
@@ -1920,11 +1928,13 @@ function bindLoreEvents() {
   const runGenerateCard = async (deterministic) => {
     const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
     if (!targetBook) return;
+    const conceptVal = (document.getElementById('cfConcept')?.value ?? state.cardConcept ?? '').trim();
+    state.cardConcept = conceptVal;
     state.cardBusy = true;
     state.cardLastSaved = null;
     state.cardStatus = deterministic
-      ? 'Lorebook girdilerinden anında karakter kartı çıkarılıyor...'
-      : 'LM Studio ile karakter kartı, açılış sahnesi ve alternatif girişler yazılıyor...';
+      ? 'Evren girdilerinden anında karakter/rol kartı çıkarılıyor...'
+      : 'LM Studio ile bu evrene özel karakter rolü, açılış sahnesi ve alternatif girişler yazılıyor...';
     renderLore();
     try {
       const res = await api('/v1/lore/character-card/generate', {
@@ -1933,6 +1943,7 @@ function bindLoreEvents() {
           bookId: targetBook.id,
           bookName: getBookName(targetBook),
           cardMode: state.cardMode || 'focal',
+          characterConcept: conceptVal,
           deterministic: Boolean(deterministic),
           modelName: state.loreLmModel || '',
         }),

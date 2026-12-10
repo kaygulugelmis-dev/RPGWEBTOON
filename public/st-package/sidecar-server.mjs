@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.1)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.2)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
@@ -175,7 +175,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.1');
+  return (cachedPackageVersion = '7.5.2');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -2424,13 +2424,30 @@ function readLoreDb() {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(LORE_DB_FILE, 'utf8'));
-    const guides = Array.isArray(parsed.guides) && parsed.guides.length ? parsed.guides : [defGuide];
-    if (!guides.some((g) => g.id === defGuide.id)) guides.unshift(defGuide);
-    return {
+    let guides = Array.isArray(parsed.guides) && parsed.guides.length ? parsed.guides : [defGuide];
+    let upgradedDefault = false;
+    const defIdx = guides.findIndex((g) => g.id === defGuide.id);
+    if (defIdx === -1) {
+      guides.unshift(defGuide);
+      upgradedDefault = true;
+    } else {
+      const existingText = String(guides[defIdx]?.systemPrompt || guides[defIdx]?.content || '');
+      const hasLegacyHeroSchema = /ANA KARAKTERLERİN KLİNİK PSİKOLOJİSİ|Sinematik Açılış Sahnesi Kurgusu|Omnibus Lore Bible/i.test(existingText);
+      const hasWorldOnlySchema = /Saf Dünya Mimarisi|Saf Evren/i.test(String(guides[defIdx]?.name || '') + '\n' + existingText);
+      if (hasLegacyHeroSchema || !hasWorldOnlySchema) {
+        guides[defIdx] = { ...guides[defIdx], ...defGuide };
+        upgradedDefault = true;
+      }
+    }
+    const result = {
       guides,
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       library: Array.isArray(parsed.library) ? parsed.library : [],
     };
+    if (upgradedDefault) {
+      try { writeLoreDbAtomic(result); } catch {}
+    }
+    return result;
   } catch {
     return { guides: [defGuide], projects: [], library: [] };
   }
@@ -2446,8 +2463,9 @@ function stripThinkingBlocks(rawText) {
 async function resolveActiveLmModel(cfg, requestedModel) {
   const cleanReq = String(requestedModel || '').trim();
   if (cleanReq && cleanReq !== 'local-model' && cleanReq !== 'auto') return cleanReq;
+  const lmBase = String(cfg?.lmStudioUrl || 'http://127.0.0.1:1234').replace(/\/+$/, '');
   try {
-    const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 3000);
+    const r = await fetchWithTimeout(`${lmBase}/api/v0/models`, {}, 3000);
     if (r.ok) {
       const list = (await r.json())?.data || [];
       const loaded = list.find((m) => m.state === 'loaded' && !isVlmModel(m)) || list.find((m) => m.state === 'loaded');
@@ -2458,7 +2476,8 @@ async function resolveActiveLmModel(cfg, requestedModel) {
   return cfg.lmModel || 'local-model';
 }
 
-async function callLmStudioForLore(cfg, messages, { modelName = '', temperature = 0.72, jsonMode = false } = {}) {
+async function callLmStudioForLore(cfg, messages, { modelName = '', temperature = 0.72, jsonMode = false, timeoutMs = 720000 } = {}) {
+  const lmBase = String(cfg?.lmStudioUrl || 'http://127.0.0.1:1234').replace(/\/+$/, '');
   const model = await resolveActiveLmModel(cfg, modelName);
   const body = {
     model,
@@ -2470,11 +2489,11 @@ async function callLmStudioForLore(cfg, messages, { modelName = '', temperature 
   if (jsonMode) {
     body.temperature = 0.35;
   }
-  // 12 minute timeout for very long local generations
+  // Configurable timeout (default 12 minutes for very long local generations)
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 720000);
+  const timer = setTimeout(() => ctrl.abort(), Math.max(15000, Number(timeoutMs) || 720000));
   try {
-    const res = await fetch(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+    const res = await fetch(`${lmBase}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -3913,22 +3932,23 @@ const server = http.createServer(async (req, res) => {
         : null;
       const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProject?.seedPrompt || '').trim();
       const continuityAnchor = String(b.continuityAnchor || linkedProject?.continuityAnchor || '').trim();
+      const characterConcept = String(b.characterConcept || '').trim();
       const cardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
       const language = String(b.language || linkedProject?.language || 'Türkçe').trim();
 
-      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode });
+      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode, characterConcept });
       let draft = fallbackDraft;
       let usedLlm = false;
       let warning = '';
 
       if (!b.deterministic) {
         try {
-          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language });
-          const raw = await callLocalLmForLore(db.config, msgs, {
+          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language, characterConcept });
+          const raw = await callLmStudioForLore(db.config, msgs, {
             modelName: String(b.modelName || db.config.lmModel || '').trim(),
             temperature: 0.72,
-            maxTokens: 4096,
-            timeoutMs: 240000,
+            jsonMode: false,
+            timeoutMs: 360000,
           });
           draft = parseCharacterCardLlmJson(raw.text, fallbackDraft);
           draft.cardMode = cardMode;
