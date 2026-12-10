@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.0)
-// Stack: UNETLoader (krea2_turbo_fp8_scaled + fp8_e4m3fn_fast) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.1)
+// Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
 //        + RTX 5080 Lossless Optimizations (FP8 Fast, SageAttention, Lazy Cards, Smart VRAM, Upload Cache)
@@ -98,8 +98,8 @@ const DEFAULT_CONFIG = {
   qcMaxRetries: 1,
   qcVisionModel: '',
   imageGenerationEnabled: true,
-  // v7.4.0 Lossless Performance & RTX 5080 Optimizations
-  unetWeightDtype: 'auto',
+  // v7.5.1 Lossless Performance & 16 GB VRAM/RAM Safe Optimizations
+  unetWeightDtype: 'default',
   useSageAttention: 'auto',
   useTorchCompile: false,
   torchCompileMode: 'max-autotune-no-cudagraphs',
@@ -175,7 +175,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.0');
+  return (cachedPackageVersion = '7.5.1');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -259,7 +259,7 @@ function sanitizeConfigObject(raw) {
     qcMaxRetries: Math.round(clampNum(s.qcMaxRetries, 1, 3, 1)),
     qcVisionModel: String(s.qcVisionModel || '').trim(),
     imageGenerationEnabled: s.imageGenerationEnabled !== false,
-    unetWeightDtype: ['auto', 'default', 'fp8_e4m3fn', 'fp8_e4m3fn_fast', 'fp8_e5m2'].includes(s.unetWeightDtype) ? s.unetWeightDtype : 'auto',
+    unetWeightDtype: ['auto', 'default', 'fp8_e4m3fn', 'fp8_e4m3fn_fast', 'fp8_e5m2'].includes(s.unetWeightDtype) ? s.unetWeightDtype : 'default',
     useSageAttention: ['auto', 'on', 'off'].includes(s.useSageAttention) ? s.useSageAttention : 'auto',
     useTorchCompile: Boolean(s.useTorchCompile),
     torchCompileMode: ['max-autotune-no-cudagraphs', 'default', 'reduce-overhead'].includes(s.torchCompileMode) ? s.torchCompileMode : 'max-autotune-no-cudagraphs',
@@ -306,16 +306,23 @@ function readDb() {
       if (rawCfg.refSheetSteps === 8) rawCfg.refSheetSteps = 6;
       migrated = true;
     }
+    if (!parsed.migratedVramFixV751) {
+      if (rawCfg.unetWeightDtype === 'auto' || rawCfg.unetWeightDtype === 'fp8_e4m3fn_fast') {
+        rawCfg.unetWeightDtype = 'default';
+      }
+      migrated = true;
+    }
     const db = {
       migratedKrea2V700: true,
       migratedPerfV740: true,
+      migratedVramFixV751: true,
       config: sanitizeConfigObject(rawCfg),
       chats: parsed.chats && typeof parsed.chats === 'object' ? parsed.chats : {},
     };
     if (migrated) writeDbAtomic(db);
     return db;
   } catch {
-    return { migratedKrea2V700: true, migratedPerfV740: true, config: { ...DEFAULT_CONFIG }, chats: {} };
+    return { migratedKrea2V700: true, migratedPerfV740: true, migratedVramFixV751: true, config: { ...DEFAULT_CONFIG }, chats: {} };
   }
 }
 
@@ -1410,10 +1417,14 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
 
 function resolveEffectiveWeightDtype(cfg, caps = {}) {
   const available = Array.isArray(caps.availableWeightDtypes) ? caps.availableWeightDtypes : [];
-  const requested = String(cfg.unetWeightDtype || 'auto').trim();
+  const requested = String(cfg.unetWeightDtype || 'default').trim();
   const unetName = String(caps.resolvedUnetName || cfg.unetName || '').toLowerCase();
   if (requested === 'auto') {
-    if (caps.hasFp8Fast && /fp8|turbo|krea2/i.test(unetName)) return 'fp8_e4m3fn_fast';
+    // Scaled FP8 checkpoints (e.g. krea2_turbo_fp8_scaled.safetensors) carry native scale metadata and
+    // conflict with fp8_e4m3fn_fast under 16GB dynamic VRAM offloading; keep 'default' unless >= 20GB VRAM & unscaled.
+    const isScaled = /scaled/i.test(unetName);
+    const hasHighVram = typeof caps.vramTotalGb === 'number' && caps.vramTotalGb >= 20;
+    if (caps.hasFp8Fast && hasHighVram && !isScaled && /fp8|turbo|krea2/i.test(unetName)) return 'fp8_e4m3fn_fast';
     return 'default';
   }
   if (requested !== 'default' && available.length > 0 && !available.includes(requested)) {
@@ -1699,38 +1710,117 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   return JSON.parse(extractBalancedJson(d?.choices?.[0]?.message?.content || '{}'));
 }
 
+async function readComfyMemStats(cfg) {
+  try {
+    const r = await fetchWithTimeout(`${cfg.comfyUrl}/system_stats`, {}, 1800);
+    if (!r.ok) return null;
+    const st = await r.json();
+    const sys = st?.system || {};
+    const dev = Array.isArray(st?.devices) && st.devices.length
+      ? (st.devices.find((d) => /cuda|nvidia|rtx|gpu/i.test(String(d?.type || d?.name || ''))) || st.devices[0])
+      : null;
+    const toGb = (b) => (typeof b === 'number' && b > 0 ? Math.round((b / (1024 ** 3)) * 100) / 100 : null);
+    const vramTotalGb = toGb(dev?.vram_total);
+    const vramFreeGb = toGb(dev?.vram_free);
+    const ramTotalGb = toGb(sys?.ram_total);
+    const ramFreeGb = toGb(sys?.ram_free);
+    return {
+      gpuName: dev ? String(dev.name || '').replace(/^cuda:\d+\s+/i, '').trim() : '',
+      vramTotalGb,
+      vramFreeGb,
+      vramUsedGb: vramTotalGb != null && vramFreeGb != null ? Math.round(Math.max(0, vramTotalGb - vramFreeGb) * 100) / 100 : null,
+      ramTotalGb,
+      ramFreeGb,
+      ramUsedGb: ramTotalGb != null && ramFreeGb != null ? Math.round(Math.max(0, ramTotalGb - ramFreeGb) * 100) / 100 : null,
+    };
+  } catch { return null; }
+}
+
+async function waitForVramReclaim(cfg, maxWaitMs = 2200) {
+  const start = Date.now();
+  let prevFree = -1;
+  let stableTicks = 0;
+  let lastStats = null;
+  while (Date.now() - start < maxWaitMs) {
+    lastStats = await readComfyMemStats(cfg);
+    if (!lastStats || !lastStats.vramTotalGb || lastStats.vramFreeGb == null) {
+      await new Promise((r) => setTimeout(r, 350));
+      break;
+    }
+    const freeRatio = lastStats.vramFreeGb / lastStats.vramTotalGb;
+    if (freeRatio >= 0.72) break;
+    if (prevFree >= 0 && Math.abs(lastStats.vramFreeGb - prevFree) < 0.15) {
+      stableTicks += 1;
+      if (stableTicks >= 2 && freeRatio >= 0.55) break;
+    } else {
+      stableTicks = 0;
+    }
+    prevFree = lastStats.vramFreeGb;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return lastStats;
+}
+
 async function unloadLmStudioModels(cfg, opts = {}) {
   if (!opts.force && cfg?.vramStrategy === 'keep_resident') return false;
+  let needCliFallback = false;
+  let hadLoadedModels = false;
   try {
     const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 3500);
     if (r.ok) {
       const list = ((await r.json())?.data || []).filter((m) => m.state === 'loaded');
-      if (!list.length) return true;
-      const ok = await Promise.all(list.map(async (m) => {
-        const body = JSON.stringify({ instance_id: m.instance_id || m.id, identifier: m.instance_id || m.id, id: m.id });
-        const u = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4500).catch(() => null);
-        return Boolean(u?.ok);
-      }));
-      if (ok.every(Boolean)) return true;
+      if (list.length > 0) {
+        hadLoadedModels = true;
+        const ok = await Promise.all(list.map(async (m) => {
+          const idVal = m.instance_id || m.id;
+          const body = JSON.stringify({ instance_id: idVal, identifier: idVal, id: m.id });
+          const u1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4500).catch(() => null);
+          if (u1?.ok) return true;
+          const u0 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 4500).catch(() => null);
+          return Boolean(u0?.ok);
+        }));
+        if (!ok.every(Boolean)) needCliFallback = true;
+      } else {
+        // Double-check actual GPU VRAM in case LM Studio API schema changed and a model is still occupying VRAM
+        const mem = await readComfyMemStats(cfg);
+        if (mem?.vramTotalGb && mem.vramFreeGb != null && (mem.vramFreeGb / mem.vramTotalGb) < 0.62) {
+          needCliFallback = true;
+        }
+      }
+    } else {
+      needCliFallback = true;
     }
-  } catch {}
-  const lms = process.platform === 'win32' && fs.existsSync(path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe')) ? path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe') : 'lms';
-  await new Promise((r) => execFile(lms, ['unload', '--all'], { timeout: 6000, windowsHide: true }, () => r()));
+  } catch {
+    needCliFallback = true;
+  }
+
+  if (needCliFallback) {
+    const lms = process.platform === 'win32' && fs.existsSync(path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe')) ? path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe') : 'lms';
+    await new Promise((r) => execFile(lms, ['unload', '--all'], { timeout: 8000, windowsHide: true }, () => r()));
+  }
+
+  if (hadLoadedModels || needCliFallback) {
+    await waitForVramReclaim(cfg, 2500);
+  }
   return true;
 }
 
 async function freeComfyVram(cfg, opts = {}) {
   const strategy = opts.strategy || cfg?.vramStrategy || 'smart_16gb';
   if (!opts.force && strategy === 'keep_resident') return false;
-  // In smart_16gb: unload_models=true releases GPU VRAM for LM Studio immediately while free_memory=false preserves ComfyUI's execution/node cache!
-  const freeMemory = opts.forceFull || strategy === 'aggressive_swap';
+  // CRITICAL (v7.5.1): ComfyUI's /free MUST receive BOTH unload_models=true AND free_memory=true!
+  // Passing free_memory=false leaves PyTorch's CUDA caching allocator + PromptExecutor tensor cache holding
+  // 14-18 GB of VRAM & pinned RAM, causing Windows Shared GPU Memory spillover (29/31 GB RAM + SSD thrashing).
+  // Meanwhile, comfyUploadCache tracks files already stored on disk in ComfyUI/input/ (0 RAM/VRAM cost), so
+  // keeping comfyUploadCache warm in smart_16gb preserves zero-upload speed with 100% clean VRAM/RAM release!
   try {
     await fetchWithTimeout(`${cfg.comfyUrl}/free`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ unload_models: true, free_memory: freeMemory }),
-    }, 4500);
-    if (freeMemory) comfyUploadCache.clear();
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    }, 5000);
+    if (opts.forceFull || strategy === 'aggressive_swap') comfyUploadCache.clear();
+    await waitForVramReclaim(cfg, 1800);
     return true;
   } catch { return false; }
 }
@@ -3002,6 +3092,16 @@ const server = http.createServer(async (req, res) => {
         lastTurnTimings,
         networkInfo: getSidecarNetworkInfo(),
       }); return;
+    }
+    if (reqUrl.pathname === '/v1/system/free-vram' && req.method === 'POST') {
+      const b = await readJsonBody(req).catch(() => ({}));
+      const before = await readComfyMemStats(db.config);
+      await freeComfyVram(db.config, { force: true, forceFull: true });
+      if (b.unloadLm !== false) {
+        await unloadLmStudioModels(db.config, { force: true });
+      }
+      const after = await readComfyMemStats(db.config);
+      sendJson(res, 200, { ok: true, before, after }); return;
     }
     if (reqUrl.pathname === '/v1/config' && req.method === 'GET') { sendJson(res, 200, { config: db.config }); return; }
     if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {

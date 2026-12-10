@@ -1,8 +1,8 @@
 {
-  "version": "7.5.0",
+  "version": "7.5.1",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.5.0: Otomatik SillyTavern Karakter Kartı (.png V2) Oluşturucu & Lorebook Bağlantısı! Artık ürettiğiniz her Lorebook'tan tek tıkla Odak Karakter veya RPG Anlatıcı karakter kartı (görünüm, kişilik, yan karakter özeti, edebi açılış sahnesi + 2 alternatif giriş ve opsiyonel Krea 2 kapak portresiyle) oluşturup doğrudan SillyTavern karakter listenize ekleyebilir; extensions.world bağlantısıyla karta tıklayıp hemen yeni sohbet başlatabilirsiniz."
+  "notes": "v7.5.1 (Kritik VRAM/RAM Şişmesi & Yavaşlama Düzeltmesi): 1) ComfyUI tur sonu temizliğinde free_memory: true geri getirildi ve LM Studio/ComfyUI boşaltma sonrası gerçek VRAM serbest kalma doğrulaması eklendi — paylaşılan GPU belleği (Shared Memory) ve RAM/SSD şişmesi tamamen engellendi. 2) Launcher artık --cache-lru bayrağı eklemiyor, mevcut .bat dosyasındaki --cache-lru bayraklarını tek tıkla otomatik temizliyor. 3) 16 GB GPU'da scaled FP8 (krea2_turbo_fp8_scaled) ile çakışan fp8_e4m3fn_fast zorlaması kaldırılıp varsayılan default hassasiyetine alındı. 4) Sidecar Hız sekmesine canlı VRAM/RAM göstergesi ve tek tıkla 'VRAM & RAM Temizle' butonu eklendi."
 }

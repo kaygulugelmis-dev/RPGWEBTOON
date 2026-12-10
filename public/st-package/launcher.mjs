@@ -43,7 +43,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.5.0',
+      version: '7.5.1',
       releasedAt: '2026-12-09',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -494,6 +494,7 @@ async function optimizeComfyLaunchScript(cfg) {
   const lines = raw.split(/\r?\n/);
   let patchedLine = false;
   const addedFlags = [];
+  const removedFlags = [];
 
   const updated = lines.map((line) => {
     if (patchedLine) return line;
@@ -502,13 +503,15 @@ async function optimizeComfyLaunchScript(cfg) {
     if (!/python(?:\.exe)?/i.test(trimmed) || !/main\.py/i.test(trimmed)) return line;
 
     let next = line;
+    // CRITICAL (v7.5.1): Strip --cache-lru <N> because pinning multiple Krea 2 + Qwen3-VL-4B graphs
+    // causes massive RAM/Shared GPU Memory spillover on 16 GB VRAM / 32 GB RAM machines.
+    if (/--cache-lru(?:\s+\d+)?\b/i.test(next)) {
+      next = next.replace(/\s*--cache-lru(?:\s+\d+)?\b/gi, '');
+      removedFlags.push('--cache-lru');
+    }
     if (!/--fast\b/i.test(next)) {
       next += ' --fast fp16_accumulation';
       addedFlags.push('--fast fp16_accumulation');
-    }
-    if (!/--cache-lru\b/i.test(next)) {
-      next += ' --cache-lru 2';
-      addedFlags.push('--cache-lru 2');
     }
     // Only add --use-sage-attention when sageattention is verified installed in ComfyUI's Python!
     if (env.hasSageAttention && !/--use-sage-attention\b/i.test(next)) {
@@ -523,15 +526,19 @@ async function optimizeComfyLaunchScript(cfg) {
     throw new Error('Başlatma betiğinde ComfyUI main.py satırı bulunamadı (yedek korundu).');
   }
   fs.writeFileSync(env.scriptFull, updated.join('\r\n'), 'utf8');
+  const changes = [];
+  if (removedFlags.length) changes.push(`kaldırıldı: ${removedFlags.join(', ')}`);
+  if (addedFlags.length) changes.push(`eklendi: ${addedFlags.join(', ')}`);
   return {
     ok: true,
     scriptFull: env.scriptFull,
     backupPath,
     addedFlags,
+    removedFlags,
     sageApplied: env.hasSageAttention && addedFlags.includes('--use-sage-attention'),
-    message: addedFlags.length
-      ? `Başlatma betiği yedeklenip optimize edildi (${addedFlags.join(', ')}). ComfyUI'yi yeniden başlatın.`
-      : 'Başlatma betiği zaten tüm uygun hız bayraklarını içeriyor.',
+    message: changes.length
+      ? `Başlatma betiği yedeklenip optimize edildi (${changes.join(' · ')}). Değişikliklerin geçerli olması için ComfyUI'yi yeniden başlatın.`
+      : 'Başlatma betiği zaten temiz ve tüm güvenli hız bayraklarını içeriyor.',
   };
 }
 
@@ -2289,7 +2296,7 @@ function renderLauncherHtml() {
           <div class="row-between">
             <div>
               <strong style="font-size:14px;">RTX 5080 / ComfyUI Donanım Hızlandırma Yardımcısı</strong>
-              <div class="dim" style="margin-top:2px;">PyTorch/CUDA, Triton, SageAttention, ComfyUI-KJNodes ve güvenli başlatma bayraklarını (<code class="mono">--fast</code>, <code class="mono">--cache-lru</code>, <code class="mono">--use-sage-attention</code>) otomatik denetler.</div>
+              <div class="dim" style="margin-top:2px;">PyTorch/CUDA, Triton, SageAttention, ComfyUI-KJNodes ve 16 GB VRAM güvenli başlatma bayraklarını (<code class="mono">--fast</code>, <code class="mono">--use-sage-attention</code>; bellek şişiren <code class="mono">--cache-lru</code> otomatik temizlenir) denetler.</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" id="accel-scan-btn" class="btn btn-sm">Ortamı Tara</button>
@@ -2743,9 +2750,12 @@ function renderLauncherHtml() {
           chip(a.hasSageAttention, 'SageAttention kurulu', 'SageAttention eksik (%30-60 hız potansiyeli)') +
           chip(a.hasKjNodes, 'ComfyUI-KJNodes kurulu', 'ComfyUI-KJNodes eksik') +
           chip(a.batHasFastFlag, '.bat --fast aktif', '.bat --fast eklenebilir') +
-          chip(a.batHasCacheLruFlag, '.bat --cache-lru aktif', '.bat --cache-lru eklenebilir') +
+          chip(!a.batHasCacheLruFlag, '--cache-lru yok (VRAM/RAM güvenli)', 'UYARI: .bat içinde --cache-lru var (kaldırılmalı!)') +
           chip(a.batHasSageFlag, '.bat --use-sage-attention aktif', a.hasSageAttention ? '.bat --use-sage-attention eklenebilir' : 'SageAttention kurulunca açılır') +
         '</div>';
+        if (a.batHasCacheLruFlag) {
+          outHtml += '<div class="err-txt" style="font-size:12px;margin-bottom:6px;padding:6px 8px;border:1px solid rgba(239,68,68,0.45);border-radius:6px;background:rgba(239,68,68,0.1);"><strong>VRAM / RAM Şişme Uyarısı:</strong> Başlatma .bat dosyasında <code class="mono">--cache-lru</code> tespit edildi. 16 GB VRAM / 32 GB RAM sistemlerde bu bayrak paylaşılan GPU belleğini doldurup yavaşlamaya yol açar. Sağ üstteki <strong>"Başlatma .bat Optimize Et"</strong> butonuna basıp ComfyUI&#39;yi yeniden başlatın.</div>';
+        }
         if (a.note) {
           outHtml += '<div class="warn-txt" style="font-size:12px;margin-bottom:6px;">' + esc(a.note) + '</div>';
         }

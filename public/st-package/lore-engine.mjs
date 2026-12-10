@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.0)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.1)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output Lore Bible generation, SillyTavern worlds/*.json
  * compilation, settings.json globalSelect activation, and trigger simulation.

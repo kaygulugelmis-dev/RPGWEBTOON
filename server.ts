@@ -775,7 +775,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.0',
+      'Pass 2 v7.5.1',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -950,7 +950,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.0 (Krea 2 + Lore + ST Karakter Karti & RTX Hiz) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v7.5.1 (Krea 2 + Lore + ST Karakter Karti & RTX Hiz) — Hizli Baslangic',
       '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -968,7 +968,7 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.0) — Otomatik SillyTavern Karakter Karti (.png V2) + RTX 5080 Hizlandirma:',
+      '4) YENI (v7.5.1) — VRAM/RAM Sismeden Krea 2 + Otomatik ST Karakter Karti (.png V2):',
       '   - Lore Studiyo > "ST Karakter Karti" sekmesinden onaylanan Lorebook\'tan tek tikla Odak Karakter veya RPG Anlatici',
       '     karti (.png V2) uretin; kart data.extensions.world ile Lorebook\'a baglanir ve dogrudan ST characters/ klasorune yazilir!',
       '   - Opsiyonel Krea 2 kapak portresi + 2 alternatif acilis sahnesi ile SillyTavern\'de karta tiklayip hemen yeni sohbet baslatin.',
@@ -984,7 +984,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.1-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1011,14 +1011,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.0';
+      let pkgVersion = '7.5.1';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.0
+        // default 7.5.1
       }
 
       const defaultSummary = pkgNotes

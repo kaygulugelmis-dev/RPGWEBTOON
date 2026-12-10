@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.0 — Saf Krea 2 Motoru + RTX 5080 Hızlandırmaları + Lore Stüdyo & ST Karakter Kartı (.png V2)
+ * v7.5.1 — Saf Krea 2 Motoru + 16 GB VRAM/RAM Korumalı RTX Hız + Lore Stüdyo & ST Karakter Kartı (.png V2)
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.0</span>
+    <span class="tag ok" id="hdrVersion">v7.5.1</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -243,7 +243,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.5.0' })),
+    api('/health').catch(() => ({ version: '7.5.1' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -588,19 +588,26 @@ function renderSettings() {
     const fmtS = (ms) => ((Number(ms) || 0) / 1000).toFixed(1) + 's';
     const lmModels = Array.isArray(d.lmAllModels) ? d.lmAllModels : [];
 
+    const vramUsedGb = d.vramTotalGb != null && d.vramFreeGb != null ? (Math.max(0, d.vramTotalGb - d.vramFreeGb)).toFixed(1) : null;
+    const ramUsedGb = d.ramTotalGb != null && d.ramFreeGb != null ? (Math.max(0, d.ramTotalGb - d.ramFreeGb)).toFixed(1) : null;
+
     html += '<div class="panel">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
-        '<strong>GPU &amp; ComfyUI Hızlandırma Durumu</strong>' +
-        '<span class="muted">' + (d.gpuName ? esc(d.gpuName) + (d.vramTotalGb ? ' · ' + esc(d.vramTotalGb) + ' GB VRAM' : '') + (d.pytorchVersion ? ' · PyTorch ' + esc(d.pytorchVersion) : '') : 'ComfyUI bağlı olduğunda GPU bilgisi otomatik okunur') + '</span>' +
+        '<div>' +
+          '<strong>GPU, VRAM &amp; ComfyUI Hızlandırma Durumu</strong>' +
+          '<div class="muted" style="margin-top:2px;">' + (d.gpuName ? esc(d.gpuName) + (d.vramTotalGb ? ' · VRAM: ' + (vramUsedGb != null ? esc(vramUsedGb) + ' / ' : '') + esc(d.vramTotalGb) + ' GB' : '') + (d.ramTotalGb ? ' · RAM: ' + (ramUsedGb != null ? esc(ramUsedGb) + ' / ' : '') + esc(d.ramTotalGb) + ' GB' : '') + (d.pytorchVersion ? ' · PyTorch ' + esc(d.pytorchVersion) : '') : 'ComfyUI bağlı olduğunda GPU ve bellek bilgisi otomatik okunur') + '</div>' +
+        '</div>' +
+        '<button type="button" class="danger" id="btnFreeVramNow" title="ComfyUI ve LM Studio modellerini VRAM ve RAM önbelleğinden hemen boşaltır">VRAM &amp; RAM Temizle</button>' +
       '</div>' +
+      (d.comfyHasCacheLruFlag ? '<div class="alert err" style="margin-bottom:10px;"><strong>VRAM/RAM Şişme Uyarısı:</strong> ComfyUI şu an <span class="mono">--cache-lru</span> bayrağıyla çalışıyor. 16 GB VRAM / 32 GB RAM sistemlerde bu bayrak paylaşılan GPU belleğini şişirip yavaşlamaya yol açar. Launcher &gt; Teşhis ekranında <strong>"Başlatma .bat Optimize Et"</strong> butonuna basıp ComfyUI&#39;yi yeniden başlatın.</div>' : '') +
       '<div class="row">' +
-        optBadge(d.hasFp8Fast, 'FP8 Fast (fp8_e4m3fn_fast)', 'FP8 Fast yok') +
+        optBadge((d.effectiveWeightDtype || 'default') === 'default', 'UNet: default (Scaled FP8 Güvenli)', 'UNet: ' + (d.effectiveWeightDtype || 'özel')) +
         optBadge(sageReady, d.comfyHasSageCliFlag ? 'SageAttention (CLI aktif)' : 'SageAttention (KJNodes hazır)', 'SageAttention kurulu değil (Launcher Yardımcısına bakın)') +
         optBadge(d.comfyHasFastCliFlag, 'ComfyUI --fast bayrağı', 'ComfyUI --fast bayrağı yok') +
-        optBadge(d.comfyHasCacheLruFlag, 'ComfyUI --cache-lru', '--cache-lru kapalı') +
+        optBadge(!d.comfyHasCacheLruFlag, '--cache-lru kapalı (RAM/VRAM güvenli)', 'UYARI: --cache-lru aktif!') +
         optBadge(d.hasTorchCompile, 'TorchCompile (' + (d.torchCompileNode || 'hazır') + ')', 'TorchCompile düğümü yok') +
         optBadge(d.hasFirstBlockCache, 'FirstBlockCache hazır', 'FirstBlockCache kurulu değil') +
-        '<span class="tag ok">Upload Önbelleği: ' + Number(d.uploadCacheSize || 0) + ' dosya</span>' +
+        '<span class="tag ok">Disk Upload Önbelleği: ' + Number(d.uploadCacheSize || 0) + ' dosya</span>' +
       '</div>' +
       (t ? '<div class="alert info" style="margin-top:10px;margin-bottom:0;">' +
         '<strong>Son Tur Performans Dökümü:</strong> ' +
@@ -624,7 +631,7 @@ function renderSettings() {
       '</div>' +
       '<div class="grid2">' +
         '<div><label>UNet Hassasiyeti (UNETLoader weight_dtype)</label><select id="cfgUnetDtype">' +
-          [['auto','Otomatik (RTX 40/50 için fp8_e4m3fn_fast)'],['fp8_e4m3fn_fast','fp8_e4m3fn_fast (Donanım FP8 Hızlı)'],['default','default (Standart)'],['fp8_e4m3fn','fp8_e4m3fn'],['fp8_e5m2','fp8_e5m2']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.unetWeightDtype || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+          [['default','default (Önerilen — krea2_fp8_scaled &amp; 16 GB VRAM güvenli)'],['auto','Otomatik (16 GB/scaled için default, 24 GB+ için fp8_fast)'],['fp8_e4m3fn_fast','fp8_e4m3fn_fast (Deneysel — 16 GB offload ile yavaşlayabilir)'],['fp8_e4m3fn','fp8_e4m3fn'],['fp8_e5m2','fp8_e5m2']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.unetWeightDtype || 'default') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
         '</select></div>' +
         '<div><label>SageAttention Desteği (Sıfır Kalite Kaybı)</label><select id="cfgSageAttn">' +
           [['auto','Otomatik (Kuruluysa devreye al)'],['on','Açık (KJNodes varsa zorla)'],['off','Kapalı']].map(([v, l]) => '<option value="' + v + '"' + ((cfg.useSageAttention || 'auto') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
@@ -653,14 +660,14 @@ function renderSettings() {
     html += '<div class="panel">' +
       '<strong>6000–8000 Kelimelik Lore Hafızası, VRAM &amp; Pass 2 Güvenli Optimizasyonu</strong>' +
       '<div class="alert info" style="margin-top:8px;">' +
-        '<strong>Lore &amp; Hafıza Güvencesi:</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Pass 2 çıktı limiti (8192 token) korunur.' +
+        '<strong>Lore &amp; VRAM Güvencesi (v7.5.1):</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Her görsel turu sonunda ComfyUI VRAM + CUDA/RAM önbelleği (<span class="mono">unload_models + free_memory</span>) tamamen boşaltılıp doğrulandığı için paylaşılan GPU belleği (Shared Memory) şişmez.' +
       '</div>' +
       '<div class="grid2">' +
-        '<div><label>VRAM &amp; Lore KV Cache Stratejisi</label><select id="cfgVramStrategy">' +
+        '<div><label>VRAM &amp; RAM Boşaltma Stratejisi</label><select id="cfgVramStrategy">' +
           [
-            ['smart_16gb','Akıllı 16 GB (RTX 5080 Varsayılan — ComfyUI önbelleği korunur)'],
-            ['keep_resident','Bellekte Tut (Sıfır Boşaltma — 8B-14B LLM ile Lore KV Cache sıcak kalır!)'],
-            ['aggressive_swap','Agresif Boşaltma (27B-32B büyük LLM / OOM koruması)'],
+            ['smart_16gb','Akıllı 16 GB (RTX 5080 Varsayılan — Tam VRAM/RAM Temizleme + Disk Upload Önbelleği)'],
+            ['aggressive_swap','Agresif Boşaltma (27B-32B büyük LLM — Her geçişte sıfırlama + upload temizliği)'],
+            ['keep_resident','Bellekte Tut (Yalnızca 24 GB+ VRAM veya çok küçük LLM — 16 GB&#39;de önerilmez)'],
           ].map(([v, l]) => '<option value="' + v + '"' + ((cfg.vramStrategy || 'smart_16gb') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
         '</select></div>' +
         '<div><label>Özel Pass 2 Modeli (Boş = Aktif RP Modeli · Önerilen)</label>' +
@@ -825,23 +832,41 @@ function bindSettingsEvents() {
     toast('Krea 2 Raw (28 Adım · CFG 4.0) değerleri dolduruldu — kaydetmeyi unutmayın.');
   });
 
+  document.getElementById('btnFreeVramNow')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnFreeVramNow');
+    if (btn) { btn.disabled = true; btn.textContent = 'Temizleniyor...'; }
+    try {
+      const r = await api('/v1/system/free-vram', { method: 'POST', body: JSON.stringify({ unloadLm: true }) });
+      const after = r?.after;
+      const msg = after?.vramFreeGb != null
+        ? 'VRAM & RAM temizlendi! Boş VRAM: ' + after.vramFreeGb + ' / ' + after.vramTotalGb + ' GB'
+        : 'ComfyUI ve LM Studio belleği temizlendi.';
+      toast(msg);
+      state.diag = await api('/v1/diagnostics').catch(() => state.diag);
+      renderSettings();
+    } catch (e) {
+      toast('Temizleme hatası: ' + (e.message || e), true);
+      if (btn) { btn.disabled = false; btn.textContent = 'VRAM & RAM Temizle'; }
+    }
+  });
+
   const applySpeedPreset = (presetPatch, label) => {
     state.config = { ...(state.config || {}), ...presetPatch };
     renderSettings();
     toast(label + ' dolduruldu — kaydetmek için "Krea 2 Ayarlarını Kaydet"e basın.');
   };
   document.getElementById('btnSpeedBalanced')?.addEventListener('click', () => applySpeedPreset({
-    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
+    unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
     maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true,
-  }, 'Dengeli · RTX 5080 (Sıfır Kalite Kaybı)'));
+  }, 'Dengeli · RTX 5080 (16 GB VRAM Güvenli)'));
   document.getElementById('btnSpeedMax')?.addEventListener('click', () => applySpeedPreset({
-    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
+    unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
     maxPanelsPerTurn: 1, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true,
   }, 'Maksimum Hız (6 Adım · 1 Panel)'));
   document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
-    unetWeightDtype: 'auto', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
+    unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
     maxPanelsPerTurn: 2, lazyBodySheet: false, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true,
   }, 'Maksimum Kalite (8 Adım · Sabit High)'));

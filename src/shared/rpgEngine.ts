@@ -322,7 +322,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   qcMaxRetries: 1,
   qcVisionModel: '',
   imageGenerationEnabled: true,
-  unetWeightDtype: 'auto',
+  unetWeightDtype: 'default',
   useSageAttention: 'auto',
   useTorchCompile: false,
   torchCompileMode: 'max-autotune-no-cudagraphs',
