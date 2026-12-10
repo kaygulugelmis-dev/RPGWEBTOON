@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v8.0.0)
-// v8.0.0: Konsolide Tek-Pass2 Mimarisi (Güç/Yetenek/XP + Görsel Tek Çağrıda), 0ms Kural Motoru Hakem, Tekli Model Çözücü (HTTP 400 Multiple Models Fix) & Tek Unload-Reload Döngüsü
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v8.0.1)
+// v8.0.1: Sohbete Girişte Otomatik Pass 2 Tetikleme Önleme + Konsolide Tek-Pass2 Mimarisi (Güç/Yetenek/XP + Görsel Tek Çağrıda), 0ms Kural Motoru Hakem, Tekli Model Çözücü (HTTP 400 Multiple Models Fix) & Tek Unload-Reload Döngüsü
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage + Native WebP Output
@@ -221,7 +221,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '8.0.0');
+  return (cachedPackageVersion = '8.0.1');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();

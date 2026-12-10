@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v8.0.0 — Konsolide Tek-Pass2 Mimarisi, 0ms Kural Motoru Hakem, Tekli Model Çözücü (HTTP 400 Fix), XP Barı & NSFW LoRA Denetim
+ * v8.0.1 — Sohbete Girişte Otomatik Pass 2 Önleme, Konsolide Tek-Pass2 Mimarisi, 0ms Kural Motoru Hakem & Tekli Model Çözücü (HTTP 400 Fix)
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -76,7 +76,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v8.0.0</span>
+    <span class="tag ok" id="hdrVersion">v8.0.1</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -253,7 +253,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '8.0.0' })),
+    api('/health').catch(() => ({ version: '8.0.1' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),

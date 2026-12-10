@@ -51,7 +51,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '8.0.0';
+let sidecarVersion = '8.0.1';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -80,6 +80,9 @@ let stGenerationActive = false;
 let stGenerationStartedAt = 0;
 let stStreamLastTokenAt = 0;
 let stGenerationStoppedAt = 0;
+let userPromptTurnArmed = false;
+let userPromptArmedChatId = '';
+let userPromptArmedAt = 0;
 let smartSkipBadgeTimer = null;
 let currentLocalBadge = null; // { source, text, tone, actionLabel, onAction }
 let currentSidecarBadge = null; // { text, tone }
@@ -87,6 +90,33 @@ let statusMonitorTimer = null;
 let statusPollInFlight = false;
 let reconcileInFlight = false;
 let wakeLockSentinel = null;
+
+function armUserPromptTurn(chatId = '') {
+  const ctx = getContextSafe();
+  const resolvedChatId = String(chatId || getChatId(ctx) || '');
+  if (!resolvedChatId) return;
+  userPromptTurnArmed = true;
+  userPromptArmedChatId = resolvedChatId;
+  userPromptArmedAt = Date.now();
+}
+
+function disarmUserPromptTurn() {
+  userPromptTurnArmed = false;
+  userPromptArmedChatId = '';
+  userPromptArmedAt = 0;
+}
+
+function isUserPromptTurnArmedForChat(chatId = '') {
+  if (!userPromptTurnArmed || !userPromptArmedChatId) return false;
+  const resolvedChatId = String(chatId || getChatId(getContextSafe()) || '');
+  if (!resolvedChatId || userPromptArmedChatId !== resolvedChatId) return false;
+  // Expire stale armed flag after 15 minutes
+  if (Date.now() - (userPromptArmedAt || 0) > 15 * 60 * 1000) {
+    disarmUserPromptTurn();
+    return false;
+  }
+  return true;
+}
 
 function loadLocalImageGenSetting() {
   try {
@@ -1262,10 +1292,18 @@ async function reconcilePendingJobs() {
     }
 
     // Detect if ST received an assistant message while browser slept and missed MESSAGE_RECEIVED
-    // CRITICAL (v7.5.6): Never fire Pass 2 while ST is still streaming/loading or right after streaming/stop!
+    // CRITICAL (v8.0.1): Never fire Pass 2 on chat entry, boot, or window focus unless the user
+    // actively sent a prompt / started generation in THIS chat session (isUserPromptTurnArmedForChat)!
     const recentlyStreamed = Date.now() - (stStreamLastTokenAt || 0) < 8000;
     const recentlyStopped = Date.now() - (stGenerationStoppedAt || 0) < 10000;
-    if (!stGenerationActive && !isSillyTavernGenerating() && !recentlyStreamed && !recentlyStopped && ctx.chat.length > 0) {
+    if (
+      isUserPromptTurnArmedForChat(chatId) &&
+      !stGenerationActive &&
+      !isSillyTavernGenerating() &&
+      !recentlyStreamed &&
+      !recentlyStopped &&
+      ctx.chat.length > 0
+    ) {
       const lastIdx = ctx.chat.length - 1;
       const lastMsg = ctx.chat[lastIdx];
       if (lastMsg && !lastMsg.is_user && !lastMsg.is_system && typeof lastMsg.mes === 'string' && lastMsg.mes.trim()) {
@@ -1291,6 +1329,10 @@ async function processAssistantMessageAt(messageId, opts = {}) {
   const chat = ctx?.chat;
   if (!Array.isArray(chat) || messageId < 0 || messageId >= chat.length) return;
 
+  const chatId = getChatId(ctx);
+  // CRITICAL (v8.0.1): Never run automatic Pass 2 unless the user actively submitted a prompt or swiped in this chat!
+  if (!forceDraw && !isUserPromptTurnArmedForChat(chatId)) return;
+
   // Never interrupt an active SillyTavern generation stream with a Pass 2 request
   if (!forceDraw && (stGenerationActive || isSillyTavernGenerating())) return;
 
@@ -1300,12 +1342,13 @@ async function processAssistantMessageAt(messageId, opts = {}) {
 
   // In LLM-only mode, if Sidecar isn't even running, skip immediately without warnings
   if (!forceDraw && !imageGenerationEnabled && !sidecarReachable) {
+    disarmUserPromptTurn();
     return;
   }
 
-  const chatId = getChatId(ctx);
   const lockKey = `${chatId}_${messageId}`;
   if (inFlightMessages.has(lockKey)) return;
+  disarmUserPromptTurn();
   inFlightMessages.add(lockKey);
   const effectiveRender = forceDraw || imageGenerationEnabled;
   recomputeInputLockState(
@@ -1967,6 +2010,7 @@ function initExtension() {
 
   if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
     eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
+      armUserPromptTurn(getChatId(getContextSafe()));
       await syncContextInjection({ evaluateReferee: true, keepReferee: true });
     });
   }
@@ -1975,6 +2019,7 @@ function initExtension() {
     const isDeadNow = syncDeathLockFromChat();
     const isPipeLocked = isPipelineInputLocked();
     if (isDeadNow || isPipeLocked) {
+      disarmUserPromptTurn();
       try {
         const ctx = getContextSafe();
         if (typeof ctx?.stopGeneration === 'function') ctx.stopGeneration();
@@ -1985,6 +2030,7 @@ function initExtension() {
       }
       return;
     }
+    armUserPromptTurn(getChatId(getContextSafe()));
     stGenerationActive = true;
     stGenerationStartedAt = Date.now();
     stStreamLastTokenAt = Date.now();
@@ -2009,6 +2055,7 @@ function initExtension() {
     stGenerationActive = false;
     if (wasStopped) {
       stGenerationStoppedAt = Date.now();
+      disarmUserPromptTurn();
       clearDepth0RefereePrompt();
     }
     if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
@@ -2020,6 +2067,7 @@ function initExtension() {
   if (event_types.MESSAGE_SENT) {
     eventSource.on(event_types.MESSAGE_SENT, async () => {
       if (isPipelineInputLocked()) return;
+      armUserPromptTurn(getChatId(getContextSafe()));
       lastRefereeUserHash = '';
       await syncContextInjection({ force: true, evaluateReferee: true, keepReferee: true });
     });
@@ -2027,6 +2075,8 @@ function initExtension() {
 
   if (event_types.CHAT_CHANGED) {
     eventSource.on(event_types.CHAT_CHANGED, async () => {
+      // Disarm immediately on chat entry/switch so opening a chat NEVER triggers Pass 2 automatically
+      disarmUserPromptTurn();
       lastSyncedContextKey = '';
       lastRefereeDecision = null;
       lastRefereeUserHash = '';
@@ -2054,6 +2104,10 @@ function initExtension() {
 
   eventSource.on(event_types.MESSAGE_RECEIVED, (messageId) => {
     endLlmStatus();
+    const currentChatId = getChatId(getContextSafe());
+    if (!isUserPromptTurnArmedForChat(currentChatId)) {
+      return;
+    }
     // Immediately engage hard input lock before Pass 2 / Krea 2 begins so zero gap exists
     recomputeInputLockState('Sahne analizi hazırlanıyor — lütfen bekleyin...');
     processAssistantMessageAt(messageId);
@@ -2063,6 +2117,7 @@ function initExtension() {
     if (isPipelineInputLocked()) return;
     const idx = typeof messageId === 'number' ? messageId : Number(messageId);
     const hasIdx = Number.isFinite(idx) && idx >= 0;
+    armUserPromptTurn(getChatId(getContextSafe()));
     lastSyncedContextKey = '';
     lastRefereeDecision = null;
     lastRefereeUserHash = '';
@@ -2084,6 +2139,7 @@ function initExtension() {
 
   if (event_types.MESSAGE_DELETED) {
     eventSource.on(event_types.MESSAGE_DELETED, async () => {
+      disarmUserPromptTurn();
       lastSyncedContextKey = '';
       lastRefereeDecision = null;
       lastRefereeUserHash = '';

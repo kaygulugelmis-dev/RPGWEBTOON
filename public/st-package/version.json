@@ -1,8 +1,8 @@
 {
-  "version": "8.0.0",
+  "version": "8.0.1",
   "releasedAt": "2026-12-10",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.0 (Konsolide Tek-Pass2 Mimarisi, 0ms Kural Motoru Hakem & LM Studio Çoklu Model HTTP 400 Düzeltmesi): 1) LM Studio HTTP 400 'Multiple models are loaded' Düzeltmesi: resolveTargetLmStudioModel ile her LLM çağrısında model alanı açıkça gönderilir ve LM Studio belleğinde 1'den fazla kopya yüklüyse fazlalık örnekler otomatik boşaltılır. 2) 0ms Deterministik Kural Motoru Hakem: Mesaj öncesi çalışan tehdit, zorlama, savaşçı Seviye 3+ tabanı ve eğitim hilesi hakemi artık ayrı LLM çağrısı yapmadan <1ms içinde karar verir. 3) Tek Çağrıda Birleştirilmiş Pass 2: Karakter güç seviyesi (power_tier), savaş rolü, başlangıç yetenekleri ve XP analizi mevcut Pass 2 JSON çağrısına ve 0ms deterministik yedeğe birleştirildi; tur başına LLM çağrısı 3-4'ten 1'e indirildi. 4) Tek Unload-Reload Döngüsü: VLM QC varsayılan olarak kapalı tutularak tur başına yalnızca tek bir LLM unload -> Krea 2 -> 100% GPU reload döngüsü çalışır."
+  "notes": "v8.0.1 (Sohbete Girişte Otomatik Pass 2 Tetikleme Önleme + Konsolide Tek-Pass2 Mimarisi): 1) Sohbete Girişte Otomatik Pass 2 Önleme (v8.0.1): CHAT_CHANGED, sayfa açılışı veya sekme odaklanmasında kullanıcı henüz yeni bir prompt göndermeden reconcilePendingJobs ve MESSAGE_RECEIVED üzerinden otomatik Pass 2 & LLM yüklemesi tamamen engellendi (yalnızca kullanıcı mesaj gönderdiğinde veya manuel /redraw komutuyla tetiklenir). 2) LM Studio HTTP 400 'Multiple models are loaded' Düzeltmesi: resolveTargetLmStudioModel ile her LLM çağrısında model alanı açıkça gönderilir ve fazlalık örnekler otomatik boşaltılır. 3) 0ms Deterministik Kural Motoru Hakem & Tek Çağrıda Birleştirilmiş Pass 2: Mesaj öncesi hakem <1ms kural motoruyla çalışır; güç seviyesi, yetenek ve XP analizi tek Pass 2 çağrısında birleştirildi."
 }
