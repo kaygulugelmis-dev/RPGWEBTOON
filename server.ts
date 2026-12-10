@@ -570,7 +570,7 @@ async function startServer() {
       charObj.body_sheet.body_tags = normalizeTextFragment(req.body.bodyTags);
     }
     charObj.body_sheet.version = (charObj.body_sheet.version || 0) + 1;
-    charObj.body_sheet.image_file = `sim_${slugifyId(charObj.name, 'char')}_body_v${charObj.body_sheet.version}.png`;
+    charObj.body_sheet.image_file = `sim_${slugifyId(charObj.name, 'char')}_body_v${charObj.body_sheet.version}.webp`;
     charObj.body_sheet.last_rendered_marks = [
       ...(charObj.body_sheet.permanent_marks || []),
       ...(charObj.body_sheet.transient_marks || []),
@@ -637,7 +637,7 @@ async function startServer() {
     const slug = slugifyId(label, `outfit_${nextNum}`);
     const newId = charObj.wardrobe[slug] ? `${slug}_${nextNum}` : slug;
     const now = new Date().toISOString();
-    const simFile = `sim_${slugifyId(charObj.name, 'char')}_${newId}_v1.png`;
+    const simFile = `sim_${slugifyId(charObj.name, 'char')}_${newId}_v1.webp`;
 
     const newOutfit = {
       id: newId,
@@ -690,7 +690,7 @@ async function startServer() {
       appendLog(db, 'Gardırop', `${charObj.name} "${outfit.label}" orijinal haline döndürüldü.`);
     } else {
       outfit.version = (outfit.version || 0) + 1;
-      const simFile = `sim_${slugifyId(charObj.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
+      const simFile = `sim_${slugifyId(charObj.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.webp`;
       if (!outfit.base_image_file) outfit.base_image_file = simFile;
       outfit.current_image_file = simFile;
       outfit.last_rendered_signature = computeOutfitSignature(outfit);
@@ -759,7 +759,7 @@ async function startServer() {
             refImage: promptSpec.characterRefs[0]?.refImage ?? null,
           });
           c.body_sheet.version = (c.body_sheet.version || 0) + 1;
-          c.body_sheet.image_file = `sim_${slugifyId(c.name, 'char')}_body_v${c.body_sheet.version}.png`;
+          c.body_sheet.image_file = `sim_${slugifyId(c.name, 'char')}_body_v${c.body_sheet.version}.webp`;
           c.body_sheet.last_rendered_marks = [...c.body_sheet.permanent_marks];
           c.body_sheet.needs_regen = false;
           c.body_sheet.updated_at = new Date().toISOString();
@@ -781,7 +781,7 @@ async function startServer() {
               refImage: promptSpec.characterRefs[0]?.refImage ?? null,
             });
             outfit.version = (outfit.version || 0) + 1;
-            const simFile = `sim_${slugifyId(c.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.png`;
+            const simFile = `sim_${slugifyId(c.name, 'char')}_${slugifyId(outfit.id, 'outfit')}_v${outfit.version}.webp`;
             if (!outfit.base_image_file) outfit.base_image_file = simFile;
             outfit.current_image_file = simFile;
             outfit.last_rendered_signature = computeOutfitSignature(outfit);
@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.6.0',
+      'Pass 2 v7.7.0',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.6.0 (Evrensel Gercekci RP + Hibrit Hakem + Sonuc Odakli Krea 2) — Hizli Baslangic',
-      '=============================================================================================================',
+      'Webtoon RPG Orkestrator v7.7.0 (Tam Platform WebP + Dogrulanmis GPU Offload Bariyeri + Siki Siralama) — Hizli Baslangic',
+      '=========================================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1014,11 +1014,10 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.6.0) — Evrensel Gercekci RP, Hibrit Tehdit Hakemi, Tanik Izolasyonu & Sonuc Odakli Krea 2:',
-      '   - Hibrit Tehdit Hakemi: Olagan diyaloglarda 0 ms ek yuk; yalnizca tehdit, silahli gerilim, sinir ihlali veya catismada Depth 0 kisa hakem karariyla NPC pasifligini kirar, guc dengesini ve gercek olumcullugu uygular.',
-      '   - Olum Sonrasi Giris Kilidi: Ana karakter gercekten oldugunde sohbette yeni giris sessizce kilitlenir; olum mesaji silinince, swipe edilince veya yeni sohbette otomatik acilir.',
-      '   - Sifir Bildirimli Diegetik Anlati & Tanik Izolasyonu: Yaralar, guc dengesi ve itibar sohbette oyun bildirimi olmadan dogal hikaye icinde islenir; taniksiz olaylar baska NPC\'lere sizmaz. Sidecar panelinden (Hafiza & Olaylar) incelenebilir.',
-      '   - Sonuc Odakli Krea 2 Gorselleri: Pass 2 artik oyuncunun engellenmis girisimini degil, yalnizca LLM\'nin yazdigi gercek hikaye sonucunu cizer.',
+      '4) YENI (v7.7.0) — Tam Platform WebP, Dogrulanmis GPU Offload & Siki Siralama Kilidi:',
+      '   - Tam Platform Native WebP: Krea 2 sahne, vucut/gardirop kartlari, is ciktilari ve ST sohbet gorselleri varsayilan olarak WebP (kalite 88) uretilir (%85-90 daha kucuk dosya boyutu; V2 karakter kartlari standart geregi PNG kalir).',
+      '   - Dogrulanmis GPU Offload & Otomatik Tam-GPU Geri Yukleme: LLM 0 yuklu model + VRAM temizligi dogrulanmadan Krea 2 asla baslamaz; cizim bitince ComfyUI VRAM iki asamali temizlenir ve LLM otomatik olarak tam GPU VRAM\'e geri yuklenir (Sistem RAM\'e dusme sorunu giderildi).',
+      '   - Siki Siralama & ST Giris Kilidi: Sahne analizi, VRAM offload veya gorsel uretimi surerken SillyTavern uzerinden yeni prompt gonderilemez; islemler asla ust uste binmez.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1029,7 +1028,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.6.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.7.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1056,14 +1055,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.6.0';
+      let pkgVersion = '7.7.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.6.0
+        // default 7.7.0
       }
 
       const defaultSummary = pkgNotes

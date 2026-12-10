@@ -99,13 +99,17 @@
     }
   },
   "10": {
-    "class_type": "SaveImage",
+    "class_type": "SaveAnimatedWEBP",
     "inputs": {
       "images": ["9", 0],
-      "filename_prefix": "WebtoonRPG_Krea2"
+      "filename_prefix": "WebtoonRPG_Krea2",
+      "fps": 1.0,
+      "lossless": false,
+      "quality": 88,
+      "method": "default"
     },
     "_meta": {
-      "title": "Save Image"
+      "title": "Save WebP Image"
     }
   }
 }

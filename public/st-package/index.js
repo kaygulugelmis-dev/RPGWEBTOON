@@ -51,7 +51,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.6.0';
+let sidecarVersion = '7.7.0';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -62,7 +62,13 @@ let lastLoreCheckAt = 0;
 let lastRefereeDecision = null;
 let lastRefereeUserHash = '';
 let deathLockActive = false;
-let deathLockGuardInstalled = false;
+let pipelineLockActive = false;
+let pipelineLockMessage = '';
+let refereeEvalInFlight = false;
+let sidecarPipelineLocked = false;
+let sidecarPipelinePhase = 'idle';
+let sidecarPipelineMessage = '';
+let inputLockGuardInstalled = false;
 let savedTextareaPlaceholder = null;
 
 // Optional image generation state (defaults to true on startup/fresh config)
@@ -520,6 +526,16 @@ async function pollSidecarStatusOnce() {
     if (typeof st?.imageGenerationEnabled === 'boolean' && st.imageGenerationEnabled !== imageGenerationEnabled) {
       await setImageGenerationEnabled(st.imageGenerationEnabled, { syncSidecar: false, showToast: false });
     }
+    const serverLocked = Boolean(
+      st?.pipelineLocked ||
+      st?.busy ||
+      Number(st?.activeJobCount || 0) > 0 ||
+      (st?.phase && st.phase !== 'idle')
+    );
+    sidecarPipelineLocked = serverLocked;
+    sidecarPipelinePhase = String(st?.phase || 'idle');
+    sidecarPipelineMessage = String(st?.stepLabel || st?.message || '');
+
     const suppressPass2OnlyBadge = !imageGenerationEnabled && st?.phase === 'pass2';
     if (st?.phase && st.phase !== 'idle' && st.stepLabel && !suppressPass2OnlyBadge) {
       const prog = st.totalSteps > 0 ? ` (${st.currentStep}/${st.totalSteps})` : '';
@@ -532,6 +548,7 @@ async function pollSidecarStatusOnce() {
       currentSidecarBadge = null;
       releaseScreenWakeLockIfIdle();
     }
+    recomputeInputLockState();
     renderBadgeNow();
   } catch {
     // Ignore transient network failures when phone switches networks or sleeps
@@ -546,7 +563,7 @@ function scheduleNextGlobalPoll(delayOverrideMs = null) {
     statusMonitorTimer = null;
   }
   if (typeof document !== 'undefined' && document.hidden) return;
-  const isActive = stGenerationActive || Boolean(currentSidecarBadge) || activeJobWatchers.size > 0 || inFlightMessages.size > 0;
+  const isActive = stGenerationActive || Boolean(currentSidecarBadge) || activeJobWatchers.size > 0 || inFlightMessages.size > 0 || pipelineLockActive || sidecarPipelineLocked;
   const delay = delayOverrideMs !== null ? delayOverrideMs : (isActive ? 900 : 4000);
   statusMonitorTimer = setTimeout(async () => {
     await pollSidecarStatusOnce();
@@ -625,6 +642,21 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+function inferImageFormat(meta, contentType = '') {
+  const explicit = String(meta?.format || '').trim().toLowerCase().replace(/^\./, '');
+  if (explicit === 'webp' || explicit === 'png' || explicit === 'jpg' || explicit === 'jpeg') {
+    return explicit === 'jpeg' ? 'jpg' : explicit;
+  }
+  const fname = String(meta?.filename || meta?.urlPath || '').toLowerCase();
+  if (/\.png(?:\?|$)/.test(fname)) return 'png';
+  if (/\.jpe?g(?:\?|$)/.test(fname)) return 'jpg';
+  if (/\.webp(?:\?|$)/.test(fname)) return 'webp';
+  const ct = String(contentType || meta?.mimeType || '').toLowerCase();
+  if (ct.includes('png')) return 'png';
+  if (ct.includes('jpeg') || ct.includes('jpg')) return 'jpg';
+  return 'webp';
+}
+
 async function fetchJobImagesAsBase64(imagesMeta) {
   const out = [];
   const sidecarUrl = getSidecarUrl();
@@ -633,20 +665,23 @@ async function fetchJobImagesAsBase64(imagesMeta) {
     const url = meta.urlPath.startsWith('http') ? meta.urlPath : `${sidecarUrl}${meta.urlPath}`;
     const res = await fetchWithTimeout(url, {}, 15000);
     if (!res.ok) throw new Error(`Arka plan görseli indirilemedi (${res.status})`);
+    const fmt = inferImageFormat(meta, res.headers.get('content-type') || '');
     const buf = await res.arrayBuffer();
     out.push({
       ...meta,
+      format: fmt,
       base64: arrayBufferToBase64(buf),
     });
   }
   return out;
 }
 
-async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex) {
+async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex, format = 'webp') {
   const headers = typeof ctx?.getRequestHeaders === 'function'
     ? ctx.getRequestHeaders()
     : { 'Content-Type': 'application/json' };
   const charFolder = String(ctx?.name2 || 'Assistant').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeFormat = String(format || 'webp').trim().toLowerCase().replace(/^\./, '') || 'webp';
   const filename = `webtoon_${Date.now()}_p${beatIndex + 1}`;
 
   const res = await fetch('/api/images/upload', {
@@ -654,7 +689,7 @@ async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex) {
     headers,
     body: JSON.stringify({
       image: rawBase64,
-      format: 'png',
+      format: safeFormat,
       ch_name: charFolder,
       filename
     })
@@ -684,7 +719,8 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
     const mediaAttachments = [];
     for (let i = 0; i < generatedImages.length; i++) {
       const item = generatedImages[i];
-      const savedPath = await uploadImageToSillyTavern(latestCtx, item.base64, i);
+      const itemFormat = inferImageFormat(item);
+      const savedPath = await uploadImageToSillyTavern(latestCtx, item.base64, i, itemFormat);
       mediaAttachments.push({
         url: savedPath,
         type: 'image',
@@ -726,29 +762,68 @@ function clearDepth0RefereePrompt() {
   } catch {}
 }
 
-function installDeathLockEventGuards() {
-  if (deathLockGuardInstalled || typeof document === 'undefined') return;
-  deathLockGuardInstalled = true;
-  const blockIfDead = (e) => {
-    if (!deathLockActive) return;
+function isPipelineInputLocked() {
+  return Boolean(
+    refereeEvalInFlight ||
+    inFlightMessages.size > 0 ||
+    activeJobWatchers.size > 0 ||
+    sidecarPipelineLocked
+  );
+}
+
+function getPipelineLockPlaceholder() {
+  if (pipelineLockMessage) return `${pipelineLockMessage} (işlem bitene kadar yeni mesaj kilitli)`;
+  if (sidecarPipelineMessage) return `${sidecarPipelineMessage} (işlem bitene kadar yeni mesaj kilitli)`;
+  if (refereeEvalInFlight || sidecarPipelinePhase === 'referee') return 'Tehdit hakemi sahneyi değerlendiriyor — lütfen bekleyin...';
+  if (sidecarPipelinePhase === 'pass2') return 'Sahne & hafıza analizi yapılıyor — lütfen bekleyin...';
+  if (sidecarPipelinePhase === 'unloading_llm') return 'LLM VRAM\'den boşaltılıyor (Krea 2 bariyeri) — lütfen bekleyin...';
+  if (sidecarPipelinePhase === 'assets' || sidecarPipelinePhase === 'comfy_scene') return 'Krea 2 görsel üretiyor — işlem bitene kadar yeni mesaj gönderilemez...';
+  if (sidecarPipelinePhase === 'vram_free') return 'ComfyUI VRAM temizleniyor — lütfen bekleyin...';
+  if (sidecarPipelinePhase === 'reloading_llm') return 'LLM tam GPU VRAM\'e geri yükleniyor — lütfen bekleyin...';
+  return 'Aktif sahne işlemi sürüyor — tamamlanana kadar yeni prompt kilitli...';
+}
+
+function installInputLockEventGuards() {
+  if (inputLockGuardInstalled || typeof document === 'undefined') return;
+  inputLockGuardInstalled = true;
+  const blockIfLocked = (e) => {
+    if (!deathLockActive && !pipelineLockActive) return;
     const t = e.target;
     if (!t || typeof t.closest !== 'function') return;
     const isSendInput = t.id === 'send_textarea' || Boolean(t.closest('#send_textarea'));
-    const isSendBtn = t.id === 'send_but' || Boolean(t.closest('#send_but')) || t.id === 'option_continue' || Boolean(t.closest('#option_continue')) || t.id === 'option_impersonate' || Boolean(t.closest('#option_impersonate'));
+    const isSendBtn =
+      t.id === 'send_but' || Boolean(t.closest('#send_but')) ||
+      t.id === 'option_continue' || Boolean(t.closest('#option_continue')) ||
+      t.id === 'option_impersonate' || Boolean(t.closest('#option_impersonate')) ||
+      (pipelineLockActive && (
+        t.id === 'option_regenerate' || Boolean(t.closest('#option_regenerate')) ||
+        Boolean(t.closest('.swipe_right')) || Boolean(t.closest('.swipe_left'))
+      ));
     if (isSendInput || isSendBtn) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation?.();
     }
   };
-  document.addEventListener('keydown', blockIfDead, true);
-  document.addEventListener('beforeinput', blockIfDead, true);
-  document.addEventListener('paste', blockIfDead, true);
+  document.addEventListener('keydown', blockIfLocked, true);
+  document.addEventListener('beforeinput', blockIfLocked, true);
+  document.addEventListener('paste', blockIfLocked, true);
   document.addEventListener('click', (e) => {
-    if (!deathLockActive) return;
+    if (!deathLockActive && !pipelineLockActive) return;
     const t = e.target;
     if (!t || typeof t.closest !== 'function') return;
-    if (t.closest('#send_but') || t.closest('#option_continue') || t.closest('#option_impersonate')) {
+    const blockedByDeath = Boolean(
+      t.closest('#send_but') ||
+      t.closest('#option_continue') ||
+      t.closest('#option_impersonate')
+    );
+    const blockedByPipeline = Boolean(
+      blockedByDeath ||
+      t.closest('#option_regenerate') ||
+      t.closest('.swipe_right') ||
+      t.closest('.swipe_left')
+    );
+    if ((deathLockActive && blockedByDeath) || (pipelineLockActive && blockedByPipeline)) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation?.();
@@ -756,14 +831,23 @@ function installDeathLockEventGuards() {
   }, true);
 }
 
-function applyDeathLockState(isDead) {
-  deathLockActive = Boolean(isDead);
+function recomputeInputLockState(explicitMessage = undefined) {
+  if (typeof explicitMessage === 'string') {
+    pipelineLockMessage = explicitMessage;
+  }
+  pipelineLockActive = isPipelineInputLocked();
+  if (!pipelineLockActive) {
+    pipelineLockMessage = '';
+  }
   if (typeof document === 'undefined') return;
-  installDeathLockEventGuards();
+  installInputLockEventGuards();
+
   const ta = document.getElementById('send_textarea');
   const btn = document.getElementById('send_but');
   const contBtn = document.getElementById('option_continue');
   const impBtn = document.getElementById('option_impersonate');
+  const regenBtn = document.getElementById('option_regenerate');
+  const anyLocked = deathLockActive || pipelineLockActive;
 
   if (ta) {
     if (savedTextareaPlaceholder === null) {
@@ -776,6 +860,12 @@ function applyDeathLockState(isDead) {
       ta.setAttribute('placeholder', 'Hikâye sona erdi — yeni sohbet başlatabilir veya son mesajı silerek geri dönebilirsiniz.');
       ta.style.opacity = '0.55';
       ta.style.cursor = 'not-allowed';
+    } else if (pipelineLockActive) {
+      ta.disabled = true;
+      ta.readOnly = true;
+      ta.setAttribute('placeholder', getPipelineLockPlaceholder());
+      ta.style.opacity = '0.62';
+      ta.style.cursor = 'wait';
     } else {
       ta.disabled = false;
       ta.readOnly = false;
@@ -788,7 +878,7 @@ function applyDeathLockState(isDead) {
   }
   for (const el of [btn, contBtn, impBtn]) {
     if (!el) continue;
-    if (deathLockActive) {
+    if (anyLocked) {
       el.setAttribute('aria-disabled', 'true');
       el.style.pointerEvents = 'none';
       el.style.opacity = '0.35';
@@ -798,6 +888,22 @@ function applyDeathLockState(isDead) {
       el.style.opacity = '';
     }
   }
+  if (regenBtn) {
+    if (pipelineLockActive) {
+      regenBtn.setAttribute('aria-disabled', 'true');
+      regenBtn.style.pointerEvents = 'none';
+      regenBtn.style.opacity = '0.35';
+    } else {
+      regenBtn.removeAttribute('aria-disabled');
+      regenBtn.style.pointerEvents = '';
+      regenBtn.style.opacity = '';
+    }
+  }
+}
+
+function applyDeathLockState(isDead) {
+  deathLockActive = Boolean(isDead);
+  recomputeInputLockState();
 }
 
 function syncDeathLockFromChat(ctx, explicitSnap = null) {
@@ -885,6 +991,10 @@ async function syncContextInjection(opts = {}) {
   }
 
   const seq = ++contextSyncSeq;
+  if (shouldEvalReferee) {
+    refereeEvalInFlight = true;
+    recomputeInputLockState('Tehdit hakemi sahneyi değerlendiriyor...');
+  }
   try {
     const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/context-block`, {
       method: 'POST',
@@ -903,6 +1013,13 @@ async function syncContextInjection(opts = {}) {
     if (!res.ok || seq !== contextSyncSeq) return;
     const data = await res.json();
     if (seq !== contextSyncSeq) return;
+    if (data.busy || data.pipelineLocked) {
+      sidecarPipelineLocked = true;
+      sidecarPipelinePhase = String(data.phase || 'busy');
+      sidecarPipelineMessage = String(data.message || 'Aktif işlem sürüyor...');
+      recomputeInputLockState();
+      return;
+    }
     setExtensionPrompt(
       PROMPT_TAG,
       data.injection || '',
@@ -931,6 +1048,12 @@ async function syncContextInjection(opts = {}) {
     lastSyncedContextKey = syncKey;
     lastSyncedContextAt = Date.now();
   } catch {}
+  finally {
+    if (shouldEvalReferee) {
+      refereeEvalInFlight = false;
+      recomputeInputLockState();
+    }
+  }
 }
 
 function findTargetMessageForJob(chat, job) {
@@ -1081,7 +1204,8 @@ async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda s
             throw new Error(job.error || job.progressMessage || 'Görsel üretimi başarısız');
           }
           if (job.progressMessage) {
-            showStatusBadge(job.progressMessage, { source: 'job' });
+            if (initialLabel) showStatusBadge(job.progressMessage, { source: 'job' });
+            recomputeInputLockState(job.progressMessage);
           }
         }
         await new Promise((r) => setTimeout(r, 950));
@@ -1090,10 +1214,14 @@ async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda s
       activeJobWatchers.delete(jobId);
       hideStatusBadge('job');
       releaseScreenWakeLockIfIdle();
+      sidecarPipelineLocked = false;
+      recomputeInputLockState('');
+      void pollSidecarStatusOnce();
     }
   })();
 
   activeJobWatchers.set(jobId, p);
+  recomputeInputLockState(initialLabel || 'Sahne analizi yapılıyor...');
   return p;
 }
 
@@ -1180,6 +1308,11 @@ async function processAssistantMessageAt(messageId, opts = {}) {
   if (inFlightMessages.has(lockKey)) return;
   inFlightMessages.add(lockKey);
   const effectiveRender = forceDraw || imageGenerationEnabled;
+  recomputeInputLockState(
+    effectiveRender
+      ? (forceDraw ? 'Sahne zorunlu olarak çiziliyor...' : 'Sahne analizi & görsel hattı çalışıyor...')
+      : 'Sahne & hafıza analizi yapılıyor...'
+  );
   if (effectiveRender) requestScreenWakeLock();
 
   try {
@@ -1230,15 +1363,10 @@ async function processAssistantMessageAt(messageId, opts = {}) {
     }
 
     const submitted = await submitRes.json();
-    if (!effectiveRender) {
-      // Pure LLM mode: wait silently in background to save state snapshot without interrupting chat
-      void waitForJobCompletion(submitted.jobId, '')
-        .then((job) => applyCompletedJobToChat(job, { showRecoveryToast: false }))
-        .catch(() => {});
-      return;
-    }
-
-    const job = await waitForJobCompletion(submitted.jobId, 'Pass 2 durum & sahne çıkarımı yapılıyor...');
+    const job = await waitForJobCompletion(
+      submitted.jobId,
+      effectiveRender ? 'Pass 2 durum & sahne çıkarımı yapılıyor...' : ''
+    );
     await applyCompletedJobToChat(job, { showRecoveryToast: false });
   } catch (err) {
     console.error(`[${EXT_ID}] Tur işleme hatası:`, err);
@@ -1259,6 +1387,7 @@ async function processAssistantMessageAt(messageId, opts = {}) {
     hideStatusBadge('job');
     inFlightMessages.delete(lockKey);
     releaseScreenWakeLockIfIdle();
+    recomputeInputLockState();
   }
 }
 
@@ -1843,12 +1972,17 @@ function initExtension() {
   }
 
   eventSource.on(event_types.GENERATION_STARTED, async () => {
-    if (syncDeathLockFromChat()) {
+    const isDeadNow = syncDeathLockFromChat();
+    const isPipeLocked = isPipelineInputLocked();
+    if (isDeadNow || isPipeLocked) {
       try {
         const ctx = getContextSafe();
         if (typeof ctx?.stopGeneration === 'function') ctx.stopGeneration();
         else document.getElementById('mes_stop')?.click();
       } catch {}
+      if (isPipeLocked && !isDeadNow && typeof window.toastr?.info === 'function') {
+        window.toastr.info(getPipelineLockPlaceholder(), 'Webtoon RPG Sıkı Sıralama Kilidi', { timeOut: 3500 });
+      }
       return;
     }
     stGenerationActive = true;
@@ -1885,6 +2019,7 @@ function initExtension() {
 
   if (event_types.MESSAGE_SENT) {
     eventSource.on(event_types.MESSAGE_SENT, async () => {
+      if (isPipelineInputLocked()) return;
       lastRefereeUserHash = '';
       await syncContextInjection({ force: true, evaluateReferee: true, keepReferee: true });
     });
@@ -1919,10 +2054,13 @@ function initExtension() {
 
   eventSource.on(event_types.MESSAGE_RECEIVED, (messageId) => {
     endLlmStatus();
+    // Immediately engage hard input lock before Pass 2 / Krea 2 begins so zero gap exists
+    recomputeInputLockState('Sahne analizi hazırlanıyor — lütfen bekleyin...');
     processAssistantMessageAt(messageId);
   });
 
   eventSource.on(event_types.MESSAGE_SWIPED, async (messageId) => {
+    if (isPipelineInputLocked()) return;
     const idx = typeof messageId === 'number' ? messageId : Number(messageId);
     const hasIdx = Number.isFinite(idx) && idx >= 0;
     lastSyncedContextKey = '';
@@ -1964,6 +2102,10 @@ function initExtension() {
         if (info.version) sidecarVersion = String(info.version);
         if (typeof info.imageGenerationEnabled === 'boolean') {
           void setImageGenerationEnabled(info.imageGenerationEnabled, { syncSidecar: false, showToast: false });
+        }
+        if (Number(info.activeJobCount || 0) > 0) {
+          sidecarPipelineLocked = true;
+          recomputeInputLockState('Arka planda aktif sahne işlemi sürüyor...');
         }
         console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (${sidecarUrl}, Engine=${info.engine || 'krea2'}, ImgGen=${imageGenerationEnabled ? 'ON' : 'OFF'}, ActiveJobs=${info.activeJobCount || 0}, PendingAck=${info.pendingAckCount || 0}).`);
         void syncContextInjection({ force: true });

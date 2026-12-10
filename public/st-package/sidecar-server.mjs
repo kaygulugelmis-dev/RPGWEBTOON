@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.6.0)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.7.0)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
-//        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
+//        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage + Native WebP Output
+//        + Strict Serialized Pipeline Mutex, Verified LM/ComfyUI Offload Barriers & Full-GPU LLM Reload
 //        + Universal Gemma 4 Behavioral Engine (Hybrid Threat Referee, Diegetic Injuries, Witness Isolation, Low-Token Key Memory)
-//        + Outcome-Only Krea 2 Visual Grounding, Smart Visual-Change Gate, Anti-Repetition & LM Studio 400 Hardening
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -105,6 +105,11 @@ const DEFAULT_CONFIG = {
   qcMaxRetries: 1,
   qcVisionModel: '',
   imageGenerationEnabled: true,
+  // v7.7.0 Native WebP Output & Strict Verified Offload Barriers
+  imageFormat: 'webp',
+  webpQuality: 88,
+  strictOffloadBarrier: true,
+  autoReloadLmOnGpu: true,
   // v7.5.1 Lossless Performance & 16 GB VRAM/RAM Safe Optimizations
   unetWeightDtype: 'default',
   useSageAttention: 'auto',
@@ -123,8 +128,14 @@ const DEFAULT_CONFIG = {
 };
 
 const sseClients = new Set();
-let jobStatus = { busy: false, phase: 'idle', message: '', stepLabel: '', current: 0, currentStep: 0, total: 0, totalSteps: 0, activeJobId: '', activeChatId: '', updatedAt: new Date().toISOString() };
+let jobStatus = { busy: false, pipelineLocked: false, phase: 'idle', message: '', stepLabel: '', current: 0, currentStep: 0, total: 0, totalSteps: 0, activeJobId: '', activeChatId: '', updatedAt: new Date().toISOString() };
 let currentActiveJobMeta = { jobId: '', chatId: '' };
+let pipelineActiveDepth = 0;
+let lastUnloadedLmModel = null;
+let lastOffloadHealth = null;
+function isPipelineLocked() {
+  return pipelineActiveDepth > 0 || jobStatus.phase !== 'idle';
+}
 function broadcastSseEvent(eventName, payload) {
   if (!sseClients.size) return;
   const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -133,8 +144,10 @@ function broadcastSseEvent(eventName, payload) {
   }
 }
 function updateJobStatus(phase, message, current = 0, total = 0) {
+  const locked = phase !== 'idle' || pipelineActiveDepth > 0;
   jobStatus = {
-    busy: phase !== 'idle',
+    busy: locked,
+    pipelineLocked: locked,
     phase,
     message,
     stepLabel: message,
@@ -147,6 +160,28 @@ function updateJobStatus(phase, message, current = 0, total = 0) {
     updatedAt: new Date().toISOString(),
   };
   broadcastSseEvent('status', jobStatus);
+}
+
+function detectImageFormat(buf, fallbackFilename = '') {
+  if (Buffer.isBuffer(buf) && buf.length >= 12) {
+    if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) {
+      return { ext: 'webp', mime: 'image/webp' };
+    }
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { ext: 'png', mime: 'image/png' };
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+  }
+  const low = String(fallbackFilename || '').toLowerCase();
+  if (low.endsWith('.webp')) return { ext: 'webp', mime: 'image/webp' };
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return { ext: 'jpg', mime: 'image/jpeg' };
+  return { ext: 'png', mime: 'image/png' };
+}
+
+function getMimeTypeForFile(filename, buf = null) {
+  return detectImageFormat(buf, filename).mime;
 }
 
 function isTailscaleIpv4(ip) {
@@ -185,7 +220,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.6.0');
+  return (cachedPackageVersion = '7.7.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -293,6 +328,10 @@ function sanitizeConfigObject(raw) {
     qcMaxRetries: Math.round(clampNum(s.qcMaxRetries, 1, 3, 1)),
     qcVisionModel: String(s.qcVisionModel || '').trim(),
     imageGenerationEnabled: s.imageGenerationEnabled !== false,
+    imageFormat: s.imageFormat === 'png' ? 'png' : 'webp',
+    webpQuality: Math.round(clampNum(s.webpQuality, 60, 100, 88)),
+    strictOffloadBarrier: s.strictOffloadBarrier !== false,
+    autoReloadLmOnGpu: s.autoReloadLmOnGpu !== false,
     unetWeightDtype: ['auto', 'default', 'fp8_e4m3fn', 'fp8_e4m3fn_fast', 'fp8_e5m2'].includes(s.unetWeightDtype) ? s.unetWeightDtype : 'default',
     useSageAttention: ['auto', 'on', 'off'].includes(s.useSageAttention) ? s.useSageAttention : 'auto',
     useTorchCompile: Boolean(s.useTorchCompile),
@@ -461,7 +500,8 @@ function recordDebugGenerationTrace(entry, pngBuffer = null) {
     const id = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     let previewImageFile = '';
     if (pngBuffer && Buffer.isBuffer(pngBuffer) && pngBuffer.length > 0) {
-      previewImageFile = `${id}.png`;
+      const fmt = detectImageFormat(pngBuffer);
+      previewImageFile = `${id}.${fmt.ext}`;
       fs.writeFileSync(path.join(DEBUG_IMAGES_DIR, previewImageFile), pngBuffer);
     }
     const posStr = String(entry?.finalPositivePrompt || entry?.workflow?.actualPositiveSent || '');
@@ -2072,7 +2112,18 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     inputs: { model: mLink, positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: Number(seed) || Math.floor(Math.random() * 1e14), steps, cfg: cfgScale, sampler_name: cfg.samplerName || 'euler', scheduler: cfg.scheduler || 'simple', denoise: 1.0 },
   };
   wf['9'] = { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['3', 0] } };
-  wf['10'] = { class_type: 'SaveImage', inputs: { images: ['9', 0], filename_prefix: compiled.isBodySheet ? 'WebtoonRPG_Krea2_Body' : compiled.isOutfitSheet ? 'WebtoonRPG_Krea2_Outfit' : 'WebtoonRPG_Krea2_Scene' } };
+  const savePrefix = compiled.isBodySheet ? 'WebtoonRPG_Krea2_Body' : compiled.isOutfitSheet ? 'WebtoonRPG_Krea2_Outfit' : 'WebtoonRPG_Krea2_Scene';
+  const wantWebp = !compiled.forcePngOutput && cfg.imageFormat !== 'png';
+  const webpQuality = Math.round(clampNum(cfg.webpQuality, 60, 100, 88));
+  // Prefer ComfyUI's built-in SaveAnimatedWEBP (100% standard schema across ComfyUI builds, outputs crisp single-frame .webp);
+  // fall back to custom SaveWEBP only if SaveAnimatedWEBP is explicitly absent, else SaveImage.
+  if (wantWebp && caps.hasSaveAnimatedWebp !== false) {
+    wf['10'] = { class_type: 'SaveAnimatedWEBP', inputs: { images: ['9', 0], filename_prefix: savePrefix, fps: 1.0, lossless: false, quality: webpQuality, method: 'default' } };
+  } else if (wantWebp && caps.hasSaveWebp) {
+    wf['10'] = { class_type: 'SaveWEBP', inputs: { images: ['9', 0], filename_prefix: savePrefix, quality: webpQuality, lossless: false } };
+  } else {
+    wf['10'] = { class_type: 'SaveImage', inputs: { images: ['9', 0], filename_prefix: savePrefix } };
+  }
   return wf;
 }
 
@@ -2989,11 +3040,12 @@ async function readComfyMemStats(cfg) {
   } catch { return null; }
 }
 
-async function waitForVramReclaim(cfg, maxWaitMs = 2200) {
+async function waitForVramReclaim(cfg, maxWaitMs = 4500, targetFreeRatio = 0.80) {
   const start = Date.now();
   let prevFree = -1;
   let stableTicks = 0;
   let lastStats = null;
+  const ratioTarget = clampNum(targetFreeRatio, 0.55, 0.95, 0.80);
   while (Date.now() - start < maxWaitMs) {
     lastStats = await readComfyMemStats(cfg);
     if (!lastStats || !lastStats.vramTotalGb || lastStats.vramFreeGb == null) {
@@ -3001,82 +3053,190 @@ async function waitForVramReclaim(cfg, maxWaitMs = 2200) {
       break;
     }
     const freeRatio = lastStats.vramFreeGb / lastStats.vramTotalGb;
-    if (freeRatio >= 0.72) break;
-    if (prevFree >= 0 && Math.abs(lastStats.vramFreeGb - prevFree) < 0.15) {
+    if (freeRatio >= ratioTarget) break;
+    if (prevFree >= 0 && Math.abs(lastStats.vramFreeGb - prevFree) < 0.12) {
       stableTicks += 1;
-      if (stableTicks >= 2 && freeRatio >= 0.55) break;
+      // Require 3 consecutive stable ticks AND near-target reclaim (>= 74%) before exiting early
+      if (stableTicks >= 3 && freeRatio >= Math.max(0.74, ratioTarget - 0.08)) break;
     } else {
       stableTicks = 0;
     }
     prevFree = lastStats.vramFreeGb;
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 300));
   }
   return lastStats;
 }
 
+function getLmsCliPath() {
+  if (process.platform === 'win32') {
+    const winBin = path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe');
+    if (fs.existsSync(winBin)) return winBin;
+  }
+  return 'lms';
+}
+
+function runLmsCli(args, timeoutMs = 15_000) {
+  return new Promise((resolve) => {
+    execFile(getLmsCliPath(), args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        code: err?.code ?? 0,
+        stdout: String(stdout || '').trim(),
+        stderr: String(stderr || '').trim(),
+      });
+    });
+  });
+}
+
+async function collectLmStudioLoadedModels(cfg) {
+  const targets = [];
+  const seen = new Set();
+  const addTarget = (instanceId, modelId, meta = {}) => {
+    const key = String(instanceId || modelId || '').trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    targets.push({
+      instance_id: key,
+      id: String(modelId || key),
+      key: String(meta.modelKey || modelId || key),
+      contextLength: Number(meta.contextLength) || 0,
+      gpuOffloadRatio: meta.gpuOffloadRatio ?? null,
+      offloadKvToGpu: meta.offloadKvToGpu ?? null,
+      sizeGb: meta.sizeGb ?? null,
+    });
+  };
+  // 1) LM Studio v0.3.9+ / v0.4 REST API (/api/v1/models -> models[].loaded_instances[])
+  try {
+    const r1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models`, {}, 2500);
+    if (r1.ok) {
+      const j1 = await r1.json();
+      const models = Array.isArray(j1?.models) ? j1.models : (Array.isArray(j1?.data) ? j1.data : []);
+      for (const m of models) {
+        const sizeGb = typeof m?.size_bytes === 'number' && m.size_bytes > 0
+          ? Math.round((m.size_bytes / (1024 ** 3)) * 100) / 100
+          : null;
+        if (Array.isArray(m?.loaded_instances) && m.loaded_instances.length) {
+          for (const inst of m.loaded_instances) {
+            const ic = inst?.config || {};
+            const rawGpu = ic.gpu_offload ?? ic.gpu?.ratio ?? ic.n_gpu_layers ?? null;
+            const gpuOffloadRatio = typeof rawGpu === 'number' ? rawGpu : (rawGpu === 'max' ? 1 : (rawGpu === 'off' ? 0 : null));
+            addTarget(inst?.id || inst?.instance_id || m.key || m.id, m.key || m.id, {
+              modelKey: m.key || m.id,
+              contextLength: Number(ic.context_length || m.loaded_context_length || m.max_context_length || 0),
+              gpuOffloadRatio,
+              offloadKvToGpu: typeof ic.offload_kv_cache_to_gpu === 'boolean' ? ic.offload_kv_cache_to_gpu : null,
+              sizeGb,
+            });
+          }
+        } else if (m?.state === 'loaded') {
+          addTarget(m.instance_id || m.key || m.id, m.id || m.key, {
+            modelKey: m.key || m.id,
+            contextLength: Number(m.loaded_context_length || m.max_context_length || 0),
+            sizeGb,
+          });
+        }
+      }
+    }
+  } catch {}
+  // 2) LM Studio legacy /api/v0/models
+  try {
+    const r0 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 2500);
+    if (r0.ok) {
+      const list = ((await r0.json())?.data || []).filter((m) => m.state === 'loaded');
+      for (const m of list) {
+        addTarget(m.instance_id || m.id, m.id, {
+          modelKey: m.id,
+          contextLength: Number(m.loaded_context_length || m.max_context_length || 0),
+        });
+      }
+    }
+  } catch {}
+  return targets;
+}
+
+async function inspectLmStudioOffloadHealth(cfg, extra = {}) {
+  const [loaded, mem] = await Promise.all([
+    collectLmStudioLoadedModels(cfg),
+    readComfyMemStats(cfg),
+  ]);
+  const primary = loaded[0] || null;
+  let ramOffloadSuspected = false;
+  let warningTr = '';
+
+  if (primary) {
+    const isLargeModel = /(?:24b|26b|27b|30b|32b|34b|70b|72b)/i.test(primary.key || primary.id);
+    if (typeof primary.gpuOffloadRatio === 'number' && primary.gpuOffloadRatio >= 0 && primary.gpuOffloadRatio < 0.92) {
+      ramOffloadSuspected = true;
+      warningTr = `LM Studio GPU katman oranı düşük (${Math.round(primary.gpuOffloadRatio * 100)}%) — model kısmen Sistem RAM üzerinde çalışıyor!`;
+    } else if (primary.offloadKvToGpu === false) {
+      ramOffloadSuspected = true;
+      warningTr = 'LM Studio KV Cache GPU yerine Sistem RAM üzerinde tutuluyor — yanıt süresi yavaşlar!';
+    } else if (mem?.vramTotalGb && mem.vramUsedGb != null) {
+      if (isLargeModel && mem.vramUsedGb < 3.5) {
+        ramOffloadSuspected = true;
+        warningTr = `${primary.id} yüklü görünüyor ancak VRAM kullanımı yalnızca ${mem.vramUsedGb} GB — model Sistem RAM (CPU) üzerinde çalışıyor olabilir!`;
+      } else if (primary.sizeGb && primary.sizeGb >= 6 && mem.vramUsedGb < primary.sizeGb * 0.45) {
+        ramOffloadSuspected = true;
+        warningTr = `Model boyutu ~${primary.sizeGb} GB ancak GPU VRAM kullanımı ${mem.vramUsedGb} GB — kısmi RAM taşması tespit edildi!`;
+      }
+    }
+  }
+
+  const health = {
+    checkedAt: new Date().toISOString(),
+    loadedCount: loaded.length,
+    loadedModels: loaded,
+    primaryModel: primary?.id || '',
+    gpuName: mem?.gpuName || '',
+    vramTotalGb: mem?.vramTotalGb ?? null,
+    vramFreeGb: mem?.vramFreeGb ?? null,
+    vramUsedGb: mem?.vramUsedGb ?? null,
+    ramTotalGb: mem?.ramTotalGb ?? null,
+    ramFreeGb: mem?.ramFreeGb ?? null,
+    ramOffloadSuspected,
+    warningTr,
+    ...extra,
+  };
+  lastOffloadHealth = health;
+  return health;
+}
+
 async function unloadLmStudioModels(cfg, opts = {}) {
-  if (!opts.force && cfg?.vramStrategy === 'keep_resident') return false;
+  if (!opts.force && cfg?.vramStrategy === 'keep_resident') return { ok: true, skipped: true, remaining: [] };
+  const strictBarrier = opts.strict !== undefined ? Boolean(opts.strict) : (cfg?.strictOffloadBarrier !== false);
   let needCliFallback = false;
   let hadLoadedModels = false;
 
-  const collectLoadedTargets = async () => {
-    const targets = [];
-    const seen = new Set();
-    const addTarget = (instanceId, modelId) => {
-      const key = String(instanceId || modelId || '').trim();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      targets.push({ instance_id: key, id: String(modelId || key) });
-    };
-    // 1) LM Studio v0.3.9+ / v0.4 REST API (/api/v1/models -> models[].loaded_instances[].id)
-    try {
-      const r1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models`, {}, 2500);
-      if (r1.ok) {
-        const j1 = await r1.json();
-        const models = Array.isArray(j1?.models) ? j1.models : (Array.isArray(j1?.data) ? j1.data : []);
-        for (const m of models) {
-          if (Array.isArray(m?.loaded_instances) && m.loaded_instances.length) {
-            for (const inst of m.loaded_instances) {
-              addTarget(inst?.id || inst?.instance_id || m.key || m.id, m.key || m.id);
-            }
-          } else if (m?.state === 'loaded') {
-            addTarget(m.instance_id || m.key || m.id, m.id || m.key);
-          }
-        }
-      }
-    } catch {}
-    // 2) LM Studio legacy /api/v0/models
-    try {
-      const r0 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 2500);
-      if (r0.ok) {
-        const list = ((await r0.json())?.data || []).filter((m) => m.state === 'loaded');
-        for (const m of list) addTarget(m.instance_id || m.id, m.id);
-      }
-    } catch {}
-    return targets;
-  };
-
   try {
-    const targets = await collectLoadedTargets();
+    const targets = await collectLmStudioLoadedModels(cfg);
     if (targets.length > 0) {
       hadLoadedModels = true;
+      // Remember the active LLM so we can cleanly reload it onto 100% GPU VRAM after ComfyUI finishes
+      const nonVlm = targets.find((t) => !/vl|vision|llava|pixtral|qwen.*vl/i.test(t.key || t.id)) || targets[0];
+      if (nonVlm) {
+        lastUnloadedLmModel = {
+          key: nonVlm.key || nonVlm.id,
+          id: nonVlm.id,
+          contextLength: nonVlm.contextLength || 0,
+          capturedAt: Date.now(),
+        };
+      }
       const results = await Promise.all(targets.map(async (t) => {
         const body = JSON.stringify({ instance_id: t.instance_id, identifier: t.instance_id, id: t.id });
-        const u1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 5000).catch(() => null);
+        const u1 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 6000).catch(() => null);
         if (u1?.ok) return true;
-        const u0 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 5000).catch(() => null);
+        const u0 = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models/unload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, 6000).catch(() => null);
         return Boolean(u0?.ok);
       }));
       if (!results.every(Boolean)) needCliFallback = true;
       else {
-        // Verify LM Studio actually dropped every loaded model (avoids lingering Shared GPU Memory spillover!)
-        await new Promise((r) => setTimeout(r, 300));
-        const stillLoaded = await collectLoadedTargets();
+        await new Promise((r) => setTimeout(r, 350));
+        const stillLoaded = await collectLmStudioLoadedModels(cfg);
         if (stillLoaded.length > 0) needCliFallback = true;
       }
     } else {
       const mem = await readComfyMemStats(cfg);
-      if (mem?.vramTotalGb && mem.vramFreeGb != null && (mem.vramFreeGb / mem.vramTotalGb) < 0.68) {
+      if (mem?.vramTotalGb && mem.vramFreeGb != null && (mem.vramFreeGb / mem.vramTotalGb) < 0.72) {
         needCliFallback = true;
       }
     }
@@ -3085,34 +3245,146 @@ async function unloadLmStudioModels(cfg, opts = {}) {
   }
 
   if (needCliFallback) {
-    const lms = process.platform === 'win32' && fs.existsSync(path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe')) ? path.join(os.homedir(), '.lmstudio', 'bin', 'lms.exe') : 'lms';
-    await new Promise((r) => execFile(lms, ['unload', '--all'], { timeout: 10000, windowsHide: true }, () => r()));
+    await runLmsCli(['unload', '--all'], 12_000);
   }
 
-  if (hadLoadedModels || needCliFallback) {
-    await waitForVramReclaim(cfg, 3600);
+  // Hard verification barrier (up to 12s): NEVER let ComfyUI start while an LLM is still holding VRAM!
+  let remaining = await collectLmStudioLoadedModels(cfg);
+  const verifyStart = Date.now();
+  let cliRetried = false;
+  while (remaining.length > 0 && Date.now() - verifyStart < 12_000) {
+    if (!cliRetried && Date.now() - verifyStart >= 3500) {
+      cliRetried = true;
+      await runLmsCli(['unload', '--all'], 12_000);
+    }
+    await new Promise((r) => setTimeout(r, 450));
+    remaining = await collectLmStudioLoadedModels(cfg);
   }
-  return true;
+
+  const memAfter = (hadLoadedModels || needCliFallback || remaining.length === 0)
+    ? await waitForVramReclaim(cfg, 5000, 0.80)
+    : await readComfyMemStats(cfg);
+
+  if (remaining.length > 0 && strictBarrier) {
+    const names = remaining.map((m) => m.id).join(', ');
+    throw new Error(`Katı Offload Bariyeri: LM Studio modeli VRAM'den boşaltılamadı (${names}). Çakışma ve Sistem RAM taşmasını önlemek için Krea 2 başlatılmadı.`);
+  }
+
+  lastOffloadHealth = {
+    ...(lastOffloadHealth || {}),
+    checkedAt: new Date().toISOString(),
+    phase: 'lm_unloaded',
+    loadedCount: remaining.length,
+    loadedModels: remaining,
+    vramTotalGb: memAfter?.vramTotalGb ?? null,
+    vramFreeGb: memAfter?.vramFreeGb ?? null,
+    vramUsedGb: memAfter?.vramUsedGb ?? null,
+    ramOffloadSuspected: false,
+    warningTr: remaining.length > 0 ? `LM Studio boşaltılamadı: ${remaining.map((m) => m.id).join(', ')}` : '',
+  };
+  return { ok: remaining.length === 0, skipped: false, remaining, memAfter };
 }
 
 async function freeComfyVram(cfg, opts = {}) {
   const strategy = opts.strategy || cfg?.vramStrategy || 'smart_16gb';
-  if (!opts.force && strategy === 'keep_resident') return false;
-  // CRITICAL (v7.5.1): ComfyUI's /free MUST receive BOTH unload_models=true AND free_memory=true!
-  // Passing free_memory=false leaves PyTorch's CUDA caching allocator + PromptExecutor tensor cache holding
-  // 14-18 GB of VRAM & pinned RAM, causing Windows Shared GPU Memory spillover (29/31 GB RAM + SSD thrashing).
-  // Meanwhile, comfyUploadCache tracks files already stored on disk in ComfyUI/input/ (0 RAM/VRAM cost), so
-  // keeping comfyUploadCache warm in smart_16gb preserves zero-upload speed with 100% clean VRAM/RAM release!
+  if (!opts.force && strategy === 'keep_resident') return { ok: true, skipped: true };
+  // CRITICAL (v7.7.0): Wait for ComfyUI running queue to reach 0, then flush BOTH unload_models AND free_memory.
+  // If PyTorch's CUDA caching allocator still retains reserved blocks (freeRatio < 0.78), issue a second /free pass
+  // so Gemma 4 26B-A4B ALWAYS sees >=82% clean VRAM and never spills into System RAM!
   try {
-    await fetchWithTimeout(`${cfg.comfyUrl}/free`, {
+    const qStart = Date.now();
+    while (Date.now() - qStart < 4000) {
+      const qr = await fetchWithTimeout(`${cfg.comfyUrl}/queue`, {}, 1800).catch(() => null);
+      if (!qr?.ok) break;
+      const qj = await qr.json().catch(() => null);
+      if (!Array.isArray(qj?.queue_running) || qj.queue_running.length === 0) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    const sendFree = () => fetchWithTimeout(`${cfg.comfyUrl}/free`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ unload_models: true, free_memory: true }),
-    }, 5000);
+    }, 6000);
+
+    await sendFree();
     if (opts.forceFull || strategy === 'aggressive_swap') comfyUploadCache.clear();
-    await waitForVramReclaim(cfg, 1800);
-    return true;
-  } catch { return false; }
+    let memAfter = await waitForVramReclaim(cfg, 4000, 0.82);
+
+    if (memAfter?.vramTotalGb && memAfter.vramFreeGb != null && (memAfter.vramFreeGb / memAfter.vramTotalGb) < 0.78) {
+      await new Promise((r) => setTimeout(r, 300));
+      await sendFree().catch(() => null);
+      memAfter = await waitForVramReclaim(cfg, 4000, 0.82);
+    }
+    return { ok: true, skipped: false, memAfter };
+  } catch { return { ok: false, skipped: false, memAfter: null }; }
+}
+
+async function reloadLmStudioOnGpu(cfg, opts = {}) {
+  if (!opts.force && (cfg?.autoReloadLmOnGpu === false || cfg?.vramStrategy === 'keep_resident')) {
+    return { ok: true, skipped: true, reason: 'disabled_by_config' };
+  }
+  const alreadyLoaded = await collectLmStudioLoadedModels(cfg);
+  if (alreadyLoaded.length > 0 && !opts.force) {
+    const health = await inspectLmStudioOffloadHealth(cfg, { phase: 'lm_already_loaded' });
+    return { ok: true, skipped: true, reason: 'already_loaded', health };
+  }
+
+  let targetKey = String(opts.modelKey || lastUnloadedLmModel?.key || '').trim();
+  if (!targetKey && cfg?.lmModel && cfg.lmModel !== 'local-model') {
+    targetKey = String(cfg.lmModel).trim();
+  }
+  if (!targetKey) {
+    // Fallback: pick first non-VLM / non-embedding model from LM Studio catalog if available
+    try {
+      const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 2500);
+      if (r.ok) {
+        const list = (await r.json())?.data || [];
+        const cand = list.find((m) => m.id && !/embed/i.test(m.id) && !isVlmModel(m)) || list.find((m) => m.id && !/embed/i.test(m.id));
+        if (cand?.id) targetKey = cand.id;
+      }
+    } catch {}
+  }
+  if (!targetKey) return { ok: false, skipped: true, reason: 'no_target_model' };
+
+  const memBefore = await readComfyMemStats(cfg);
+  const ctxLen = Number(opts.contextLength || lastUnloadedLmModel?.contextLength || 0);
+  let loadedVia = '';
+
+  // 1) Try LM Studio v1 REST load endpoint with explicit GPU KV cache + Flash Attention
+  try {
+    const payload = {
+      model: targetKey,
+      offload_kv_cache_to_gpu: true,
+      flash_attention: true,
+    };
+    if (ctxLen >= 2048) payload.context_length = ctxLen;
+    const rLoad = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v1/models/load`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }, 45_000);
+    if (rLoad.ok) loadedVia = 'rest_v1';
+  } catch {}
+
+  // 2) CLI fallback: `lms load <targetKey> --gpu max [-c <ctxLen>] -y` (guarantees 100% GPU layers!)
+  if (!loadedVia) {
+    const cliArgs = ['load', targetKey, '--gpu', 'max', '-y'];
+    if (ctxLen >= 2048) cliArgs.push('--context-length', String(ctxLen));
+    const cliRes = await runLmsCli(cliArgs, 45_000);
+    if (cliRes.ok) loadedVia = 'lms_cli_gpu_max';
+  }
+
+  await new Promise((r) => setTimeout(r, 400));
+  const health = await inspectLmStudioOffloadHealth(cfg, {
+    phase: 'lm_reloaded_gpu',
+    loadedVia,
+    vramFreeBeforeReloadGb: memBefore?.vramFreeGb ?? null,
+    vramDeltaGb: (memBefore?.vramFreeGb != null && lastOffloadHealth?.vramFreeGb != null)
+      ? Math.round(Math.max(0, memBefore.vramFreeGb - lastOffloadHealth.vramFreeGb) * 100) / 100
+      : null,
+  });
+  return { ok: health.loadedCount > 0, loadedVia, targetKey, health };
 }
 
 const comfyUploadCache = new Map();
@@ -3149,7 +3421,7 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     comfyReachable: false, hasKrea2ClipType: false, hasKrea2RefEncoder: false, krea2RefTextParam: 'prompt',
     krea2RefHasDetail: true, krea2RefHasLayoutSplit: false, hasKrea2RefLoraLoader: false, krea2RefLoraHasClip: false,
     hasAltKrea2Encoder: false, hasAuraFlowShift: false, hasEmptySd3Latent: true, hasConditioningZeroOut: true,
-    hasLoraLoader: false, hasLoraLoaderModelOnly: false, unetMatched: false, clipMatched: false, vaeMatched: false,
+    hasLoraLoader: false, hasLoraLoaderModelOnly: false, hasSaveWebp: false, hasSaveAnimatedWebp: false, unetMatched: false, clipMatched: false, vaeMatched: false,
     refLoraMatched: false, clipIsFp8Warning: isClipFp8(cfg.clipName), resolvedUnetName: cfg.unetName,
     resolvedClipName: cfg.clipName, resolvedVaeName: cfg.vaeName, resolvedRefLoraName: cfg.refLoraName,
     availableUnets: [], availableClips: [], availableVaes: [], availableLoras: [],
@@ -3176,6 +3448,8 @@ async function detectComfyCapabilities(cfg, opts = {}) {
     base.hasLoraLoader = Boolean(info.LoraLoader);
     base.hasLoraLoaderModelOnly = Boolean(info.LoraLoaderModelOnly);
     base.hasAltKrea2Encoder = Boolean(info.Krea2TextEncode);
+    base.hasSaveWebp = Boolean(info.SaveWEBP);
+    base.hasSaveAnimatedWebp = Boolean(info.SaveAnimatedWEBP);
 
     if (statsRes?.ok) {
       try {
@@ -3291,8 +3565,9 @@ async function uploadBufferToComfy(cfg, buf, filename, statsTracker = null) {
     if (statsTracker) statsTracker.uploadsSkipped = (statsTracker.uploadsSkipped || 0) + 1;
     return cached.comfyName;
   }
+  const fmt = detectImageFormat(buf, filename);
   const form = new FormData();
-  form.append('image', new Blob([buf], { type: 'image/png' }), filename);
+  form.append('image', new Blob([buf], { type: fmt.mime }), filename);
   form.append('overwrite', 'true');
   const r = await fetch(`${cfg.comfyUrl}/upload/image`, { method: 'POST', body: form });
   if (!r.ok) throw new Error(`ComfyUI /upload/image hatası (${r.status})`);
@@ -3314,6 +3589,8 @@ async function fetchComfyHistoryImage(comfyUrl, pid) {
   if (entry?.outputs) {
     for (const o of Object.values(entry.outputs)) {
       if (o.images?.length) return o.images[0];
+      if (o.gifs?.length) return o.gifs[0];
+      if (o.webp?.length) return o.webp[0];
     }
   }
   return null;
@@ -3454,11 +3731,12 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         }
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
-      const fn = `${safeChat}_${safeChar}_body_v${nextVer}.png`;
       const seed = charSeed + (nextVer - 1) * 31;
       const spec = buildBodySheetPrompt(c, cfg, prevRef, prevRefSourceType);
       const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
       const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+      const bodyFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
+      const fn = `${safeChat}_${safeChar}_body_v${nextVer}.${bodyFmt.ext}`;
       stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
       fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
       const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
@@ -3510,11 +3788,12 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
           }
         }
         const nextVer = (o.version || 0) + 1;
-        const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.png`;
         const seed = charSeed + nextVer * 17;
         const spec = buildOutfitSheetPrompt(c, o, cfg, anchorRef, srcType);
         const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
         const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        const outfitFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
+        const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.${outfitFmt.ext}`;
         stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
         fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
         const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
@@ -3545,7 +3824,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
   return uploaded;
 }
 
-async function runQcVlm(cfg, pngBuf, activeNames, reg) {
+async function runQcVlm(cfg, imgBuf, activeNames, reg) {
   let modelId = cfg.qcVisionModel || '';
   if (!modelId) {
     try {
@@ -3558,6 +3837,7 @@ async function runQcVlm(cfg, pngBuf, activeNames, reg) {
   }
   const thresh = cfg.qcStrictness === 'low' ? 60 : cfg.qcStrictness === 'high' ? 88 : 75;
   if (!modelId) return { passed: true, skippedVisionError: true, score: 100, threshold: thresh, defects: [], summaryTr: 'Vision modeli yok, QC atlandı' };
+  const imgFmt = detectImageFormat(imgBuf);
   try {
     const res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3565,7 +3845,7 @@ async function runQcVlm(cfg, pngBuf, activeNames, reg) {
         model: modelId, temperature: 0.05, max_tokens: 800,
         messages: [
           { role: 'system', content: 'Inspect this webtoon image for character count, cloning, anatomy, and clothing accuracy. Return ONLY JSON.' },
-          { role: 'user', content: [{ type: 'text', text: `Expected count: ${activeNames.length}. Cast: ${activeNames.map((n) => `${n} (${reg.characters?.[n]?.base_tags || ''})`).join('; ')}` }, { type: 'image_url', image_url: { url: `data:image/png;base64,${pngBuf.toString('base64')}` } }] },
+          { role: 'user', content: [{ type: 'text', text: `Expected count: ${activeNames.length}. Cast: ${activeNames.map((n) => `${n} (${reg.characters?.[n]?.base_tags || ''})`).join('; ')}` }, { type: 'image_url', image_url: { url: `data:${imgFmt.mime};base64,${imgBuf.toString('base64')}` } }] },
         ],
         response_format: { type: 'json_schema', json_schema: { name: 'qc_krea2', strict: true, schema: QC_SCHEMA } },
       }),
@@ -3594,14 +3874,16 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
   let assetsMs = 0;
   let scenesMs = 0;
   let vramFreeMs = 0;
+  let lmReloadMs = 0;
   const accelSet = new Set();
   if (caps.comfyHasSageCliFlag) accelSet.add('CLI:--use-sage-attention');
   if (caps.comfyHasFastCliFlag) accelSet.add('CLI:--fast');
 
   try {
+    // STRICT BARRIER (v7.7.0): LLM MUST finish and be 100% unloaded from VRAM BEFORE Krea 2 begins!
     if (cfg.vramStrategy !== 'keep_resident') {
       const tUnload = Date.now();
-      updateJobStatus('unloading_llm', 'LM Studio VRAM boşaltılıyor (Krea 2 için)...', 0, panels.length);
+      updateJobStatus('unloading_llm', 'LM Studio VRAM\'den boşaltılıyor (Krea 2 bariyeri)...', 0, panels.length);
       await unloadLmStudioModels(cfg);
       vramUnloadMs = Date.now() - tUnload;
     }
@@ -3619,7 +3901,11 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
       let best = null;
 
       for (let att = 1; att <= maxAtt; att++) {
-        if (att > 1) { await unloadLmStudioModels(cfg); freed = false; }
+        if (att > 1) {
+          updateJobStatus('unloading_llm', 'LM Studio QC sonrası tekrar VRAM\'den boşaltılıyor...', i + 1, panels.length);
+          await unloadLmStudioModels(cfg);
+          freed = false;
+        }
         const seed = Math.floor(Math.random() * 1e14);
         updateJobStatus('comfy_scene', `Krea 2 sahne #${i + 1} çiziliyor (${cfg.steps} adım · Deneme ${att}/${maxAtt})...`, i + 1, panels.length);
         const graph = buildWorkflow(compiled, cfg, seed, undefined, caps);
@@ -3657,8 +3943,10 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
       }
 
       if (best?.traceId) updateDebugTraceById(best.traceId, { selectedAsFinal: true });
+      const bestFmt = detectImageFormat(best.buf, best.comfyFilename);
       images.push({
-        base64: best.buf.toString('base64'), prompt: best.compiled.prompt, rawPrompt: best.compiled.prompt,
+        base64: best.buf.toString('base64'), format: bestFmt.ext, mimeType: bestFmt.mime,
+        prompt: best.compiled.prompt, rawPrompt: best.compiled.prompt,
         comfyFilename: best.comfyFilename, shotType: best.compiled.shotType, cameraAngle: best.compiled.cameraAngle,
         usedRefEncoder: best.compiled.characterRefEntries.length > 0, seed: best.seed, qcReport: best.qcReport,
       });
@@ -3666,10 +3954,17 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
   } finally {
     if (!freed) {
       const tFree = Date.now();
+      updateJobStatus('vram_free', 'ComfyUI VRAM temizleniyor (LLM için alan açılıyor)...', panels.length, panels.length);
       await freeComfyVram(cfg);
       vramFreeMs = Date.now() - tFree;
     }
-    updateJobStatus('idle', '', 0, 0);
+    if (cfg.autoReloadLmOnGpu !== false && cfg.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+      const tReload = Date.now();
+      updateJobStatus('reloading_llm', `LLM tam GPU VRAM'e geri yükleniyor (${lastUnloadedLmModel.id})...`, panels.length, panels.length);
+      try { await reloadLmStudioOnGpu(cfg); } catch {}
+      lmReloadMs = Date.now() - tReload;
+    }
+    if (pipelineActiveDepth <= 0) updateJobStatus('idle', '', 0, 0);
   }
   const pass2Ms = Number(perfContext.pass2Ms || 0);
   const renderTotalMs = Date.now() - turnStart;
@@ -3680,6 +3975,8 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
     assetsMs,
     scenesMs,
     vramFreeMs,
+    lmReloadMs,
+    offloadHealth: lastOffloadHealth,
     renderTotalMs,
     totalMs: pass2Ms + renderTotalMs,
     panelCount: images.length,
@@ -3687,6 +3984,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
     uploadsSkipped: stats.uploadsSkipped || 0,
     uploadsSent: stats.uploadsSent || 0,
     vramStrategy: cfg.vramStrategy || 'smart_16gb',
+    imageFormat: cfg.imageFormat || 'webp',
     accelerations: Array.from(accelSet),
     updatedAt: new Date().toISOString(),
   };
@@ -4366,8 +4664,18 @@ function pruneOldJobOutputs(jobs) {
 
 let gpuJobQueuePromise = Promise.resolve();
 
-function runSerializedComfyJob(taskFn) {
-  const run = gpuJobQueuePromise.catch(() => {}).then(() => taskFn());
+function runSerializedComfyJob(taskFn, label = '') {
+  const run = gpuJobQueuePromise.catch(() => {}).then(async () => {
+    pipelineActiveDepth += 1;
+    if (label) updateJobStatus('running', label, 0, 1);
+    else broadcastSseEvent('status', { ...jobStatus, busy: true, pipelineLocked: true });
+    try {
+      return await taskFn();
+    } finally {
+      pipelineActiveDepth = Math.max(0, pipelineActiveDepth - 1);
+      if (pipelineActiveDepth === 0) updateJobStatus('idle', '', 0, 0);
+    }
+  });
   gpuJobQueuePromise = run.catch(() => {});
   return run;
 }
@@ -4384,6 +4692,7 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
         throw new Error(`ComfyUI (${cfg.comfyUrl}) kapalı veya erişilemiyor.`);
       }
       const seed = Math.floor(Math.random() * 2147483000) + 1000;
+      // SillyTavern V2 Character Card specification requires PNG with embedded `tEXt` chara chunk!
       const wf = buildWorkflow(
         {
           prompt: portraitSpec.prompt,
@@ -4393,6 +4702,7 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
           characterRefEntries: [],
           loraScope: portraitSpec.loraScope,
           stepsOverride: portraitSpec.stepsOverride,
+          forcePngOutput: true,
         },
         cfg,
         seed,
@@ -4422,7 +4732,10 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
       };
     } finally {
       try { await freeComfyVram(cfg); } catch {}
-      onProgress('idle', '', 0, 0);
+      if (cfg.autoReloadLmOnGpu !== false && cfg.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+        try { await reloadLmStudioOnGpu(cfg); } catch {}
+      }
+      if (pipelineActiveDepth <= 1) onProgress('idle', '', 0, 0);
     }
   });
 }
@@ -4469,6 +4782,10 @@ function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = ''
   pruneOldJobOutputs(trimmed);
   broadcastSseEvent('job', jobRecord);
 
+  // Immediately lock pipeline while queued job is pending so no concurrent route can slip in
+  pipelineActiveDepth += 1;
+  if (jobStatus.phase === 'idle') updateJobStatus('queued', 'Sırada bekliyor...', 0, 1);
+
   gpuJobQueuePromise = gpuJobQueuePromise
     .catch(() => {})
     .then(async () => {
@@ -4483,12 +4800,18 @@ function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = ''
         const imgs = Array.isArray(rawRes.images) ? rawRes.images : [];
         for (let i = 0; i < imgs.length; i++) {
           const im = imgs[i];
-          const filename = `${jobId}_p${i + 1}.png`;
-          if (im.base64) {
-            fs.writeFileSync(path.join(JOB_OUTPUTS_DIR, filename), Buffer.from(im.base64, 'base64'));
+          const imBuf = im.base64 ? Buffer.from(im.base64, 'base64') : null;
+          const fmt = imBuf
+            ? detectImageFormat(imBuf, im.comfyFilename)
+            : { ext: im.format || 'webp', mime: im.mimeType || 'image/webp' };
+          const filename = `${jobId}_p${i + 1}.${fmt.ext}`;
+          if (imBuf) {
+            fs.writeFileSync(path.join(JOB_OUTPUTS_DIR, filename), imBuf);
           }
           imagesMeta.push({
             filename,
+            format: fmt.ext,
+            mimeType: fmt.mime,
             urlPath: `/v1/jobs/image/${encodeURIComponent(filename)}`,
             prompt: im.prompt || '',
             rawPrompt: im.rawPrompt || im.prompt || '',
@@ -4526,7 +4849,8 @@ function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = ''
         });
       } finally {
         currentActiveJobMeta = { jobId: '', chatId: '' };
-        updateJobStatus('idle', '', 0, 0);
+        pipelineActiveDepth = Math.max(0, pipelineActiveDepth - 1);
+        if (pipelineActiveDepth === 0) updateJobStatus('idle', '', 0, 0);
       }
     });
 
@@ -5006,7 +5330,20 @@ const server = http.createServer(async (req, res) => {
       const store = readJobsStore();
       const activeJobCount = store.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
       const pendingAckCount = store.jobs.filter((j) => j.status === 'completed' && !j.appliedToChat).length;
-      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, imageGenerationEnabled: db.config.imageGenerationEnabled !== false, lastTurnTimings, lastPass2Metrics: lastPass2Metrics || readPass2Traces()[0] || null, loreJob: loreBgJob }); return;
+      const locked = isPipelineLocked() || activeJobCount > 0;
+      sendJson(res, 200, {
+        ...jobStatus,
+        busy: locked,
+        pipelineLocked: locked,
+        activeJobCount,
+        pendingAckCount,
+        imageGenerationEnabled: db.config.imageGenerationEnabled !== false,
+        imageFormat: db.config.imageFormat || 'webp',
+        lastOffloadHealth,
+        lastTurnTimings,
+        lastPass2Metrics: lastPass2Metrics || readPass2Traces()[0] || null,
+        loreJob: loreBgJob,
+      }); return;
     }
     if (reqUrl.pathname === '/v1/events' && req.method === 'GET') {
       res.writeHead(200, corsHeaders({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive' }));
@@ -5034,6 +5371,7 @@ const server = http.createServer(async (req, res) => {
           lmLoadedModels = list.filter((m) => m.state === 'loaded').map((m) => m.id).filter(Boolean);
         }
       } catch {}
+      const offloadHealth = await inspectLmStudioOffloadHealth(db.config).catch(() => lastOffloadHealth);
       sendJson(res, 200, {
         ...caps,
         lmStudioReachable,
@@ -5042,6 +5380,12 @@ const server = http.createServer(async (req, res) => {
         lmLoadedModels,
         lmAllModels,
         lmVisionReady: lmVlmModels.length > 0,
+        imageFormat: db.config.imageFormat || 'webp',
+        webpQuality: db.config.webpQuality ?? 88,
+        strictOffloadBarrier: db.config.strictOffloadBarrier !== false,
+        autoReloadLmOnGpu: db.config.autoReloadLmOnGpu !== false,
+        pipelineLocked: isPipelineLocked(),
+        lastOffloadHealth: offloadHealth,
         effectiveWeightDtype: resolveEffectiveWeightDtype(db.config, caps),
         uploadCacheSize: comfyUploadCache.size,
         lastTurnTimings,
@@ -5051,13 +5395,36 @@ const server = http.createServer(async (req, res) => {
     }
     if (reqUrl.pathname === '/v1/system/free-vram' && req.method === 'POST') {
       const b = await readJsonBody(req).catch(() => ({}));
-      const before = await readComfyMemStats(db.config);
-      await freeComfyVram(db.config, { force: true, forceFull: true });
-      if (b.unloadLm !== false) {
-        await unloadLmStudioModels(db.config, { force: true });
-      }
-      const after = await readComfyMemStats(db.config);
-      sendJson(res, 200, { ok: true, before, after }); return;
+      const out = await runSerializedComfyJob(async () => {
+        updateJobStatus('vram_free', 'VRAM temizleniyor (ComfyUI + LM Studio)...', 0, 1);
+        const before = await readComfyMemStats(db.config);
+        await freeComfyVram(db.config, { force: true, forceFull: true });
+        if (b.unloadLm !== false) {
+          await unloadLmStudioModels(db.config, { force: true, strict: false });
+        }
+        const after = await readComfyMemStats(db.config);
+        return { ok: true, before, after };
+      });
+      sendJson(res, 200, out); return;
+    }
+    if (reqUrl.pathname === '/v1/system/reload-llm-gpu' && req.method === 'POST') {
+      const b = await readJsonBody(req).catch(() => ({}));
+      const out = await runSerializedComfyJob(async () => {
+        updateJobStatus('vram_free', 'ComfyUI VRAM boşaltılıyor...', 0, 2);
+        const before = await readComfyMemStats(db.config);
+        await freeComfyVram(db.config, { force: true, forceFull: true });
+        updateJobStatus('unloading_llm', 'Mevcut LLM oturumu sıfırlanıyor...', 1, 2);
+        await unloadLmStudioModels(db.config, { force: true, strict: false });
+        updateJobStatus('reloading_llm', 'LLM tam GPU VRAM\'e yükleniyor...', 2, 2);
+        const reloadRes = await reloadLmStudioOnGpu(db.config, {
+          force: true,
+          modelKey: String(b.modelKey || '').trim(),
+          contextLength: Number(b.contextLength) || 0,
+        });
+        const after = await readComfyMemStats(db.config);
+        return { ok: reloadRes.ok, before, after, reload: reloadRes, offloadHealth: lastOffloadHealth };
+      });
+      sendJson(res, 200, out); return;
     }
     if (reqUrl.pathname === '/v1/config' && req.method === 'GET') { sendJson(res, 200, { config: db.config }); return; }
     if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {
@@ -5073,7 +5440,7 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname.startsWith('/v1/assets/') && req.method === 'GET') {
       const p = path.join(REFS_DIR, path.basename(decodeURIComponent(reqUrl.pathname.slice('/v1/assets/'.length))));
       if (!fs.existsSync(p)) { sendJson(res, 404, { error: 'Asset not found' }); return; }
-      res.writeHead(200, corsHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }));
+      res.writeHead(200, corsHeaders({ 'Content-Type': getMimeTypeForFile(p), 'Cache-Control': 'no-store' }));
       fs.createReadStream(p).pipe(res); return;
     }
     if (reqUrl.pathname === '/v1/debug/traces' && req.method === 'GET') {
@@ -5099,7 +5466,7 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname.startsWith('/v1/debug/image/') && req.method === 'GET') {
       const p = path.join(DEBUG_IMAGES_DIR, path.basename(decodeURIComponent(reqUrl.pathname.slice('/v1/debug/image/'.length))));
       if (!fs.existsSync(p)) { sendJson(res, 404, { error: 'Debug image not found' }); return; }
-      res.writeHead(200, corsHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }));
+      res.writeHead(200, corsHeaders({ 'Content-Type': getMimeTypeForFile(p), 'Cache-Control': 'no-store' }));
       fs.createReadStream(p).pipe(res); return;
     }
     if (reqUrl.pathname === '/v1/debug/clear' && req.method === 'POST') { clearDebugTraces(); sendJson(res, 200, { ok: true }); return; }
@@ -5114,17 +5481,37 @@ const server = http.createServer(async (req, res) => {
         characterCard: b.characterCard || null,
         userMessage: b.userMessage || '',
       });
+      // Hardcode serial pipeline guard: NEVER wake LM Studio for hybrid referee while ComfyUI or Pass 2 is active!
+      if (b.evaluateReferee && isPipelineLocked()) {
+        sendJson(res, 200, {
+          ok: true,
+          busy: true,
+          pipelineLocked: true,
+          phase: jobStatus.phase,
+          message: jobStatus.message || 'Aktif işlem sürüyor...',
+          injection,
+          block: injection,
+          refereeInjection: '',
+          refereeDecision: null,
+          registry: reg,
+          snapshot: reg,
+        });
+        return;
+      }
       let refereeDecision = null;
       let refereeInjection = '';
       if (b.evaluateReferee) {
         const gate = shouldTriggerHybridReferee(reg, b.userMessage || '', db.config);
         if (gate.trigger) {
-          refereeDecision = await runHybridThreatReferee(db.config, reg, {
-            userMessage: b.userMessage || '',
-            userName: b.userName,
-            userPersona: b.userPersona,
-            characterCard: b.characterCard,
-            recentMessages: b.recentMessages,
+          refereeDecision = await runSerializedComfyJob(async () => {
+            updateJobStatus('referee', 'Hibrit tehdit hakemi sahneyi değerlendiriyor...', 0, 1);
+            return runHybridThreatReferee(db.config, reg, {
+              userMessage: b.userMessage || '',
+              userName: b.userName,
+              userPersona: b.userPersona,
+              characterCard: b.characterCard,
+              recentMessages: b.recentMessages,
+            });
           });
           if (refereeDecision) {
             const userLabel = !isPlaceholderPersonaName(b.userPersona?.name)
@@ -5134,7 +5521,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      sendJson(res, 200, { ok: true, injection, block: injection, refereeInjection, refereeDecision, registry: reg, snapshot: reg }); return;
+      sendJson(res, 200, { ok: true, busy: false, pipelineLocked: isPipelineLocked(), injection, block: injection, refereeInjection, refereeDecision, registry: reg, snapshot: reg }); return;
     }
     if (reqUrl.pathname === '/v1/chat/memory-action' && req.method === 'POST') {
       const b = await readJsonBody(req);
@@ -5186,7 +5573,7 @@ const server = http.createServer(async (req, res) => {
       const safeFile = path.basename(decodeURIComponent(reqUrl.pathname.slice('/v1/jobs/image/'.length)));
       const p = path.join(JOB_OUTPUTS_DIR, safeFile);
       if (!safeFile || !fs.existsSync(p)) { sendJson(res, 404, { error: 'Job image not found' }); return; }
-      res.writeHead(200, corsHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }));
+      res.writeHead(200, corsHeaders({ 'Content-Type': getMimeTypeForFile(p), 'Cache-Control': 'no-store' }));
       fs.createReadStream(p).pipe(res); return;
     }
     const jobAckMatch = reqUrl.pathname.match(/^\/v1\/jobs\/([^/]+)\/ack$/);
@@ -5247,7 +5634,7 @@ const server = http.createServer(async (req, res) => {
         );
         sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
       }
-      const result = await executeTurnProcessPipeline(db.config, b, updateJobStatus);
+      const result = await runSerializedComfyJob(() => executeTurnProcessPipeline(readDb().config, b, updateJobStatus));
       sendJson(res, 200, result); return;
     }
     if (reqUrl.pathname === '/v1/turn/redraw' && req.method === 'POST') {
@@ -5264,12 +5651,17 @@ const server = http.createServer(async (req, res) => {
         });
         sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
       }
-      const reg = b.snapshot && typeof b.snapshot === 'object'
-        ? normalizeRegistry(b.snapshot, cid)
-        : getOrCreateChatRegistry(db, cid);
-      if (!reg.scenes?.length) { sendJson(res, 400, { error: 'Aktif sahne bulunamadı' }); return; }
-      const imgRes = await generateTurnImages(db.config, cid, reg, reg.scenes, String(b.storyContext || ''));
-      sendJson(res, 200, { ok: true, snapshot: reg, registry: reg, images: imgRes.images }); return;
+      const out = await runSerializedComfyJob(async () => {
+        const curDb = readDb();
+        const reg = b.snapshot && typeof b.snapshot === 'object'
+          ? normalizeRegistry(b.snapshot, cid)
+          : getOrCreateChatRegistry(curDb, cid);
+        if (!reg.scenes?.length) return { errStatus: 400, error: 'Aktif sahne bulunamadı' };
+        const imgRes = await generateTurnImages(curDb.config, cid, reg, reg.scenes, String(b.storyContext || ''));
+        return { ok: true, snapshot: reg, registry: reg, images: imgRes.images };
+      });
+      if (out?.errStatus) { sendJson(res, out.errStatus, { error: out.error }); return; }
+      sendJson(res, 200, out); return;
     }
     if (reqUrl.pathname === '/v1/director/start' && req.method === 'POST') {
       const b = await readJsonBody(req);
@@ -5280,36 +5672,66 @@ const server = http.createServer(async (req, res) => {
         );
         sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
       }
-      const result = await executeDirectorStartPipeline(db.config, b, updateJobStatus);
+      const result = await runSerializedComfyJob(() => executeDirectorStartPipeline(readDb().config, b, updateJobStatus));
       sendJson(res, 200, result); return;
     }
     if (reqUrl.pathname === '/v1/character/regen-body' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const cid = String(b.chatId || 'default');
-      const reg = getOrCreateChatRegistry(db, cid);
-      const key = findCanonicalCharKey(reg.characters, b.charName);
-      if (!key) { sendJson(res, 404, { error: 'Karakter bulunamadı' }); return; }
-      reg.characters[key].body_sheet.needs_regen = true; reg.characters[key].body_sheet.skip_prev_ref = true;
-      const caps = await detectComfyCapabilities(db.config);
-      try { await unloadLmStudioModels(db.config); await ensureAssetsForTurn(db.config, cid, reg, [key], caps, { preferBodyRef: true }); }
-      finally { await freeComfyVram(db.config); updateJobStatus('idle', '', 0, 0); }
-      sendJson(res, 200, { ok: true, character: reg.characters[key], snapshot: reg, registry: reg }); return;
+      const out = await runSerializedComfyJob(async () => {
+        const curDb = readDb();
+        const reg = getOrCreateChatRegistry(curDb, cid);
+        const key = findCanonicalCharKey(reg.characters, b.charName);
+        if (!key) return { errStatus: 404, error: 'Karakter bulunamadı' };
+        reg.characters[key].body_sheet.needs_regen = true; reg.characters[key].body_sheet.skip_prev_ref = true;
+        const caps = await detectComfyCapabilities(curDb.config);
+        try {
+          updateJobStatus('unloading_llm', 'LM Studio VRAM\'den boşaltılıyor...', 0, 1);
+          await unloadLmStudioModels(curDb.config);
+          await ensureAssetsForTurn(curDb.config, cid, reg, [key], caps, { preferBodyRef: true });
+        } finally {
+          updateJobStatus('vram_free', 'ComfyUI VRAM temizleniyor...', 1, 1);
+          await freeComfyVram(curDb.config);
+          if (curDb.config.autoReloadLmOnGpu !== false && curDb.config.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+            updateJobStatus('reloading_llm', 'LLM tam GPU VRAM\'e geri yükleniyor...', 1, 1);
+            try { await reloadLmStudioOnGpu(curDb.config); } catch {}
+          }
+        }
+        return { ok: true, character: reg.characters[key], snapshot: reg, registry: reg };
+      });
+      if (out?.errStatus) { sendJson(res, out.errStatus, { error: out.error }); return; }
+      sendJson(res, 200, out); return;
     }
     if (reqUrl.pathname === '/v1/character/regen-outfit' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const cid = String(b.chatId || 'default');
-      const reg = getOrCreateChatRegistry(db, cid);
-      const key = findCanonicalCharKey(reg.characters, b.charName);
-      if (!key) { sendJson(res, 404, { error: 'Karakter bulunamadı' }); return; }
-      const ch = reg.characters[key];
-      const o = ch.wardrobe?.[b.outfitId || ch.active_outfit_id];
-      if (!o) { sendJson(res, 404, { error: 'Kıyafet bulunamadı' }); return; }
-      if (b.revertToOriginal) { o.condition_tags = []; o.skip_prev_ref = true; o.base_image_file = null; }
-      o.needs_regen = true; ch.active_outfit_id = o.id; ch.is_nude = false; ch.wear = [...o.pieces];
-      const caps = await detectComfyCapabilities(db.config);
-      try { await unloadLmStudioModels(db.config); await ensureAssetsForTurn(db.config, cid, reg, [key], caps); }
-      finally { await freeComfyVram(db.config); updateJobStatus('idle', '', 0, 0); }
-      sendJson(res, 200, { ok: true, character: ch, snapshot: reg, registry: reg }); return;
+      const out = await runSerializedComfyJob(async () => {
+        const curDb = readDb();
+        const reg = getOrCreateChatRegistry(curDb, cid);
+        const key = findCanonicalCharKey(reg.characters, b.charName);
+        if (!key) return { errStatus: 404, error: 'Karakter bulunamadı' };
+        const ch = reg.characters[key];
+        const o = ch.wardrobe?.[b.outfitId || ch.active_outfit_id];
+        if (!o) return { errStatus: 404, error: 'Kıyafet bulunamadı' };
+        if (b.revertToOriginal) { o.condition_tags = []; o.skip_prev_ref = true; o.base_image_file = null; }
+        o.needs_regen = true; ch.active_outfit_id = o.id; ch.is_nude = false; ch.wear = [...o.pieces];
+        const caps = await detectComfyCapabilities(curDb.config);
+        try {
+          updateJobStatus('unloading_llm', 'LM Studio VRAM\'den boşaltılıyor...', 0, 1);
+          await unloadLmStudioModels(curDb.config);
+          await ensureAssetsForTurn(curDb.config, cid, reg, [key], caps);
+        } finally {
+          updateJobStatus('vram_free', 'ComfyUI VRAM temizleniyor...', 1, 1);
+          await freeComfyVram(curDb.config);
+          if (curDb.config.autoReloadLmOnGpu !== false && curDb.config.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+            updateJobStatus('reloading_llm', 'LLM tam GPU VRAM\'e geri yükleniyor...', 1, 1);
+            try { await reloadLmStudioOnGpu(curDb.config); } catch {}
+          }
+        }
+        return { ok: true, character: ch, snapshot: reg, registry: reg };
+      });
+      if (out?.errStatus) { sendJson(res, out.errStatus, { error: out.error }); return; }
+      sendJson(res, 200, out); return;
     }
     if (reqUrl.pathname === '/v1/character/select-outfit' && req.method === 'POST') {
       const b = await readJsonBody(req);
@@ -5340,9 +5762,25 @@ const server = http.createServer(async (req, res) => {
       ch.active_outfit_id = id; ch.is_nude = false; ch.wear = [...pieces];
       saveChatState(cid, reg);
       if (b.generateNow !== false) {
-        const caps = await detectComfyCapabilities(db.config);
-        try { await unloadLmStudioModels(db.config); await ensureAssetsForTurn(db.config, cid, reg, [key], caps); }
-        finally { await freeComfyVram(db.config); updateJobStatus('idle', '', 0, 0); }
+        const out = await runSerializedComfyJob(async () => {
+          const curDb = readDb();
+          const curReg = getOrCreateChatRegistry(curDb, cid);
+          const caps = await detectComfyCapabilities(curDb.config);
+          try {
+            updateJobStatus('unloading_llm', 'LM Studio VRAM\'den boşaltılıyor...', 0, 1);
+            await unloadLmStudioModels(curDb.config);
+            await ensureAssetsForTurn(curDb.config, cid, curReg, [key], caps);
+          } finally {
+            updateJobStatus('vram_free', 'ComfyUI VRAM temizleniyor...', 1, 1);
+            await freeComfyVram(curDb.config);
+            if (curDb.config.autoReloadLmOnGpu !== false && curDb.config.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+              updateJobStatus('reloading_llm', 'LLM tam GPU VRAM\'e geri yükleniyor...', 1, 1);
+              try { await reloadLmStudioOnGpu(curDb.config); } catch {}
+            }
+          }
+          return { ok: true, character: curReg.characters[key], snapshot: curReg, registry: curReg };
+        });
+        sendJson(res, 200, out); return;
       }
       sendJson(res, 200, { ok: true, character: ch, snapshot: reg, registry: reg }); return;
     }
@@ -5368,9 +5806,25 @@ const server = http.createServer(async (req, res) => {
       }
       saveChatState(cid, reg);
       if (b.generateNow) {
-        const caps = await detectComfyCapabilities(db.config);
-        try { await unloadLmStudioModels(db.config); await ensureAssetsForTurn(db.config, cid, reg, [key], caps); }
-        finally { await freeComfyVram(db.config); updateJobStatus('idle', '', 0, 0); }
+        const out = await runSerializedComfyJob(async () => {
+          const curDb = readDb();
+          const curReg = getOrCreateChatRegistry(curDb, cid);
+          const caps = await detectComfyCapabilities(curDb.config);
+          try {
+            updateJobStatus('unloading_llm', 'LM Studio VRAM\'den boşaltılıyor...', 0, 1);
+            await unloadLmStudioModels(curDb.config);
+            await ensureAssetsForTurn(curDb.config, cid, curReg, [key], caps);
+          } finally {
+            updateJobStatus('vram_free', 'ComfyUI VRAM temizleniyor...', 1, 1);
+            await freeComfyVram(curDb.config);
+            if (curDb.config.autoReloadLmOnGpu !== false && curDb.config.vramStrategy !== 'keep_resident' && lastUnloadedLmModel?.key) {
+              updateJobStatus('reloading_llm', 'LLM tam GPU VRAM\'e geri yükleniyor...', 1, 1);
+              try { await reloadLmStudioOnGpu(curDb.config); } catch {}
+            }
+          }
+          return { ok: true, character: curReg.characters[key], snapshot: curReg, registry: curReg };
+        });
+        sendJson(res, 200, out); return;
       }
       sendJson(res, 200, { ok: true, character: reg.characters[key], snapshot: reg, registry: reg }); return;
     }

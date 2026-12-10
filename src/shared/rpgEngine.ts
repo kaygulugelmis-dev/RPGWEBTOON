@@ -1511,9 +1511,9 @@ export function buildKrea2ApiWorkflow(
     },
   };
 
-  // 10. SaveImage
+  // 10. SaveAnimatedWEBP (v7.7.0 native WebP output, 85-90% smaller than PNG)
   workflow['10'] = {
-    class_type: 'SaveImage',
+    class_type: 'SaveAnimatedWEBP',
     inputs: {
       images: ['9', 0],
       filename_prefix: compiled.isBodySheet
@@ -1521,6 +1521,10 @@ export function buildKrea2ApiWorkflow(
         : compiled.isOutfitSheet
           ? 'WebtoonRPG_Krea2_Outfit'
           : 'WebtoonRPG_Krea2_Scene',
+      fps: 1.0,
+      lossless: false,
+      quality: 88,
+      method: 'default',
     },
   };
 
