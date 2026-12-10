@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.4.0';
+let sidecarVersion = '7.5.0';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -1452,8 +1452,26 @@ async function checkSidecarLoreActivation(initial = false) {
     }
     if (rev > lastKnownLoreActivationRev) {
       lastKnownLoreActivationRev = rev;
-      const label = meta?.lastActivatedBookName || (Array.isArray(meta?.activeGlobalWorlds) ? meta.activeGlobalWorlds.join(', ') : '');
-      showLoreReloadBanner(label);
+      const createdCard = meta?.lastCreatedCard && Number(meta.lastCreatedCard.rev) === rev ? meta.lastCreatedCard : null;
+      if (createdCard) {
+        try {
+          const ctx = getContextSafe();
+          if (typeof ctx?.getCharacters === 'function') {
+            await ctx.getCharacters();
+          }
+        } catch {}
+        showLoreReloadBanner(`Karakter Kartı: ${createdCard.name} (Lore: ${createdCard.linkedWorld || '-'})`);
+        if (typeof window.toastr?.success === 'function') {
+          window.toastr.success(
+            `Yeni Karakter Kartı eklendi: <b>${escapeHtml(createdCard.name)}</b> (Bağlı Lorebook: <code>${escapeHtml(createdCard.linkedWorld || '')}</code>). Karakter listesinden seçip yeni sohbet başlatabilirsiniz.`,
+            'Lore Stüdyo · Karakter Kartı',
+            { timeOut: 12000 }
+          );
+        }
+      } else {
+        const label = meta?.lastActivatedBookName || (Array.isArray(meta?.activeGlobalWorlds) ? meta.activeGlobalWorlds.join(', ') : '');
+        showLoreReloadBanner(label);
+      }
     }
   } catch {}
 }

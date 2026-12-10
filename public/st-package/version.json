@@ -1,8 +1,8 @@
 {
-  "version": "7.4.0",
+  "version": "7.5.0",
   "releasedAt": "2026-12-09",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.4.0: RTX 5080 Sıfır Kalite Kayıplı Hız Optimizasyonları! Otomatik FP8 Fast & SageAttention algılama, Lazy Vücut Kartı (yeni giyimli karakterlerde çift çizim beklemesini kaldırır), SHA-1 referans yükleme önbelleği, WebSocket anlık ComfyUI takibi, 6000-8000+ kelimelik Lorebook hafızasını ve KV önbelleğini koruyan akıllı 16 GB VRAM stratejisi, Sidecar 'Hız & RTX' sekmesi (tur bazlı süre dökümü) ve Launcher RTX 5080 Donanım Hızlandırma Yardımcısı."
+  "notes": "v7.5.0: Otomatik SillyTavern Karakter Kartı (.png V2) Oluşturucu & Lorebook Bağlantısı! Artık ürettiğiniz her Lorebook'tan tek tıkla Odak Karakter veya RPG Anlatıcı karakter kartı (görünüm, kişilik, yan karakter özeti, edebi açılış sahnesi + 2 alternatif giriş ve opsiyonel Krea 2 kapak portresiyle) oluşturup doğrudan SillyTavern karakter listenize ekleyebilir; extensions.world bağlantısıyla karta tıklayıp hemen yeni sohbet başlatabilirsiniz."
 }

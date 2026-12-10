@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge & SillyTavern World Info Engine (v7.4.0)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.0)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output Lore Bible generation, SillyTavern worlds/*.json
  * compilation, settings.json globalSelect activation, and trigger simulation.
@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 export const DEFAULT_OMNIBUS_LORE_GUIDE = `================================================================================
 MASTER OMNIBUS LORE BIBLE & OTONOM RP MOTORU — SİSTEM PROMPTU
@@ -609,11 +610,12 @@ export function resolveSillyTavernRoot(sidecarDir) {
 
 export function getSillyTavernUserPaths(sidecarDir) {
   const stRoot = resolveSillyTavernRoot(sidecarDir);
-  if (!stRoot) return { found: false, stRoot: null, userDir: null, worldsDir: null, settingsPath: null };
+  if (!stRoot) return { found: false, stRoot: null, userDir: null, worldsDir: null, charactersDir: null, settingsPath: null };
   const userDir = path.join(stRoot, 'data', 'default-user');
   const worldsDir = path.join(userDir, 'worlds');
+  const charactersDir = path.join(userDir, 'characters');
   const settingsPath = path.join(userDir, 'settings.json');
-  return { found: true, stRoot, userDir, worldsDir, settingsPath };
+  return { found: true, stRoot, userDir, worldsDir, charactersDir, settingsPath };
 }
 
 export function readSillyTavernActiveWorlds(sidecarDir) {
@@ -744,3 +746,567 @@ export function setSillyTavernGlobalActiveLorebook(sidecarDir, bookName, mode = 
 
   return { globalSelect: next, settingsPath: paths.settingsPath };
 }
+
+// ============================================================================
+// SillyTavern Character Card V2 (PNG `chara` tEXt Chunk) & World Info Linking
+// ============================================================================
+
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32Buf(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(typeStr, dataBuf) {
+  const typeBuf = Buffer.from(typeStr, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(dataBuf.length, 0);
+  const crcInput = Buffer.concat([typeBuf, dataBuf]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32Buf(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
+}
+
+export function createDefaultCharacterCardPng(seedText = 'WebtoonRPG') {
+  // Generates a crisp 512x768 dark-obsidian & burnished-gold tarot/crest card PNG using pure Node zlib.
+  const width = 512;
+  const height = 768;
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i++) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  // Subtle accent hue variation per universe
+  const palettes = [
+    [212, 168, 86],   // antique gold
+    [125, 185, 232],  // astral sapphire
+    [218, 118, 128],  // crimson rose
+    [134, 206, 168],  // emerald jade
+    [186, 148, 232],  // royal amethyst
+  ];
+  const [ar, ag, ab] = palettes[hash % palettes.length];
+
+  const rowStride = 1 + width * 4;
+  const raw = Buffer.alloc(rowStride * height);
+  const cx = width * 0.5;
+  const cy = height * 0.44;
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * rowStride;
+    raw[rowStart] = 0; // filter None
+    const ny = (y - cy) / (height * 0.5);
+    for (let x = 0; x < width; x++) {
+      const nx = (x - cx) / (width * 0.5);
+      const dist = Math.sqrt(nx * nx + ny * ny);
+      const glow = Math.max(0, 1 - dist * 0.92);
+      const glow2 = glow * glow;
+
+      // Deep midnight radial gradient
+      let r = 11 + glow2 * (ar * 0.22);
+      let g = 14 + glow2 * (ag * 0.22);
+      let b = 22 + glow2 * (ab * 0.24);
+
+      // Ornamental outer and inner borders
+      const onOuterBorder = (x >= 18 && x <= width - 19 && (y === 18 || y === 19 || y === height - 19 || y === height - 20))
+        || (y >= 18 && y <= height - 19 && (x === 18 || x === 19 || x === width - 19 || x === width - 20));
+      const onInnerBorder = (x >= 30 && x <= width - 31 && (y === 30 || y === height - 31))
+        || (y >= 30 && y <= height - 31 && (x === 30 || x === width - 31));
+
+      // Geometric crest rings & diamond at center
+      const ringDist = Math.abs(Math.sqrt((x - cx) ** 2 + (y - cy) ** 2) - 122);
+      const innerRingDist = Math.abs(Math.sqrt((x - cx) ** 2 + (y - cy) ** 2) - 96);
+      const diamondDist = Math.abs(Math.abs(x - cx) + Math.abs(y - cy) - 110);
+      const starCross = (Math.abs(x - cx) < 1.8 && Math.abs(y - cy) < 142)
+        || (Math.abs(y - cy) < 1.8 && Math.abs(x - cx) < 142);
+
+      if (onOuterBorder) {
+        r = ar * 0.85; g = ag * 0.85; b = ab * 0.85;
+      } else if (onInnerBorder) {
+        r = ar * 0.45; g = ag * 0.45; b = ab * 0.45;
+      } else if (ringDist < 1.7 || diamondDist < 1.6) {
+        r = ar * 0.92; g = ag * 0.92; b = ab * 0.92;
+      } else if (innerRingDist < 1.1 || starCross) {
+        r = ar * 0.55; g = ag * 0.55; b = ab * 0.55;
+      }
+
+      // Corner ornaments
+      const nearCorner = (Math.min(x, width - 1 - x) < 42 && Math.min(y, height - 1 - y) < 42)
+        && (Math.min(x, width - 1 - x) > 22 && Math.min(y, height - 1 - y) > 22);
+      if (nearCorner && ((x + y) % 8 === 0)) {
+        r = ar * 0.7; g = ag * 0.7; b = ab * 0.7;
+      }
+
+      const px = rowStart + 1 + x * 4;
+      raw[px] = Math.max(0, Math.min(255, Math.round(r)));
+      raw[px + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      raw[px + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      raw[px + 3] = 255;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const idat = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    PNG_SIG,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+export function embedCharaChunkIntoPng(pngBuffer, cardObj) {
+  const src = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+  if (src.length < 8 || !src.subarray(0, 8).equals(PNG_SIG)) {
+    throw new Error('Geçersiz PNG verisi: PNG imzası bulunamadı.');
+  }
+
+  const b64 = Buffer.from(JSON.stringify(cardObj), 'utf8').toString('base64');
+  const textPayload = Buffer.concat([Buffer.from('chara', 'latin1'), Buffer.from([0]), Buffer.from(b64, 'latin1')]);
+  const charaChunk = makePngChunk('tEXt', textPayload);
+
+  const chunks = [PNG_SIG];
+  let offset = 8;
+  let inserted = false;
+
+  while (offset + 8 <= src.length) {
+    const len = src.readUInt32BE(offset);
+    const type = src.toString('ascii', offset + 4, offset + 8);
+    const totalLen = 12 + len;
+    if (offset + totalLen > src.length) break;
+    const data = src.subarray(offset + 8, offset + 8 + len);
+
+    if (type === 'tEXt' || type === 'iTXt') {
+      const nulIdx = data.indexOf(0);
+      const kw = nulIdx >= 0 ? data.toString('latin1', 0, nulIdx).toLowerCase() : '';
+      if (kw === 'chara' || kw === 'ccv3') {
+        offset += totalLen;
+        continue;
+      }
+    }
+
+    if (type === 'IEND' && !inserted) {
+      chunks.push(charaChunk);
+      inserted = true;
+    }
+
+    chunks.push(src.subarray(offset, offset + totalLen));
+    offset += totalLen;
+    if (type === 'IEND') break;
+  }
+
+  if (!inserted) {
+    chunks.push(charaChunk);
+    chunks.push(makePngChunk('IEND', Buffer.alloc(0)));
+  }
+
+  return Buffer.concat(chunks);
+}
+
+export function readCharaChunkFromPng(pngBuffer) {
+  try {
+    const src = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+    if (src.length < 8 || !src.subarray(0, 8).equals(PNG_SIG)) return null;
+    let offset = 8;
+    let v2Json = null;
+    let v3Json = null;
+    while (offset + 8 <= src.length) {
+      const len = src.readUInt32BE(offset);
+      const type = src.toString('ascii', offset + 4, offset + 8);
+      const totalLen = 12 + len;
+      if (offset + totalLen > src.length) break;
+      if (type === 'tEXt') {
+        const data = src.subarray(offset + 8, offset + 8 + len);
+        const nulIdx = data.indexOf(0);
+        if (nulIdx > 0) {
+          const kw = data.toString('latin1', 0, nulIdx).toLowerCase();
+          if (kw === 'chara' || kw === 'ccv3') {
+            const b64 = data.toString('latin1', nulIdx + 1).trim();
+            const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+            if (kw === 'chara') v2Json = parsed;
+            else v3Json = parsed;
+          }
+        }
+      }
+      offset += totalLen;
+      if (type === 'IEND') break;
+    }
+    return v2Json || v3Json;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeCardFilename(name) {
+  const cleaned = String(name || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72);
+  return cleaned || `Lore_Karakter_${Date.now()}`;
+}
+
+export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
+  const safeWorld = sanitizeBookFilename(bookName || fields.world || '');
+  const name = String(fields.name || safeWorld || 'Yeni Karakter').trim().slice(0, 90);
+  const description = String(fields.description || '').trim();
+  const personality = String(fields.personality || '').trim();
+  const scenario = String(fields.scenario || '').trim();
+  const first_mes = String(fields.first_mes || '').trim();
+  const mes_example = String(fields.mes_example || '').trim();
+  const system_prompt = String(fields.system_prompt || '').trim();
+  const post_history_instructions = String(fields.post_history_instructions || '').trim();
+  const creator_notes = String(
+    fields.creator_notes ||
+      `Webtoon RPG Studio Lore Stüdyo tarafından oluşturuldu. Bağlı World Info (Lorebook): ${safeWorld || '(Yok)'}`
+  ).trim();
+  const alternate_greetings = Array.isArray(fields.alternate_greetings)
+    ? fields.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean)
+    : [];
+  const tags = Array.isArray(fields.tags)
+    ? Array.from(new Set(fields.tags.map((t) => String(t || '').trim()).filter(Boolean)))
+    : ['WebtoonRPG', 'LoreForge'];
+  if (!tags.some((t) => t.toLowerCase() === 'loreforge')) tags.push('LoreForge');
+
+  const nowIso = new Date().toISOString();
+  return {
+    // V1 legacy compatibility fields (read cleanly by all SillyTavern builds)
+    name,
+    description,
+    personality,
+    scenario,
+    first_mes,
+    mes_example,
+    creatorcomment: creator_notes,
+    avatar: 'none',
+    talkativeness: '0.6',
+    fav: false,
+    tags,
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name,
+      description,
+      personality,
+      scenario,
+      first_mes,
+      mes_example,
+      creator_notes,
+      system_prompt,
+      post_history_instructions,
+      alternate_greetings,
+      tags,
+      creator: 'Webtoon RPG Studio · Lore Forge',
+      character_version: '1.0',
+      extensions: {
+        talkativeness: '0.6',
+        fav: false,
+        world: safeWorld,
+        depth_prompt: {
+          prompt: '',
+          depth: 4,
+          role: 'system',
+        },
+        webtoon_rpg_lore_forge: {
+          linkedBookName: safeWorld,
+          cardMode: fields.cardMode || 'focal',
+          visualPortraitPrompt: String(fields.visual_portrait_prompt || '').trim(),
+          generatedAt: nowIso,
+        },
+      },
+    },
+    create_date: nowIso,
+  };
+}
+
+export function buildCharacterCardMessages({
+  bookName,
+  entries = [],
+  seedPrompt = '',
+  continuityAnchor = '',
+  cardMode = 'focal',
+  language = 'Türkçe',
+}) {
+  const mode = cardMode === 'narrator' ? 'narrator' : 'focal';
+  // Prioritize constant entries, focal character entries, and top-ordered entries within generous budget
+  const sorted = [...entries]
+    .filter((e) => !e.disable && e.content)
+    .sort((a, b) => {
+      const aScore = (a.constant ? 1000 : 0) + (Number(a.order) || 100);
+      const bScore = (b.constant ? 1000 : 0) + (Number(b.order) || 100);
+      return bScore - aScore;
+    });
+
+  let contextBudget = '';
+  for (const e of sorted) {
+    const chunk = `### [${e.comment || 'Girdi'}] (Sabit=${e.constant ? 'Evet' : 'Hayır'}, Anahtarlar=${(e.key || []).slice(0, 6).join(', ')})\n${String(e.content || '').slice(0, 2600)}\n\n`;
+    if (contextBudget.length + chunk.length > 26000) break;
+    contextBudget += chunk;
+  }
+
+  const modeInstruction = mode === 'narrator'
+    ? [
+        'KART TİPİ: EVREN ANLATICISI / HARDCORE RPG GAME MASTER KARTI.',
+        '- "name": Evren adına yakışan çarpıcı bir RPG Anlatıcı başlığı (ör. "Caerith Vael Syr — RPG Anlatıcı").',
+        '- "description": Evrenin özeti, odak karakterin fiziksel görünümü + kıyafeti + psikolojisi, kritik yan karakterlerin kısa listesi (isim + rol + 1 cümle çatışma) ve temel dünya atmosferi.',
+        '- "personality": Tavizsiz, edebi, duyusal yoğunluğu yüksek, karakter özerkliğine ve sonuç odaklı gerçekçiliğe sadık Oyun Yöneticisi üslubu.',
+        '- "scenario": Hikâyenin başlangıç zamanı, konumu, acil gerilim/çatışma ve {{user}} ile odak karakterin sahnedeki konumu.',
+        '- "first_mes": {{user}}\'ı doğrudan hikâyenin kalbine bırakan, 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
+      ].join('\n')
+    : [
+        'KART TİPİ: ODAK KARAKTER & EVREN KARTI (SillyTavern Ana Karakter Kartı).',
+        '- "name": Lorebook içindeki ana odak karakterin (veya baş kahraman NPC\'nin) kanonik tam adı. (ÖNEMLİ: {{user}} yani Berk değil, oyuncunun etkileşime gireceği odak karakter!)',
+        '- "description": Odak karakterin eksiksiz fiziksel görünümü (yaş, boy, saç, göz, cilt, belirgin izler, başlangıç kıyafeti ve ayakkabısı), geçmiş özeti, psikolojik savunma mekanizmaları, konuşma tarzı, kırmızı çizgileri VE evrendeki 3-6 kritik yan karakterin kısa rehberi.',
+        '- "personality": Karakterin temel kişilik sıfatları, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
+        '- "scenario": Evrenin adı, başlangıç mekânı, atmosferi, mevcut kriz ve karakterin {{user}} ile ilk karşılaşma/başlangıç durumu.',
+        '- "first_mes": Karakterin bakış açısından veya edebi 3. şahıs anlatımla {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
+      ].join('\n');
+
+  return [
+    {
+      role: 'system',
+      content: [
+        'Sen SillyTavern Character Card V2 mimarı ve ödüllü interaktif kurgu yazarısın.',
+        'GÖREVİN: Verilen Omnibus Lorebook girdilerinden, doğrudan SillyTavern içine gömülecek ve Lorebook ile %100 uyumlu çalışacak mükemmel bir Character Card V2 JSON taslağı üretmek.',
+        `DİL: "visual_portrait_prompt" hariç TÜM alanlar akıcı, edebi ${language} olmalıdır. "visual_portrait_prompt" ise ComfyUI Krea 2 için net doğal İngilizce olmalıdır.`,
+        modeInstruction,
+        '',
+        'ZORUNLU KURALLAR:',
+        '1. Yalnızca geçerli tek bir JSON nesnesi döndür (Markdown çiti veya açıklama yazma).',
+        '2. Tüm 6000-8000 kelimelik lore zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı şişirme; ama karakterin yüzü/vücudu/kıyafeti, çekirdek psikolojisi, başlangıç durumu ve yan karakter listesi net ve tutarlı olsun.',
+        '3. "alternate_greetings" dizisinde birbirinden tamamen farklı 2 atmosferik alternatif açılış sahnesi (her biri 150-250 kelime) yaz.',
+        '4. "first_mes" ve "alternate_greetings" içinde oyuncudan bahsederken {{user}} yer tutucusunu kullan; asla {{user}} yerine eylem/diyalog yazma.',
+        '5. "visual_portrait_prompt": Karakterin 2:3 dikey kapak portresi için İngilizce tek paragraf (yüz hatları, saç, göz, ten, ifade, başlangıç kıyafeti, atmosferik ışıklandırma, cinematic semi-realistic webtoon illustration).',
+        '',
+        'JSON ŞEMASI:',
+        '{',
+        '  "name": "string",',
+        '  "description": "string",',
+        '  "personality": "string",',
+        '  "scenario": "string",',
+        '  "first_mes": "string",',
+        '  "alternate_greetings": ["string", "string"],',
+        '  "mes_example": "<START>\\n...",',
+        '  "system_prompt": "string",',
+        '  "post_history_instructions": "string",',
+        '  "creator_notes": "string",',
+        '  "tags": ["string"],',
+        '  "visual_portrait_prompt": "string"',
+        '}',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: [
+        `LOREBOOK ADI: ${bookName}`,
+        seedPrompt ? `BAŞLANGIÇ TOHUMU:\n${seedPrompt}\n` : '',
+        continuityAnchor ? `SÜREKLİLİK ÇIPASI:\n${String(continuityAnchor).slice(0, 4000)}\n` : '',
+        `LOREBOOK GİRDİLERİ (${entries.length} toplam girdiden en kritik bağlam):\n${contextBudget}`,
+      ].filter(Boolean).join('\n'),
+    },
+  ];
+}
+
+export function buildDeterministicCharacterCard({
+  bookName,
+  entries = [],
+  seedPrompt = '',
+  cardMode = 'focal',
+}) {
+  const safeBook = sanitizeBookFilename(bookName || 'Yeni_Evren');
+  const cleanTitle = safeBook.replace(/_/g, ' ');
+  const enabled = entries.filter((e) => !e.disable && e.content);
+
+  const charEntry = enabled.find((e) => /ana karakter|odak|çekirdek|kimlik|protagonist|biyografi|görünüm/i.test(e.comment || ''))
+    || enabled.find((e) => !e.constant && (e.key || []).length > 0)
+    || enabled[0];
+  const worldEntry = enabled.find((e) => /evren|dünya|coğrafya|tarih|kozmoloji|şehir|krallık/i.test(e.comment || ''))
+    || enabled[1]
+    || enabled[0];
+  const rulesEntry = enabled.find((e) => /anayasa|özerklik|kurallar|rp motor|berk/i.test(e.comment || ''));
+  const npcEntries = enabled
+    .filter((e) => e !== charEntry && /npc|yan karakter|müttefik|rakip|fraksiyon|lonca|aile/i.test(e.comment || ''))
+    .slice(0, 6);
+
+  // Extract focal character name heuristically from entry comment or primary key
+  let inferredName = cleanTitle;
+  if (cardMode === 'narrator') {
+    inferredName = `${cleanTitle} — RPG Anlatıcı`;
+  } else if (charEntry) {
+    const firstKey = (charEntry.key || []).find((k) => /^[A-ZÇĞİÖŞÜ][a-zçğıöşüA-ZÇĞİÖŞÜ\s'-]{2,36}$/.test(String(k || '').trim()));
+    if (firstKey) inferredName = String(firstKey).trim();
+    else {
+      const stripped = String(charEntry.comment || '').replace(/^(?:KISIM|BÖLÜM|MADDE)?\s*[\dIVX]+[\s.:—-]*/i, '').trim();
+      if (stripped && stripped.length <= 48) inferredName = stripped;
+    }
+  }
+
+  const descParts = [];
+  if (charEntry?.content) descParts.push(String(charEntry.content).slice(0, 1800));
+  if (npcEntries.length) {
+    descParts.push(
+      '### Önemli Yan Karakterler & Gruplar (Detaylar bağlı Lorebook içindedir)\n' +
+      npcEntries.map((n) => `- **${n.comment}**: ${String(n.content || '').replace(/\s+/g, ' ').slice(0, 180)}...`).join('\n')
+    );
+  }
+
+  const scenario = [
+    seedPrompt ? `Başlangıç Durumu: ${seedPrompt}` : '',
+    worldEntry?.content ? String(worldEntry.content).slice(0, 900) : '',
+    `Bu hikâye "${safeBook}" Lorebook'u ile bağlıdır; dünya yasaları, mekanlar ve karakter geçmişleri aktif World Info girdilerinden otomatik beslenir.`,
+  ].filter(Boolean).join('\n\n');
+
+  const firstMes = cardMode === 'narrator'
+    ? `*${cleanTitle} dünyasının havası ağırdı; uzaklarda seçilen siluetler ve yakındaki en ufak ses bile bu diyarın kendi kurallarıyla nefes aldığını hissettiriyordu.*\n\n${seedPrompt ? `*${seedPrompt}*\n\n` : ''}*Gözlerin çevreni tararken zaman senin için durmuyor. {{user}}, ilk hamlen ne olacak?*`
+    : `*${inferredName}, bakışlarını kısa bir an çevredeki gölgelerde gezdirdikten sonra {{user}}'a döndü; duruşunda ne acele ne de kör bir güven vardı.*\n\n"${seedPrompt ? 'Demek yollarımız burada kesişti.' : 'Buraya kadar gelebildiğine göre sıradan biri değilsin.'} Önce şunu netleştirelim {{user}} — tam olarak ne arıyorsun ve bunun bedelini ödemeye hazır mısın?"`;
+
+  return {
+    name: inferredName,
+    cardMode,
+    description: descParts.join('\n\n') || `${cleanTitle} evreninin odak karakteri ve başlangıç rehberi.`,
+    personality: 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, gerçekçi ve tutarlı.',
+    scenario,
+    first_mes: firstMes,
+    alternate_greetings: [
+      `*Gece çökerken ${cleanTitle} sınırlarında beklenmedik bir hareketlilik baş gösterdi. ${inferredName} sesini alçalttı.* "Dinle {{user}}, vakit daralıyor. Ya şimdi konuşursun ya da herkes kendi yoluna gider."`,
+    ],
+    mes_example: `<START>\n{{user}}: Bana her şeyi anlat.\n{{char}}: *Soğuk bir sessizlik çöker; gözleri kısılır.* "Güven bedava dağıttığım bir şey değil {{user}}. Önce kimin tarafında durduğunu göster."`,
+    system_prompt: rulesEntry?.content
+      ? String(rulesEntry.content).slice(0, 1000)
+      : 'Bağlı World Info (Lorebook) evrenin mutlak kanonudur. Karakterler tamamen özerktir; {{user}} adına asla konuşma veya eylem yazma.',
+    post_history_instructions: 'Karakter özerkliğini, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
+    creator_notes: `Lore Stüdyo tarafından hızlı çıkarımla oluşturuldu. Bağlı SillyTavern Lorebook: ${safeBook}`,
+    tags: ['WebtoonRPG', 'LoreForge', cardMode === 'narrator' ? 'RPG-GM' : 'Character'],
+    visual_portrait_prompt: `Cinematic semi-realistic webtoon portrait of ${inferredName}, detailed expressive face, atmospheric lighting, rich fantasy fabric textures, vertical 2:3 framing`,
+  };
+}
+
+export function parseCharacterCardLlmJson(rawText, fallbackFields) {
+  const cleaned = stripThinkingAndFences(rawText);
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) return fallbackFields;
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1));
+    if (!parsed || typeof parsed !== 'object') return fallbackFields;
+    const alt = Array.isArray(parsed.alternate_greetings)
+      ? parsed.alternate_greetings.map((s) => String(s || '').trim()).filter(Boolean)
+      : fallbackFields.alternate_greetings || [];
+    return {
+      ...fallbackFields,
+      name: String(parsed.name || fallbackFields.name || '').trim() || fallbackFields.name,
+      description: String(parsed.description || fallbackFields.description || '').trim(),
+      personality: String(parsed.personality || fallbackFields.personality || '').trim(),
+      scenario: String(parsed.scenario || fallbackFields.scenario || '').trim(),
+      first_mes: String(parsed.first_mes || fallbackFields.first_mes || '').trim(),
+      alternate_greetings: alt,
+      mes_example: String(parsed.mes_example || fallbackFields.mes_example || '').trim(),
+      system_prompt: String(parsed.system_prompt || fallbackFields.system_prompt || '').trim(),
+      post_history_instructions: String(parsed.post_history_instructions || fallbackFields.post_history_instructions || '').trim(),
+      creator_notes: String(parsed.creator_notes || fallbackFields.creator_notes || '').trim(),
+      tags: Array.isArray(parsed.tags) && parsed.tags.length
+        ? parsed.tags.map((t) => String(t || '').trim()).filter(Boolean)
+        : fallbackFields.tags || ['WebtoonRPG', 'LoreForge'],
+      visual_portrait_prompt: String(parsed.visual_portrait_prompt || fallbackFields.visual_portrait_prompt || '').trim(),
+    };
+  } catch {
+    return fallbackFields;
+  }
+}
+
+export function writeCharacterCardToSillyTavern(sidecarDir, cardObj, pngBuffer = null) {
+  const paths = getSillyTavernUserPaths(sidecarDir);
+  if (!paths.found || !paths.charactersDir) {
+    throw new Error('SillyTavern data/default-user/characters klasörü bulunamadı. Sidecar SillyTavern/sidecar klasöründen çalışmalıdır.');
+  }
+  fs.mkdirSync(paths.charactersDir, { recursive: true });
+  const cardName = cardObj?.data?.name || cardObj?.name || 'Yeni_Karakter';
+  const safeName = sanitizeCardFilename(cardName);
+  const avatarFilename = `${safeName}.png`;
+  const filePath = path.join(paths.charactersDir, avatarFilename);
+
+  const basePng = pngBuffer && Buffer.isBuffer(pngBuffer) && pngBuffer.length > 64
+    ? pngBuffer
+    : createDefaultCharacterCardPng(`${safeName}:${cardObj?.data?.extensions?.world || ''}`);
+
+  const finalPng = embedCharaChunkIntoPng(basePng, cardObj);
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, finalPng);
+  fs.renameSync(tmpPath, filePath);
+
+  return {
+    name: cardName,
+    safeName,
+    avatarFilename,
+    filePath,
+    linkedWorld: cardObj?.data?.extensions?.world || '',
+    byteLength: finalPng.length,
+  };
+}
+
+export function scanSillyTavernCharactersFolder(sidecarDir) {
+  const paths = getSillyTavernUserPaths(sidecarDir);
+  if (!paths.found || !paths.charactersDir || !fs.existsSync(paths.charactersDir)) return [];
+  const results = [];
+  try {
+    const files = fs.readdirSync(paths.charactersDir).filter((f) => f.toLowerCase().endsWith('.png'));
+    for (const file of files) {
+      const full = path.join(paths.charactersDir, file);
+      try {
+        const buf = fs.readFileSync(full);
+        const card = readCharaChunkFromPng(buf);
+        if (!card) continue;
+        const data = card.data && typeof card.data === 'object' ? card.data : card;
+        const linkedWorld = String(data?.extensions?.world || '').replace(/\.json$/i, '').trim();
+        const forgeMeta = data?.extensions?.webtoon_rpg_lore_forge || null;
+        if (!linkedWorld && !forgeMeta) continue;
+        const stat = fs.statSync(full);
+        results.push({
+          avatarFilename: file,
+          name: String(data.name || file.replace(/\.png$/i, '')),
+          linkedWorld,
+          cardMode: forgeMeta?.cardMode || 'focal',
+          visualPortraitPrompt: forgeMeta?.visualPortraitPrompt || '',
+          description: String(data.description || ''),
+          personality: String(data.personality || ''),
+          scenario: String(data.scenario || ''),
+          first_mes: String(data.first_mes || ''),
+          alternate_greetings: Array.isArray(data.alternate_greetings) ? data.alternate_greetings : [],
+          mes_example: String(data.mes_example || ''),
+          system_prompt: String(data.system_prompt || ''),
+          post_history_instructions: String(data.post_history_instructions || ''),
+          creator_notes: String(data.creator_notes || ''),
+          tags: Array.isArray(data.tags) ? data.tags : [],
+          updatedAt: stat.mtime.toISOString(),
+        });
+      } catch {
+        // skip non-card png
+      }
+    }
+  } catch {}
+  return results.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+}
+

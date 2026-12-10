@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.4.0 — Saf Krea 2 Görsel Motoru + RTX 5080 Kalite Kayıpsız Hızlandırmaları + Sınırsız Omnibus Lore Stüdyo
+ * v7.5.0 — Saf Krea 2 Motoru + RTX 5080 Hızlandırmaları + Lore Stüdyo & ST Karakter Kartı (.png V2)
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.4.0</span>
+    <span class="tag ok" id="hdrVersion">v7.5.0</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -127,6 +127,14 @@ const state = {
   loreRunning: false,
   loreStopFlag: false,
   loreStatus: '',
+  cardBookId: '',
+  cardMode: 'focal',
+  cardDraft: null,
+  cardBusy: false,
+  cardStatus: '',
+  cardGenPortrait: false,
+  cardAlsoGlobal: false,
+  cardLastSaved: null,
   networkInfo: null,
 };
 
@@ -235,7 +243,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.4.0' })),
+    api('/health').catch(() => ({ version: '7.5.0' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -1029,13 +1037,15 @@ function renderLore() {
   const guides = data.guides || [];
   const projects = data.projects || [];
   const library = data.library || [];
+  const stCharacters = data.stCharacters || [];
   const lmModels = (data.lmModels || []).map((m) => (typeof m === 'string' ? { id: m, state: '' } : m)).filter((m) => m && m.id);
 
   let html = '<div class="panel"><div class="row" style="justify-content:space-between;">' +
-    '<div><strong>Sınırsız Omnibus Lore Stüdyo &amp; SillyTavern World Info V3</strong>' +
-    '<div class="muted">Çıktı limiti olmadan çok bölümlü evren ansiklopedisi üretin, SillyTavern World Info V3 JSON&#39;una derleyin ve tek tıkla <span class="mono">globalSelect</span> olarak aktif edin.</div></div>' +
+    '<div><strong>Sınırsız Omnibus Lore Stüdyo, World Info V3 &amp; ST Karakter Kartı</strong>' +
+    '<div class="muted">Evren ansiklopedisi üretin, SillyTavern World Info JSON&#39;a derleyin ve tek tıkla bağlı <span class="mono">SillyTavern Karakter Kartı (.png)</span> oluşturup yeni sohbette doğrudan başlatın.</div></div>' +
     '<div class="row">' +
       '<span class="tag ' + (activeBooks.length ? 'ok' : 'warn') + '">ST Aktif: ' + (activeBooks.length ? esc(activeBooks.join(', ')) : 'Yok') + '</span>' +
+      '<span class="tag ' + (stCharacters.length ? 'ok' : '') + '">Bağlı Kart: ' + stCharacters.length + '</span>' +
       '<button type="button" id="btnRefreshLore">Lore Verisini Yenile</button>' +
     '</div>' +
   '</div></div>';
@@ -1044,7 +1054,8 @@ function renderLore() {
     '<button type="button" class="subtab ' + (state.loreSubtab === 'forge' ? 'active' : '') + '" data-lsub="forge">1. Üretim Atölyesi (' + projects.length + ')</button>' +
     '<button type="button" class="subtab ' + (state.loreSubtab === 'inspector' ? 'active' : '') + '" data-lsub="inspector">2. ST Girdi Denetleyici &amp; Test</button>' +
     '<button type="button" class="subtab ' + (state.loreSubtab === 'library' ? 'active' : '') + '" data-lsub="library">3. Lore Kütüphanesi (' + library.length + ')</button>' +
-    '<button type="button" class="subtab ' + (state.loreSubtab === 'guide' ? 'active' : '') + '" data-lsub="guide">4. Sistem Rehberi (' + guides.length + ')</button>' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'card' ? 'active' : '') + '" data-lsub="card">4. ST Karakter Kartı (' + stCharacters.length + ')</button>' +
+    '<button type="button" class="subtab ' + (state.loreSubtab === 'guide' ? 'active' : '') + '" data-lsub="guide">5. Sistem Rehberi (' + guides.length + ')</button>' +
   '</div>';
 
   if (state.loreStatus) {
@@ -1168,6 +1179,7 @@ function renderLore() {
         '</div>' +
         '<div class="row">' +
           '<button type="button" class="primary" id="btnInspActivate">SillyTavern&#39;da Tek Tıkla Aktif Et</button>' +
+          '<button type="button" class="primary" id="btnInspOpenCard" style="background:#0f766e;border-color:#14b8a6;">ST Karakter Kartı Oluştur</button>' +
           '<button type="button" id="btnInspAddEntry">+ Yeni Girdi</button>' +
           '<button type="button" id="btnInspExportJson">JSON İndir</button>' +
           '<button type="button" id="btnInspSaveBook">Kitabı Kaydet</button>' +
@@ -1258,34 +1270,154 @@ function renderLore() {
       html += '<div class="panel muted">Kütüphane boş. Üretim Atölyesinden yeni bir evren derleyin veya ST World Info JSON dosyası yükleyin.</div>';
     } else {
       html += '<div class="grid">';
-      for (const b of library) {
-        const bEntries = getBookEntries(b);
+      for (const book of library) {
+        const bEntries = getBookEntries(book);
         const entryCount = bEntries.length;
-        const tokCount = Number(b.estimatedTokens) || bEntries.reduce((acc, e) => acc + loreEstTokens(e.content), 0);
-        const bName = getBookName(b);
-        const active = activeBooks.includes(bName) || Boolean(b.isActiveInST);
-        const isExt = b.sourceOrigin === 'st_folder' || Boolean(b.externalFromST);
+        const tokCount = Number(book.estimatedTokens) || bEntries.reduce((acc, e) => acc + loreEstTokens(e.content), 0);
+        const bName = getBookName(book);
+        const active = activeBooks.includes(bName) || Boolean(book.isActiveInST);
+        const isExt = book.sourceOrigin === 'st_folder' || Boolean(book.externalFromST);
+        const linkedCards = Array.isArray(book.linkedCards) ? book.linkedCards : [];
         html += '<div class="card">' +
           '<div class="row" style="justify-content:space-between;">' +
             '<strong>' + esc(bName) + '</strong>' +
-            (active ? '<span class="tag ok">ST Aktif</span>' : '<span class="tag">Hazır</span>') +
+            '<div class="row">' +
+              (linkedCards.length ? '<span class="tag ok">ST Kartı: ' + esc(linkedCards[0].name) + '</span>' : '') +
+              (active ? '<span class="tag ok">ST Aktif</span>' : '<span class="tag">Hazır</span>') +
+            '</div>' +
           '</div>' +
           '<div class="muted">' + entryCount + ' girdi · ~' + tokCount + ' token · ' + (isExt ? 'ST worlds/ klasöründen' : 'Lore Stüdyo') + '</div>' +
-          (b.description ? '<div class="muted" style="font-size:11px;">' + esc(b.description).slice(0, 140) + '</div>' : '') +
+          (book.description ? '<div class="muted" style="font-size:11px;">' + esc(book.description).slice(0, 140) + '</div>' : '') +
           '<div class="row">' +
-            '<button type="button" class="primary btnLibActExcl" data-bid="' + esc(b.id) + '">Tek Tıkla Aktif Et</button>' +
+            '<button type="button" class="primary btnLibActExcl" data-bid="' + esc(book.id) + '">Tek Tıkla Aktif Et</button>' +
+            '<button type="button" class="primary btnLibOpenCard" data-bid="' + esc(book.id) + '" style="background:#0f766e;border-color:#14b8a6;">' + (linkedCards.length ? 'ST Kartını Düzenle' : 'ST Karakter Kartı Oluştur') + '</button>' +
             (active
-              ? '<button type="button" class="btnLibDeact" data-bid="' + esc(b.id) + '">Devre Dışı Bırak</button>'
-              : '<button type="button" class="btnLibActAdd" data-bid="' + esc(b.id) + '">Aktife Ekle</button>') +
+              ? '<button type="button" class="btnLibDeact" data-bid="' + esc(book.id) + '">Devre Dışı Bırak</button>'
+              : '<button type="button" class="btnLibActAdd" data-bid="' + esc(book.id) + '">Aktife Ekle</button>') +
           '</div>' +
           '<div class="row">' +
-            '<button type="button" class="btnLibInspect" data-bid="' + esc(b.id) + '">Girdileri İncele</button>' +
-            '<button type="button" class="btnLibExport" data-bid="' + esc(b.id) + '">JSON İndir</button>' +
-            (!isExt ? '<button type="button" class="danger btnLibDel" data-bid="' + esc(b.id) + '">Sil</button>' : '') +
+            '<button type="button" class="btnLibInspect" data-bid="' + esc(book.id) + '">Girdileri İncele</button>' +
+            '<button type="button" class="btnLibExport" data-bid="' + esc(book.id) + '">JSON İndir</button>' +
+            (!isExt ? '<button type="button" class="danger btnLibDel" data-bid="' + esc(book.id) + '">Sil</button>' : '') +
           '</div>' +
         '</div>';
       }
       html += '</div>';
+    }
+  } else if (state.loreSubtab === 'card') {
+    const cardBook = library.find((b) => b.id === state.cardBookId) || library.find((b) => b.id === state.loreBookId) || library[0] || null;
+    if (cardBook && !state.cardBookId) state.cardBookId = cardBook.id;
+    const cardBookName = cardBook ? getBookName(cardBook) : '';
+    const linkedForBook = cardBookName
+      ? stCharacters.filter((c) => String(c.linkedWorld || '').toLowerCase() === String(cardBookName).toLowerCase())
+      : [];
+    const draft = state.cardDraft;
+
+    html += '<div class="panel">' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+        '<div><strong>SillyTavern Karakter Kartı Oluşturucu (.png · V2 + Otomatik Lorebook Bağlantısı)</strong>' +
+        '<div class="muted">Oluşturulan kart doğrudan <span class="mono">' + esc(stInfo.charactersDir || 'SillyTavern/data/default-user/characters/') + '</span> klasörüne yazılır ve <span class="mono">extensions.world</span> ile Lorebook&#39;a otomatik bağlanır.</div></div>' +
+      '</div>' +
+      (!cardBook ? '<div class="muted">Önce bir Lorebook derleyin veya Kütüphaneye içe aktarın.</div>' : (
+        '<div class="grid3" style="margin-bottom:10px;">' +
+          '<div><label>Kaynak Lorebook</label><select id="selCardBook">' +
+            library.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === cardBook.id ? ' selected' : '') + '>' + esc(getBookName(b)) + ' (' + getBookEntries(b).length + ' girdi)</option>').join('') +
+          '</select></div>' +
+          '<div><label>Kart Tipi</label><select id="selCardMode">' +
+            '<option value="focal"' + (state.cardMode !== 'narrator' ? ' selected' : '') + '>Odak Karakter &amp; Evren Kartı (Önerilen)</option>' +
+            '<option value="narrator"' + (state.cardMode === 'narrator' ? ' selected' : '') + '>Evren Anlatıcısı / Hardcore RPG GM</option>' +
+          '</select></div>' +
+          '<div><label>LM Studio Modeli (Taslak için)</label><select id="selCardModel">' +
+            '<option value="">Aktif / Varsayılan LM Studio Modeli</option>' +
+            lmModels.map((m) => '<option value="' + esc(m.id) + '"' + (state.loreLmModel === m.id ? ' selected' : '') + '>' + esc(m.id) + '</option>').join('') +
+          '</select></div>' +
+        '</div>' +
+        '<div class="row">' +
+          '<button type="button" class="primary" id="btnCardGenLlm"' + (state.cardBusy ? ' disabled' : '') + '>LLM ile Kart Taslağı Üret (Açılış Sahnesi + 2 Alt. Giriş)</button>' +
+          '<button type="button" id="btnCardGenFast"' + (state.cardBusy ? ' disabled' : '') + '>Anında Hızlı Çıkar (LLM&#39;siz)</button>' +
+          (linkedForBook.length ? '<button type="button" id="btnCardLoadExisting">Mevcut ST Kartını Yükle (' + esc(linkedForBook[0].name) + ')</button>' : '') +
+        '</div>'
+      )) +
+      (state.cardStatus ? '<div class="alert info" style="margin-top:8px;">' + esc(state.cardStatus) + '</div>' : '') +
+      (state.cardLastSaved ? (
+        '<div class="alert ok" style="margin-top:8px;">' +
+          '<strong>SillyTavern&#39;a kaydedildi: ' + esc(state.cardLastSaved.name) + '</strong> (' + esc(state.cardLastSaved.avatarFilename) + ') · Bağlı Lorebook: <span class="mono">' + esc(state.cardLastSaved.linkedWorld) + '</span><br>' +
+          'Yeni hikâyeyi başlatmak için SillyTavern&#39;de sayfayı yenileyin (veya karakter listesini açın) ve <strong>' + esc(state.cardLastSaved.name) + '</strong> kartına tıklayın!' +
+        '</div>'
+      ) : '') +
+    '</div>';
+
+    if (draft) {
+      const existingAvatar = state.cardLastSaved?.avatarFilename || linkedForBook[0]?.avatarFilename || '';
+      const altList = Array.isArray(draft.alternate_greetings) ? draft.alternate_greetings : [];
+      html += '<div class="lore-split">' +
+        '<div class="panel" style="display:flex;flex-direction:column;gap:10px;">' +
+          '<strong>Kart Kapağı &amp; ST Kayıt Seçenekleri</strong>' +
+          (existingAvatar
+            ? '<img src="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + '?t=' + Date.now() + '" alt="' + esc(draft.name) + '" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />'
+            : '<div style="width:100%;aspect-ratio:2/3;border-radius:8px;border:1px dashed var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;background:#0b0e14;">' +
+                '<div style="font-size:15px;font-weight:700;color:#fbbf24;margin-bottom:6px;">' + esc(draft.name || 'Karakter Kartı') + '</div>' +
+                '<div class="muted" style="font-size:11px;">Kaydedildiğinde otomatik şık kart kapağı (.png) veya seçerseniz Krea 2 kapak portresi üretilir.</div>' +
+              '</div>') +
+          '<div class="muted" style="font-size:11px;">Bağlı Lorebook: <span class="mono" style="color:#34d399;">' + esc(cardBookName) + '</span></div>' +
+          '<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12px;">' +
+            '<input type="checkbox" id="chkCardGenPortrait" ' + (state.cardGenPortrait ? 'checked' : '') + ' style="width:auto;margin-top:2px;" />' +
+            '<span><strong>Krea 2 ile Kapak Portresi Çiz</strong><br><span class="muted" style="font-size:11px;">ComfyUI açıksa alttaki İngilizce portre promptuyla 2:3 kapak resmi üretir.</span></span>' +
+          '</label>' +
+          '<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12px;">' +
+            '<input type="checkbox" id="chkCardAlsoGlobal" ' + (state.cardAlsoGlobal ? 'checked' : '') + ' style="width:auto;margin-top:2px;" />' +
+            '<span><strong>Lorebook&#39;u Ayrıca Global Aktif Et</strong><br><span class="muted" style="font-size:11px;">Kapalı olsa bile kart Lorebook&#39;u <span class="mono">extensions.world</span> ile kendi sohbetinde otomatik açar.</span></span>' +
+          '</label>' +
+          '<button type="button" class="primary" id="btnCardSaveST"' + (state.cardBusy ? ' disabled' : '') + ' style="padding:10px;font-size:13px;">SillyTavern&#39;a Kartı Kaydet &amp; Bağla (.png)</button>' +
+          (existingAvatar
+            ? '<a class="btn" href="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + '?download=1" style="text-align:center;text-decoration:none;padding:7px;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;">Kaydedilen .PNG Kartı İndir</a>'
+            : '') +
+          '<button type="button" id="btnCardExportJson">V2 JSON İndir</button>' +
+        '</div>' +
+        '<div class="panel" style="display:flex;flex-direction:column;gap:10px;">' +
+          '<div class="grid2">' +
+            '<div><label>Karakter / Kart Adı (SillyTavern listesinde görünür)</label><input type="text" id="cfName" value="' + esc(draft.name || '') + '" /></div>' +
+            '<div><label>Etiketler (virgülle)</label><input type="text" id="cfTags" value="' + esc((draft.tags || []).join(', ')) + '" /></div>' +
+          '</div>' +
+          '<div><label>Kişilik Özeti (personality)</label><textarea id="cfPersonality" style="min-height:64px;">' + esc(draft.personality || '') + '</textarea></div>' +
+          '<div><label>Görünüm, Biyografi &amp; Yan Karakter Rehberi (description)</label><textarea id="cfDescription" style="min-height:150px;line-height:1.45;">' + esc(draft.description || '') + '</textarea></div>' +
+          '<div><label>Başlangıç Senaryosu (scenario)</label><textarea id="cfScenario" style="min-height:90px;line-height:1.45;">' + esc(draft.scenario || '') + '</textarea></div>' +
+          '<div><label>İlk Açılış Mesajı (first_mes · Yeni sohbette gelen ilk mesaj)</label><textarea id="cfFirstMes" style="min-height:160px;line-height:1.5;">' + esc(draft.first_mes || '') + '</textarea></div>' +
+          '<div class="grid2">' +
+            '<div><label>Alternatif Giriş #1</label><textarea id="cfAlt1" style="min-height:95px;line-height:1.45;">' + esc(altList[0] || '') + '</textarea></div>' +
+            '<div><label>Alternatif Giriş #2</label><textarea id="cfAlt2" style="min-height:95px;line-height:1.45;">' + esc(altList[1] || '') + '</textarea></div>' +
+          '</div>' +
+          '<details><summary>Gelişmiş Alanlar (Örnek Diyalog, System Prompt &amp; Krea 2 Portre Promptu)</summary>' +
+            '<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">' +
+              '<div><label>Krea 2 Kapak Portresi Promptu (İngilizce)</label><textarea id="cfPortraitPrompt" style="min-height:66px;">' + esc(draft.visual_portrait_prompt || '') + '</textarea></div>' +
+              '<div><label>Örnek Diyalog (mes_example)</label><textarea id="cfMesExample" style="min-height:80px;">' + esc(draft.mes_example || '') + '</textarea></div>' +
+              '<div><label>System Prompt / Özerklik Kuralı</label><textarea id="cfSystemPrompt" style="min-height:70px;">' + esc(draft.system_prompt || '') + '</textarea></div>' +
+              '<div><label>Post-History Hatırlatması</label><textarea id="cfPostHistory" style="min-height:56px;">' + esc(draft.post_history_instructions || '') + '</textarea></div>' +
+            '</div>' +
+          '</details>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (stCharacters.length) {
+      html += '<div class="panel" style="margin-top:12px;">' +
+        '<strong style="display:block;margin-bottom:8px;">SillyTavern&#39;daki Lorebook Bağlı Karakter Kartları (' + stCharacters.length + ')</strong>' +
+        '<div class="grid">' +
+          stCharacters.map((c) => (
+            '<div class="card" style="display:flex;flex-direction:row;gap:10px;align-items:center;">' +
+              '<img src="/v1/lore/character-card/png/' + encodeURIComponent(c.avatarFilename) + '?t=' + Date.now() + '" alt="' + esc(c.name) + '" style="width:58px;height:86px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0;" />' +
+              '<div style="min-width:0;flex:1;">' +
+                '<strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(c.name) + '</strong>' +
+                '<div class="muted" style="font-size:11px;">Bağlı Lore: <span class="mono">' + esc(c.linkedWorld || '-') + '</span></div>' +
+                '<div class="row" style="margin-top:6px;">' +
+                  '<button type="button" class="btnEditStCard" data-avatar="' + esc(c.avatarFilename) + '">Düzenle</button>' +
+                  '<a href="/v1/lore/character-card/png/' + encodeURIComponent(c.avatarFilename) + '?download=1" style="font-size:11px;color:#38bdf8;text-decoration:none;padding:4px 6px;">.PNG İndir</a>' +
+                '</div>' +
+              '</div>' +
+            '</div>'
+          )).join('') +
+        '</div>' +
+      '</div>';
     }
   } else {
     const guide = guides.find((g) => g.id === state.loreGuideId) || guides[0] || null;
@@ -1680,6 +1812,205 @@ function bindLoreEvents() {
     toast('Lorebook kütüphaneden silindi.');
     renderLore();
   }));
+  const openCardStudioForBook = (bookId) => {
+    const target = library.find((x) => x.id === bookId) || library[0] || null;
+    if (!target) return;
+    state.cardBookId = target.id;
+    state.cardLastSaved = null;
+    state.cardStatus = '';
+    const stChars = data.stCharacters || [];
+    const existing = stChars.find((c) => String(c.linkedWorld || '').toLowerCase() === String(getBookName(target)).toLowerCase());
+    if (existing) {
+      state.cardMode = existing.cardMode || 'focal';
+      state.cardDraft = {
+        name: existing.name,
+        cardMode: existing.cardMode || 'focal',
+        description: existing.description || '',
+        personality: existing.personality || '',
+        scenario: existing.scenario || '',
+        first_mes: existing.first_mes || '',
+        alternate_greetings: existing.alternate_greetings || [],
+        mes_example: existing.mes_example || '',
+        system_prompt: existing.system_prompt || '',
+        post_history_instructions: existing.post_history_instructions || '',
+        creator_notes: existing.creator_notes || '',
+        tags: existing.tags || ['WebtoonRPG', 'LoreForge'],
+        visual_portrait_prompt: existing.visualPortraitPrompt || '',
+      };
+    } else {
+      state.cardDraft = null;
+    }
+    state.loreSubtab = 'card';
+    renderLore();
+  };
+
+  document.getElementById('btnInspOpenCard')?.addEventListener('click', () => {
+    if (activeBook) openCardStudioForBook(activeBook.id);
+  });
+  document.querySelectorAll('.btnLibOpenCard').forEach((b) => b.addEventListener('click', () => openCardStudioForBook(b.dataset.bid)));
+
+  // ---- CHARACTER CARD STUDIO EVENTS ----
+  const readCardFormDraft = () => {
+    const base = state.cardDraft || {};
+    const splitTags = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const alt1 = (document.getElementById('cfAlt1')?.value || '').trim();
+    const alt2 = (document.getElementById('cfAlt2')?.value || '').trim();
+    return {
+      ...base,
+      cardMode: state.cardMode || 'focal',
+      name: (document.getElementById('cfName')?.value || base.name || '').trim(),
+      tags: splitTags(document.getElementById('cfTags')?.value || (base.tags || []).join(', ')),
+      personality: document.getElementById('cfPersonality')?.value ?? base.personality ?? '',
+      description: document.getElementById('cfDescription')?.value ?? base.description ?? '',
+      scenario: document.getElementById('cfScenario')?.value ?? base.scenario ?? '',
+      first_mes: document.getElementById('cfFirstMes')?.value ?? base.first_mes ?? '',
+      alternate_greetings: [alt1, alt2].filter(Boolean),
+      visual_portrait_prompt: document.getElementById('cfPortraitPrompt')?.value ?? base.visual_portrait_prompt ?? '',
+      mes_example: document.getElementById('cfMesExample')?.value ?? base.mes_example ?? '',
+      system_prompt: document.getElementById('cfSystemPrompt')?.value ?? base.system_prompt ?? '',
+      post_history_instructions: document.getElementById('cfPostHistory')?.value ?? base.post_history_instructions ?? '',
+    };
+  };
+
+  document.getElementById('selCardBook')?.addEventListener('change', (e) => {
+    state.cardBookId = e.target.value;
+    state.cardDraft = null;
+    state.cardLastSaved = null;
+    state.cardStatus = '';
+    renderLore();
+  });
+  document.getElementById('selCardMode')?.addEventListener('change', (e) => {
+    state.cardMode = e.target.value === 'narrator' ? 'narrator' : 'focal';
+  });
+  document.getElementById('selCardModel')?.addEventListener('change', (e) => {
+    state.loreLmModel = e.target.value;
+  });
+  document.getElementById('chkCardGenPortrait')?.addEventListener('change', (e) => {
+    state.cardGenPortrait = Boolean(e.target.checked);
+  });
+  document.getElementById('chkCardAlsoGlobal')?.addEventListener('change', (e) => {
+    state.cardAlsoGlobal = Boolean(e.target.checked);
+  });
+
+  const runGenerateCard = async (deterministic) => {
+    const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
+    if (!targetBook) return;
+    state.cardBusy = true;
+    state.cardLastSaved = null;
+    state.cardStatus = deterministic
+      ? 'Lorebook girdilerinden anında karakter kartı çıkarılıyor...'
+      : 'LM Studio ile karakter kartı, açılış sahnesi ve alternatif girişler yazılıyor...';
+    renderLore();
+    try {
+      const res = await api('/v1/lore/character-card/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          bookId: targetBook.id,
+          bookName: getBookName(targetBook),
+          cardMode: state.cardMode || 'focal',
+          deterministic: Boolean(deterministic),
+          modelName: state.loreLmModel || '',
+        }),
+      });
+      state.cardDraft = res.draft;
+      state.cardStatus = res.warning || (res.usedLlm ? 'LLM taslağı hazır! İsterseniz alanları düzenleyip SillyTavern’a kaydedebilirsiniz.' : 'Hızlı kart taslağı hazır!');
+      toast('Karakter kartı taslağı oluşturuldu.');
+    } catch (err) {
+      state.cardStatus = 'Taslak hatası: ' + err.message;
+      toast('Taslak hatası: ' + err.message, 5000);
+    } finally {
+      state.cardBusy = false;
+      renderLore();
+    }
+  };
+  document.getElementById('btnCardGenLlm')?.addEventListener('click', () => runGenerateCard(false));
+  document.getElementById('btnCardGenFast')?.addEventListener('click', () => runGenerateCard(true));
+  document.getElementById('btnCardLoadExisting')?.addEventListener('click', () => {
+    if (state.cardBookId) openCardStudioForBook(state.cardBookId);
+  });
+  document.querySelectorAll('.btnEditStCard').forEach((btn) => btn.addEventListener('click', () => {
+    const stChars = data.stCharacters || [];
+    const found = stChars.find((c) => c.avatarFilename === btn.dataset.avatar);
+    if (!found) return;
+    const matchBook = library.find((b) => String(getBookName(b)).toLowerCase() === String(found.linkedWorld || '').toLowerCase());
+    if (matchBook) state.cardBookId = matchBook.id;
+    state.cardMode = found.cardMode || 'focal';
+    state.cardDraft = {
+      name: found.name,
+      cardMode: found.cardMode || 'focal',
+      description: found.description || '',
+      personality: found.personality || '',
+      scenario: found.scenario || '',
+      first_mes: found.first_mes || '',
+      alternate_greetings: found.alternate_greetings || [],
+      mes_example: found.mes_example || '',
+      system_prompt: found.system_prompt || '',
+      post_history_instructions: found.post_history_instructions || '',
+      creator_notes: found.creator_notes || '',
+      tags: found.tags || ['WebtoonRPG', 'LoreForge'],
+      visual_portrait_prompt: found.visualPortraitPrompt || '',
+    };
+    state.cardLastSaved = { name: found.name, avatarFilename: found.avatarFilename, linkedWorld: found.linkedWorld };
+    renderLore();
+  }));
+  document.getElementById('btnCardSaveST')?.addEventListener('click', async () => {
+    const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
+    if (!targetBook) return;
+    const edited = readCardFormDraft();
+    state.cardDraft = edited;
+    state.cardBusy = true;
+    state.cardStatus = state.cardGenPortrait
+      ? 'Krea 2 ile kapak portresi çiziliyor ve SillyTavern karakter kartı (.png) kaydediliyor...'
+      : 'SillyTavern karakter kartı (.png) oluşturulup Lorebook’a bağlanıyor...';
+    renderLore();
+    try {
+      const res = await api('/v1/lore/character-card/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          bookId: targetBook.id,
+          bookName: getBookName(targetBook),
+          card: edited,
+          generatePortrait: Boolean(state.cardGenPortrait),
+          alsoActivateGlobal: Boolean(state.cardAlsoGlobal),
+          globalMode: 'exclusive',
+        }),
+      });
+      await loadLoreData();
+      state.cardLastSaved = res.saved;
+      state.cardStatus = res.portraitWarning || (res.portraitGenerated
+        ? 'Krea 2 kapak portresiyle SillyTavern karakter kartı kaydedildi ve Lorebook bağlandı!'
+        : 'SillyTavern karakter kartı kaydedildi ve Lorebook bağlandı!');
+      toast('ST Karakter Kartı hazır: ' + (res.saved?.name || ''));
+    } catch (err) {
+      state.cardStatus = 'Kaydetme hatası: ' + err.message;
+      toast('Kaydetme hatası: ' + err.message, 5000);
+    } finally {
+      state.cardBusy = false;
+      renderLore();
+    }
+  });
+  document.getElementById('btnCardExportJson')?.addEventListener('click', () => {
+    const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
+    const edited = readCardFormDraft();
+    state.cardDraft = edited;
+    const bName = targetBook ? getBookName(targetBook) : '';
+    const v2 = {
+      name: edited.name,
+      description: edited.description,
+      personality: edited.personality,
+      scenario: edited.scenario,
+      first_mes: edited.first_mes,
+      mes_example: edited.mes_example,
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        ...edited,
+        extensions: { world: bName },
+      },
+    };
+    downloadJsonFile((edited.name || 'karakter_karti') + '.json', v2);
+  });
+
   document.getElementById('btnImportLoreJson')?.addEventListener('click', () => document.getElementById('inImportLoreJson')?.click());
   document.getElementById('inImportLoreJson')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];

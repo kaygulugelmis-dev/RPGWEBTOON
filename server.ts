@@ -26,9 +26,12 @@ import {
   type Pass2Delta,
 } from './src/shared/rpgEngine.ts';
 import {
+  buildCharacterCardMessages,
   buildCompilePartToWorldInfoMessages,
+  buildDeterministicCharacterCard,
   buildOutlineMessages,
   buildPartGenerationMessages,
+  buildSillyTavernCharacterCardV2,
   buildSillyTavernWorldInfoFile,
   buildSummaryAndAnchorUpdateMessages,
   computeLorebookStats,
@@ -37,9 +40,11 @@ import {
   extractJsonObjectFromText,
   fallbackCompilePartDeterministic,
   normalizeSillyTavernEntry,
+  parseCharacterCardLlmJson,
   parseGuideStructure,
   parseSillyTavernWorldInfoFile,
   sanitizeBookFilename,
+  type CharacterCardMode,
   type LorebookRecord,
   type LoreGuideTemplate,
   type LoreProject,
@@ -770,7 +775,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.4.0',
+      'Pass 2 v7.5.0',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -945,7 +950,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.4.0 (Krea 2 + RTX 5080 Hizlandirma + Lore Forge) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v7.5.0 (Krea 2 + Lore + ST Karakter Karti & RTX Hiz) — Hizli Baslangic',
       '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -963,13 +968,12 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.4.0) — RTX 5080 Sifir Kalite Kayipli Hizlandirma & Lore Hafiza Korumasi:',
-      '   - Otomatik FP8 Fast, SageAttention algilama, Lazy Vucut Karti, SHA-1 yukleme onbellegi & WebSocket takibi.',
-      '   - 6000-8000+ kelimelik Lorebook hafizasi ve RP KV onbellegi kesinlikle kirpilmaz; akilli 16 GB VRAM stratejisi.',
-      '   - Sidecar (http://127.0.0.1:3847) Ayarlar > "Hiz & RTX" sekmesinden canli sure dokumu ve hiz profilleri.',
-      '   - Launcher (http://127.0.0.1:3848) Teshis sekmesinde RTX 5080 / ComfyUI Donanim Hizlandirma Yardimcisi!',
-      '   - Opsiyonel Gorsel Uretimi: ST Eklenti Ayarlari veya /gorsel komutuyla sadece LLM moduna gecilebilir.',
-      '   - Mobil ust-orta canli bildirimler, arka planda yarim kalmayan Sidecar is kuyrugu, Tailscale destegi & Lore Studiyo.',
+      '4) YENI (v7.5.0) — Otomatik SillyTavern Karakter Karti (.png V2) + RTX 5080 Hizlandirma:',
+      '   - Lore Studiyo > "ST Karakter Karti" sekmesinden onaylanan Lorebook\'tan tek tikla Odak Karakter veya RPG Anlatici',
+      '     karti (.png V2) uretin; kart data.extensions.world ile Lorebook\'a baglanir ve dogrudan ST characters/ klasorune yazilir!',
+      '   - Opsiyonel Krea 2 kapak portresi + 2 alternatif acilis sahnesi ile SillyTavern\'de karta tiklayip hemen yeni sohbet baslatin.',
+      '   - RTX 5080 kayipsiz hizlandirmalari: FP8 Fast, SageAttention, Lazy Vucut Karti, akilli 16 GB VRAM & Lore hafiza korumasi.',
+      '   - Opsiyonel Gorsel Uretimi (/gorsel), mobil ust-orta bildirimler, arka plan kuyrugu ve Tailscale destegi.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -980,7 +984,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.4.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1007,14 +1011,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.4.0';
+      let pkgVersion = '7.5.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.4.0
+        // default 7.5.0
       }
 
       const defaultSummary = pkgNotes
@@ -1614,6 +1618,61 @@ async function startServer() {
     loreDb.library = loreDb.library.filter((x) => x.id !== req.params.id);
     saveServerLoreDb(loreDb);
     res.json({ ok: true, library: loreDb.library });
+  });
+
+  app.post('/api/lore/character-card/generate', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const loreDb = readServerLoreDb();
+      const db = ensureDb();
+      const foundBook = b.bookId
+        ? loreDb.library.find((x) => x.id === b.bookId)
+        : (b.bookName ? loreDb.library.find((x) => sanitizeBookFilename(x.bookName).toLowerCase() === sanitizeBookFilename(b.bookName).toLowerCase()) : null);
+      const bookName = sanitizeBookFilename(b.bookName || foundBook?.bookName || 'Yeni_Evren');
+      const entries: SillyTavernWorldInfoEntry[] = Array.isArray(b.entries) && b.entries.length
+        ? b.entries.map((e: Record<string, unknown>, idx: number) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
+        : (foundBook?.entries || []);
+      if (!entries.length) {
+        res.status(400).json({ error: 'Karakter kartı üretmek için en az 1 Lorebook girdisi gerekli.' });
+        return;
+      }
+      const linkedProj = foundBook?.sourceProjectId
+        ? loreDb.projects.find((p) => p.id === foundBook.sourceProjectId)
+        : null;
+      const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProj?.seedPrompt || '').trim();
+      const continuityAnchor = String(b.continuityAnchor || linkedProj?.continuityAnchor || '').trim();
+      const cardMode: CharacterCardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
+      const language = String(b.language || linkedProj?.language || 'Türkçe').trim();
+      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+      const modelName = String(b.modelName || b.model || '').trim();
+
+      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode });
+      let draft = fallbackDraft;
+      let usedLlm = false;
+      let warning = '';
+
+      if (!b.deterministic) {
+        try {
+          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language });
+          const result = await runLoreLlm({
+            engine,
+            modelName,
+            lmStudioUrl: db.config.lmStudioUrl,
+            messages: msgs,
+          });
+          draft = parseCharacterCardLlmJson(result.text, fallbackDraft);
+          draft.cardMode = cardMode;
+          usedLlm = true;
+        } catch (err) {
+          warning = `LLM erişilemediği için hızlı deterministik çıkarım kullanıldı (${err instanceof Error ? err.message : String(err)}).`;
+        }
+      }
+
+      const cardV2 = buildSillyTavernCharacterCardV2(draft, bookName);
+      res.json({ ok: true, bookName, draft, cardV2, usedLlm, warning });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.use('/st-package', express.static(path.join(__dirname, 'public', 'st-package')));

@@ -16,9 +16,13 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserPlus,
   Zap,
 } from 'lucide-react';
 import {
+  buildCharacterCardPngBytes,
+  buildDeterministicCharacterCard,
+  buildSillyTavernCharacterCardV2,
   buildSillyTavernWorldInfoFile,
   computeLorebookStats,
   countWords,
@@ -28,10 +32,14 @@ import {
   parseGuideStructure,
   parseSillyTavernWorldInfoFile,
   sanitizeBookFilename,
+  sanitizeCardFilename,
   simulateWorldInfoTriggers,
   ST_POSITION_LABELS,
   ST_ROLE_LABELS,
   ST_SELECTIVE_LOGIC_LABELS,
+  type CharacterCardDraft,
+  type CharacterCardMode,
+  type LinkedStCharacterCard,
   type LorebookRecord,
   type LoreEngineProvider,
   type LoreGenerationMode,
@@ -41,7 +49,7 @@ import {
   type SillyTavernWorldInfoEntry,
 } from '../shared/loreEngine.ts';
 
-type LoreSubTab = 'forge' | 'inspector' | 'library' | 'guide';
+type LoreSubTab = 'forge' | 'inspector' | 'library' | 'card' | 'guide';
 
 interface LoreStudioProps {
   sidecarBase: string;
@@ -73,9 +81,20 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
   const [guides, setGuides] = useState<LoreGuideTemplate[]>([createDefaultGuideTemplate()]);
   const [projects, setProjects] = useState<LoreProject[]>([]);
   const [library, setLibrary] = useState<LorebookRecord[]>([]);
+  const [stCharacters, setStCharacters] = useState<LinkedStCharacterCard[]>([]);
   const [stWorldsInfo, setStWorldsInfo] = useState<StWorldsMeta>({ found: false, stRoot: null, globalSelect: [] });
   const [lmModels, setLmModels] = useState<LmModelOption[]>([]);
   const [geminiAvailable, setGeminiAvailable] = useState(false);
+
+  // Character Card Studio state
+  const [cardBookId, setCardBookId] = useState('');
+  const [cardMode, setCardMode] = useState<CharacterCardMode>('focal');
+  const [cardEngine, setCardEngine] = useState<LoreEngineProvider>('lmstudio');
+  const [cardDraft, setCardDraft] = useState<CharacterCardDraft | null>(null);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardGenPortrait, setCardGenPortrait] = useState(false);
+  const [cardAlsoGlobal, setCardAlsoGlobal] = useState(false);
+  const [cardLastSaved, setCardLastSaved] = useState<{ name: string; avatarFilename: string; linkedWorld: string } | null>(null);
 
   // Active Forge Project state
   const [activeProject, setActiveProject] = useState<LoreProject>(() => {
@@ -162,6 +181,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         projects?: LoreProject[];
         library?: LorebookRecord[];
         stWorldsInfo?: StWorldsMeta;
+        stCharacters?: LinkedStCharacterCard[];
         lmModels?: LmModelOption[];
       } | null = null;
       let srvData: {
@@ -192,6 +212,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         setGuides(loadedGuides);
         setProjects(scData.projects || []);
         setLibrary(scData.library || []);
+        setStCharacters(scData.stCharacters || []);
         setStWorldsInfo(scData.stWorldsInfo || { found: false, stRoot: null, globalSelect: [] });
         setLmModels(scData.lmModels || []);
 
@@ -969,6 +990,153 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
     URL.revokeObjectURL(url);
   };
 
+  // Character Card Studio handlers
+  const activeCardBook = useMemo(
+    () => library.find((b) => b.id === cardBookId) || library.find((b) => b.id === selectedBookId) || library[0] || null,
+    [library, cardBookId, selectedBookId]
+  );
+
+  const openBookInCardStudio = (book: LorebookRecord) => {
+    setCardBookId(book.id);
+    setCardLastSaved(null);
+    const existing = stCharacters.find(
+      (c) => sanitizeBookFilename(c.linkedWorld || '').toLowerCase() === sanitizeBookFilename(book.bookName).toLowerCase()
+    );
+    if (existing) {
+      setCardMode(existing.cardMode || 'focal');
+      setCardDraft({
+        name: existing.name,
+        cardMode: existing.cardMode || 'focal',
+        description: existing.description || '',
+        personality: existing.personality || '',
+        scenario: existing.scenario || '',
+        first_mes: existing.first_mes || '',
+        alternate_greetings: existing.alternate_greetings || [],
+        mes_example: existing.mes_example || '',
+        system_prompt: existing.system_prompt || '',
+        post_history_instructions: existing.post_history_instructions || '',
+        creator_notes: existing.creator_notes || '',
+        tags: existing.tags || ['WebtoonRPG', 'LoreForge'],
+        visual_portrait_prompt: existing.visual_portrait_prompt || '',
+      });
+    } else {
+      setCardDraft(null);
+    }
+    setSubTab('card');
+  };
+
+  const handleGenerateCharacterCard = async (deterministic: boolean) => {
+    const book = activeCardBook;
+    if (!book) {
+      flash('err', 'Önce bir Lorebook seçin veya derleyin.');
+      return;
+    }
+    if (deterministic) {
+      const fast = buildDeterministicCharacterCard({
+        bookName: book.bookName,
+        entries: book.entries,
+        seedPrompt: book.seedPrompt,
+        cardMode,
+      });
+      setCardDraft(fast);
+      flash('ok', 'Hızlı karakter kartı taslağı hazır — dilediğiniz alanı düzenleyip kaydedebilirsiniz.');
+      return;
+    }
+    setCardBusy(true);
+    try {
+      const useSidecar = cardEngine === 'lmstudio' && sidecarAliveRef.current;
+      const url = useSidecar ? `${sidecarBase}/v1/lore/character-card/generate` : '/api/lore/character-card/generate';
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookId: book.id,
+          bookName: book.bookName,
+          entries: book.entries,
+          seedPrompt: book.seedPrompt,
+          cardMode,
+          engine: cardEngine,
+          deterministic: false,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      setCardDraft(data.draft);
+      flash(data.warning ? 'info' : 'ok', data.warning || 'LLM karakter kartı taslağı oluşturuldu!');
+    } catch (err) {
+      flash('err', `Taslak oluşturulamadı: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleSaveCharacterCardToST = async () => {
+    const book = activeCardBook;
+    if (!book || !cardDraft) return;
+    if (!sidecarAliveRef.current) {
+      handleDownloadCardPng();
+      flash('info', 'Yerel Sidecar çevrimdışı olduğu için kart .PNG olarak indirildi; SillyTavern’de Karakter İçe Aktar ile yükleyebilirsiniz.');
+      return;
+    }
+    setCardBusy(true);
+    try {
+      const r = await fetch(`${sidecarBase}/v1/lore/character-card/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookId: book.id,
+          bookName: book.bookName,
+          entries: book.entries,
+          card: cardDraft,
+          generatePortrait: cardGenPortrait,
+          alsoActivateGlobal: cardAlsoGlobal,
+          globalMode: 'exclusive',
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      setCardLastSaved(data.saved);
+      await loadLoreState();
+      flash(
+        data.portraitWarning ? 'info' : 'ok',
+        data.portraitWarning || `SillyTavern karakter kartı kaydedildi ve "${book.bookName}" Lorebook'una bağlandı: ${data.saved.name}`
+      );
+    } catch (err) {
+      flash('err', `ST kayıt hatası: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleDownloadCardPng = () => {
+    if (!cardDraft || !activeCardBook) return;
+    const v2 = buildSillyTavernCharacterCardV2(cardDraft, activeCardBook.bookName);
+    const pngBytes = buildCharacterCardPngBytes(v2, `${cardDraft.name}:${activeCardBook.bookName}`);
+    const blob = new Blob([pngBytes.buffer as ArrayBuffer], { type: 'image/png' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sanitizeCardFilename(cardDraft.name)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadCardJson = () => {
+    if (!cardDraft || !activeCardBook) return;
+    const v2 = buildSillyTavernCharacterCardV2(cardDraft, activeCardBook.bookName);
+    const blob = new Blob([JSON.stringify(v2, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sanitizeCardFilename(cardDraft.name)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   // Inspector computed values
   const filteredEntries = useMemo(() => {
     const q = entrySearch.trim().toLocaleLowerCase('tr-TR');
@@ -1056,12 +1224,13 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-[#111620] p-1 border border-slate-800">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#111620] p-1 border border-slate-800">
           {(
             [
               { id: 'forge', label: 'Üretim Atölyesi' },
               { id: 'inspector', label: `ST Denetleyici (${inspectorEntries.length})` },
               { id: 'library', label: `Lore Kütüphanesi (${library.length})` },
+              { id: 'card', label: `ST Karakter Kartı (${stCharacters.length})` },
               { id: 'guide', label: 'Sistem Rehberi' },
             ] as Array<{ id: LoreSubTab; label: string }>
           ).map((item) => (
@@ -1610,6 +1779,32 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                 </button>
                 <button
                   type="button"
+                  disabled={inspectorEntries.length === 0}
+                  onClick={() => {
+                    const matched = library.find((b) => b.id === selectedBookId) || {
+                      id: selectedBookId || `tmp_${Date.now()}`,
+                      bookName: inspectorBookName || 'Yeni_Lorebook',
+                      description: inspectorBookDesc,
+                      seedPrompt: '',
+                      sourceProjectId: null,
+                      sourceOrigin: 'forge' as const,
+                      entries: inspectorEntries,
+                      entryCount: inspectorEntries.length,
+                      constantCount: inspectorStats.constantCount,
+                      estimatedTokens: inspectorStats.estimatedTokens,
+                      totalWords: inspectorStats.totalWords,
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    };
+                    openBookInCardStudio(matched);
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-40"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  ST Karakter Kartı Oluştur
+                </button>
+                <button
+                  type="button"
                   disabled={inspectorEntries.length === 0 || Boolean(activatingBookKey)}
                   onClick={() =>
                     handleActivateInSillyTavern(
@@ -2133,6 +2328,9 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
             <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-[#111620]">
               {library.map((book) => {
                 const isActive = Boolean(book.isActiveInST);
+                const linkedCard = stCharacters.find(
+                  (c) => sanitizeBookFilename(c.linkedWorld || '').toLowerCase() === sanitizeBookFilename(book.bookName).toLowerCase()
+                );
                 return (
                   <div key={book.id} className="p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                     <div className="space-y-1 min-w-0">
@@ -2140,6 +2338,9 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                         <span className="text-sm font-semibold text-white truncate">{book.bookName}</span>
                         {isActive && (
                           <span className="text-xs font-semibold text-emerald-400">· SillyTavern’de Aktif</span>
+                        )}
+                        {linkedCard && (
+                          <span className="text-xs font-semibold text-teal-400">· ST Kartı: {linkedCard.name}</span>
                         )}
                       </div>
                       {book.description && <p className="text-xs text-slate-400 truncate">{book.description}</p>}
@@ -2171,6 +2372,14 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                       >
                         <Check className="h-3.5 w-3.5" />
                         Tek Aktif Yap
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openBookInCardStudio(book)}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        {linkedCard ? 'ST Kartını Düzenle' : 'ST Kartı Oluştur'}
                       </button>
                       <button
                         type="button"
@@ -2222,6 +2431,301 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* SUBTAB 4: SILLYTAVERN CHARACTER CARD V2 STUDIO                    */}
+      {/* ================================================================= */}
+      {subTab === 'card' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  SillyTavern Karakter Kartı Oluşturucu (.png V2 · Otomatik Lorebook Bağlantılı)
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Onayladığınız Lorebook’tan odak karakter veya RPG Anlatıcı kartı oluşturun. Kart <code className="text-teal-300">extensions.world</code> ile doğrudan bu Lorebook’a bağlanır; SillyTavern’de karta tıklayıp hemen yeni sohbet başlatabilirsiniz.
+                </p>
+              </div>
+            </div>
+
+            {!activeCardBook ? (
+              <div className="rounded-lg border border-slate-800 bg-[#0b0e14] p-6 text-center text-xs text-slate-400">
+                Önce Üretim Atölyesinde bir Lorebook derleyin veya Kütüphaneye JSON içe aktarın.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Kaynak Lorebook</label>
+                    <select
+                      value={activeCardBook.id}
+                      onChange={(e) => {
+                        setCardBookId(e.target.value);
+                        setCardDraft(null);
+                        setCardLastSaved(null);
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    >
+                      {library.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.bookName} ({b.entryCount} girdi)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Kart Tipi</label>
+                    <select
+                      value={cardMode}
+                      onChange={(e) => setCardMode(e.target.value === 'narrator' ? 'narrator' : 'focal')}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    >
+                      <option value="focal">Odak Karakter &amp; Evren Kartı (Önerilen)</option>
+                      <option value="narrator">Evren Anlatıcısı / Hardcore RPG GM</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Taslak Üretim Motoru</label>
+                    <select
+                      value={cardEngine}
+                      onChange={(e) => setCardEngine(e.target.value === 'gemini' ? 'gemini' : 'lmstudio')}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    >
+                      <option value="lmstudio">LM Studio (Yerel)</option>
+                      <option value="gemini" disabled={!geminiAvailable}>
+                        Gemini {geminiAvailable ? '(Hazır)' : '(API Anahtarı Yok)'}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cardBusy}
+                    onClick={() => handleGenerateCharacterCard(false)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {cardBusy ? 'Üretiliyor...' : 'LLM ile Kart Taslağı Üret (Açılış Sahnesi + 2 Alt. Giriş)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cardBusy}
+                    onClick={() => handleGenerateCharacterCard(true)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c28] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    Anında Hızlı Çıkar (LLM’siz)
+                  </button>
+                </div>
+
+                {cardLastSaved && (
+                  <div className="rounded-lg border border-emerald-800 bg-emerald-950/35 px-4 py-3 text-xs text-emerald-200">
+                    <strong>SillyTavern’a eklendi: {cardLastSaved.name}</strong> ({cardLastSaved.avatarFilename}) · Bağlı Lorebook:{' '}
+                    <code className="text-emerald-300">{cardLastSaved.linkedWorld}</code>. SillyTavern’de sayfayı yenileyip bu karaktere tıklayarak doğrudan yeni sohbet başlatabilirsiniz.
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {cardDraft && activeCardBook && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="lg:col-span-4 rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Kart Kapağı &amp; Kayıt</h3>
+                {cardLastSaved && sidecarReachable ? (
+                  <img
+                    src={`${sidecarBase}/v1/lore/character-card/png/${encodeURIComponent(cardLastSaved.avatarFilename)}?t=${Date.now()}`}
+                    alt={cardDraft.name}
+                    className="w-full aspect-[2/3] object-cover rounded-lg border border-slate-700"
+                  />
+                ) : (
+                  <div className="w-full aspect-[2/3] rounded-lg border border-dashed border-slate-700 bg-[#0b0e14] flex flex-col items-center justify-center p-5 text-center space-y-2">
+                    <span className="text-base font-semibold text-amber-300">{cardDraft.name || 'Karakter Kartı'}</span>
+                    <span className="text-xs text-slate-400">
+                      Bağlı Lorebook: <code className="text-teal-300">{activeCardBook.bookName}</code>
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Kaydettiğinizde şık varsayılan kapak (.png) veya seçerseniz Krea 2 kapak portresi üretilir.
+                    </span>
+                  </div>
+                )}
+
+                {sidecarReachable && (
+                  <div className="space-y-2.5 text-xs">
+                    <label className="flex items-start gap-2 cursor-pointer text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={cardGenPortrait}
+                        onChange={(e) => setCardGenPortrait(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong className="text-white">Krea 2 ile Kapak Portresi Çiz</strong>
+                        <span className="block text-[11px] text-slate-400">
+                          ComfyUI açıksa alttaki İngilizce portre promptuyla 2:3 kapak portresi üretir.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={cardAlsoGlobal}
+                        onChange={(e) => setCardAlsoGlobal(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong className="text-white">Ayrıca Global World Info Aktif Et</strong>
+                        <span className="block text-[11px] text-slate-400">
+                          Kapalı olsa bile kart kendi sohbetinde Lorebook’u <code className="text-slate-300">extensions.world</code> ile otomatik açar.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={cardBusy}
+                    onClick={handleSaveCharacterCardToST}
+                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-40"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {sidecarReachable ? 'SillyTavern’a Kaydet & Bağla (.png)' : 'SillyTavern .PNG Kartını İndir'}
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadCardPng}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-slate-700 bg-[#161c28] px-3 py-1.5 text-xs text-slate-200 hover:border-sky-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      .PNG İndir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCardJson}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-slate-700 bg-[#161c28] px-3 py-1.5 text-xs text-slate-200 hover:border-sky-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      .JSON İndir
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-8 rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-3">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Karakter / Kart Adı</label>
+                    <input
+                      type="text"
+                      value={cardDraft.name}
+                      onChange={(e) => setCardDraft({ ...cardDraft, name: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Etiketler (virgülle)</label>
+                    <input
+                      type="text"
+                      value={cardDraft.tags.join(', ')}
+                      onChange={(e) =>
+                        setCardDraft({
+                          ...cardDraft,
+                          tags: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Kişilik (personality)</label>
+                  <textarea
+                    rows={2}
+                    value={cardDraft.personality}
+                    onChange={(e) => setCardDraft({ ...cardDraft, personality: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Görünüm, Biyografi &amp; Yan Karakter Rehberi (description)</label>
+                  <textarea
+                    rows={6}
+                    value={cardDraft.description}
+                    onChange={(e) => setCardDraft({ ...cardDraft, description: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Başlangıç Senaryosu (scenario)</label>
+                  <textarea
+                    rows={3}
+                    value={cardDraft.scenario}
+                    onChange={(e) => setCardDraft({ ...cardDraft, scenario: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">İlk Açılış Mesajı (first_mes)</label>
+                  <textarea
+                    rows={6}
+                    value={cardDraft.first_mes}
+                    onChange={(e) => setCardDraft({ ...cardDraft, first_mes: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #1</label>
+                    <textarea
+                      rows={4}
+                      value={cardDraft.alternate_greetings[0] || ''}
+                      onChange={(e) => {
+                        const next = [...cardDraft.alternate_greetings];
+                        next[0] = e.target.value;
+                        setCardDraft({ ...cardDraft, alternate_greetings: next.filter((x, i) => i === 0 || Boolean(x)) });
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #2</label>
+                    <textarea
+                      rows={4}
+                      value={cardDraft.alternate_greetings[1] || ''}
+                      onChange={(e) => {
+                        const next = [cardDraft.alternate_greetings[0] || '', e.target.value];
+                        setCardDraft({ ...cardDraft, alternate_greetings: next.filter(Boolean) });
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Krea 2 Kapak Portresi Promptu (İngilizce)</label>
+                  <textarea
+                    rows={2}
+                    value={cardDraft.visual_portrait_prompt}
+                    onChange={(e) => setCardDraft({ ...cardDraft, visual_portrait_prompt: e.target.value })}
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-200"
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.4.0)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.0)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled + fp8_e4m3fn_fast) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
@@ -15,9 +15,12 @@ import { execFile } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import { renderSidecarHtml } from './sidecar-ui.mjs';
 import {
+  buildCharacterCardMessages,
   buildCompilePartToWorldInfoMessages,
+  buildDeterministicCharacterCard,
   buildOutlineMessages,
   buildPartGenerationMessages,
+  buildSillyTavernCharacterCardV2,
   buildSillyTavernWorldInfoFile,
   buildSummaryAndAnchorUpdateMessages,
   computeLorebookStats,
@@ -25,13 +28,18 @@ import {
   createDefaultGuideTemplate,
   extractJsonObjectFromText,
   fallbackCompilePartDeterministic,
+  getSillyTavernUserPaths,
   normalizeSillyTavernEntry,
+  parseCharacterCardLlmJson,
   parseGuideStructure,
   parseSillyTavernWorldInfoFile,
   readSillyTavernActiveWorlds,
   sanitizeBookFilename,
+  sanitizeCardFilename,
+  scanSillyTavernCharactersFolder,
   scanSillyTavernWorldsFolder,
   setSillyTavernGlobalActiveLorebook,
+  writeCharacterCardToSillyTavern,
   writeLorebookToSillyTavern,
 } from './lore-engine.mjs';
 
@@ -167,7 +175,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.4.0');
+  return (cachedPackageVersion = '7.5.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -2309,6 +2317,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
 // ============================================================================
 let loreActivationRev = Date.now();
 let lastActivatedLorebookName = '';
+let lastCreatedCardMeta = null;
 
 function writeLoreDbAtomic(loreDb) {
   const tmp = `${LORE_DB_FILE}.${process.pid}.${Date.now()}.tmp`;
@@ -2396,9 +2405,27 @@ async function callLmStudioForLore(cfg, messages, { modelName = '', temperature 
 }
 
 function buildMergedLoreLibrary(loreDb) {
-  const stInfo = readSillyTavernActiveWorlds(__dirname);
+  const stPaths = getSillyTavernUserPaths(__dirname);
+  const stInfo = {
+    ...readSillyTavernActiveWorlds(__dirname),
+    worldsDir: stPaths.worldsDir,
+    charactersDir: stPaths.charactersDir,
+  };
   const activeSet = new Set((stInfo.globalSelect || []).map((n) => n.toLowerCase()));
   const stScanned = scanSillyTavernWorldsFolder(__dirname);
+  const stCharacters = scanSillyTavernCharactersFolder(__dirname);
+  const cardsByWorld = new Map();
+  for (const card of stCharacters) {
+    const wk = sanitizeBookFilename(card.linkedWorld || '').toLowerCase();
+    if (!wk) continue;
+    if (!cardsByWorld.has(wk)) cardsByWorld.set(wk, []);
+    cardsByWorld.get(wk).push({
+      name: card.name,
+      avatarFilename: card.avatarFilename,
+      cardMode: card.cardMode,
+      updatedAt: card.updatedAt,
+    });
+  }
   const byName = new Map();
 
   for (const book of loreDb.library || []) {
@@ -2408,6 +2435,7 @@ function buildMergedLoreLibrary(loreDb) {
       ...book,
       ...stats,
       isActiveInST: activeSet.has(key),
+      linkedCards: cardsByWorld.get(key) || [],
     });
   }
 
@@ -2427,6 +2455,7 @@ function buildMergedLoreLibrary(loreDb) {
         estimatedTokens: ext.estimatedTokens,
         totalWords: ext.totalWords,
         isActiveInST: activeSet.has(key),
+        linkedCards: cardsByWorld.get(key) || [],
         createdAt: ext.updatedAt,
         updatedAt: ext.updatedAt,
       });
@@ -2438,7 +2467,7 @@ function buildMergedLoreLibrary(loreDb) {
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 
-  return { library, stWorldsInfo: stInfo };
+  return { library, stWorldsInfo: stInfo, stCharacters };
 }
 
 // ============================================================================
@@ -3229,7 +3258,7 @@ const server = http.createServer(async (req, res) => {
     // ========================================================================
     if (reqUrl.pathname === '/v1/lore/state' && req.method === 'GET') {
       const loreDb = readLoreDb();
-      const { library, stWorldsInfo } = buildMergedLoreLibrary(loreDb);
+      const { library, stWorldsInfo, stCharacters } = buildMergedLoreLibrary(loreDb);
       let lmModels = [];
       try {
         const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 2500);
@@ -3244,9 +3273,11 @@ const server = http.createServer(async (req, res) => {
         projects: loreDb.projects,
         library,
         stWorldsInfo,
+        stCharacters,
         lmModels,
         activationRev: loreActivationRev,
         lastActivatedLorebookName,
+        lastCreatedCard: lastCreatedCardMeta,
       });
       return;
     }
@@ -3259,6 +3290,7 @@ const server = http.createServer(async (req, res) => {
         activationRev: loreActivationRev,
         lastActivatedLorebookName,
         lastActivatedBookName: lastActivatedLorebookName,
+        lastCreatedCard: lastCreatedCardMeta,
         globalSelect: activeList,
         activeGlobalWorlds: activeList,
         found: stInfo.found,
@@ -3756,7 +3788,220 @@ const server = http.createServer(async (req, res) => {
         activationRev: loreActivationRev,
         library: mergedAfter.library,
         stWorldsInfo: mergedAfter.stWorldsInfo,
+        stCharacters: mergedAfter.stCharacters,
       });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/character-card/generate' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const loreDb = readLoreDb();
+      const merged = buildMergedLoreLibrary(loreDb);
+      const foundBook = b.bookId
+        ? merged.library.find((x) => x.id === b.bookId)
+        : (b.bookName ? merged.library.find((x) => sanitizeBookFilename(x.bookName).toLowerCase() === sanitizeBookFilename(b.bookName).toLowerCase()) : null);
+      const bookName = sanitizeBookFilename(b.bookName || foundBook?.bookName || 'Yeni_Evren');
+      const entries = Array.isArray(b.entries) && b.entries.length
+        ? b.entries.map((e, idx) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
+        : (foundBook?.entries || []);
+      if (!entries.length) {
+        sendJson(res, 400, { error: 'Karakter kartı üretmek için en az 1 Lorebook girdisi gerekli.' });
+        return;
+      }
+      const linkedProject = foundBook?.sourceProjectId
+        ? (loreDb.projects || []).find((p) => p.id === foundBook.sourceProjectId)
+        : null;
+      const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProject?.seedPrompt || '').trim();
+      const continuityAnchor = String(b.continuityAnchor || linkedProject?.continuityAnchor || '').trim();
+      const cardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
+      const language = String(b.language || linkedProject?.language || 'Türkçe').trim();
+
+      const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode });
+      let draft = fallbackDraft;
+      let usedLlm = false;
+      let warning = '';
+
+      if (!b.deterministic) {
+        try {
+          const msgs = buildCharacterCardMessages({ bookName, entries, seedPrompt, continuityAnchor, cardMode, language });
+          const raw = await callLocalLmForLore(db.config, msgs, {
+            modelName: String(b.modelName || db.config.lmModel || '').trim(),
+            temperature: 0.72,
+            maxTokens: 4096,
+            timeoutMs: 240000,
+          });
+          draft = parseCharacterCardLlmJson(raw.text, fallbackDraft);
+          draft.cardMode = cardMode;
+          usedLlm = true;
+        } catch (err) {
+          warning = `LM Studio erişilemediği için hızlı deterministik çıkarım kullanıldı (${err?.message || err}).`;
+        }
+      }
+
+      const cardV2 = buildSillyTavernCharacterCardV2(draft, bookName);
+      sendJson(res, 200, {
+        ok: true,
+        bookName,
+        draft,
+        cardV2,
+        usedLlm,
+        warning,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/character-card/save' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const loreDb = readLoreDb();
+      const mergedBefore = buildMergedLoreLibrary(loreDb);
+      const foundBook = b.bookId
+        ? mergedBefore.library.find((x) => x.id === b.bookId)
+        : (b.bookName ? mergedBefore.library.find((x) => sanitizeBookFilename(x.bookName).toLowerCase() === sanitizeBookFilename(b.bookName).toLowerCase()) : null);
+      const bookName = sanitizeBookFilename(b.bookName || foundBook?.bookName || b.card?.world || '');
+      const entries = Array.isArray(b.entries) && b.entries.length
+        ? b.entries.map((e, idx) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
+        : (foundBook?.entries || []);
+
+      if (!bookName) {
+        sendJson(res, 400, { error: 'Bağlanacak Lorebook adı gerekli.' });
+        return;
+      }
+      if (!b.card || typeof b.card !== 'object') {
+        sendJson(res, 400, { error: 'Kaydedilecek karakter kartı verisi gerekli.' });
+        return;
+      }
+
+      // Ensure linked Lorebook file exists inside SillyTavern/data/default-user/worlds/
+      let worldWritten = null;
+      if (entries.length > 0) {
+        try { worldWritten = writeLorebookToSillyTavern(__dirname, bookName, entries); } catch {}
+      }
+
+      // Optional Global World Info activation (card already binds via data.extensions.world natively)
+      let globalSelectResult = null;
+      if (b.alsoActivateGlobal === true || b.globalMode === 'exclusive' || b.globalMode === 'add') {
+        const gMode = b.globalMode === 'add' ? 'add' : 'exclusive';
+        try {
+          globalSelectResult = setSillyTavernGlobalActiveLorebook(__dirname, bookName, gMode);
+          lastActivatedLorebookName = bookName;
+        } catch {}
+      }
+
+      const cardV2 = buildSillyTavernCharacterCardV2(b.card, bookName);
+      let portraitBuf = null;
+      let portraitGenerated = false;
+      let portraitWarning = '';
+
+      if (typeof b.customPngBase64 === 'string' && b.customPngBase64.trim()) {
+        try {
+          const cleanB64 = b.customPngBase64.replace(/^data:image\/png;base64,/i, '').trim();
+          const decoded = Buffer.from(cleanB64, 'base64');
+          if (decoded.length > 64 && decoded[0] === 137 && decoded[1] === 80) {
+            portraitBuf = decoded;
+          }
+        } catch {}
+      } else if (b.generatePortrait === true) {
+        const promptRaw = String(b.card.visual_portrait_prompt || '').trim()
+          || `Cinematic semi-realistic webtoon portrait of ${cardV2.name}, detailed expressive face, atmospheric fantasy lighting, vertical portrait`;
+        try {
+          updateJobStatus('assets', `Kapak portresi çiziliyor: ${cardV2.name}`, 1, 1);
+          await unloadLmStudioModels(db.config);
+          const caps = await detectComfyCapabilities(db.config);
+          const seed = Math.floor(Math.random() * 2147483000) + 1000;
+          const portraitSteps = Math.max(4, Math.min(28, Number(db.config.refSheetSteps) || 6));
+          const wf = buildWorkflow(
+            {
+              prompt: `${db.config.stylePrefix ? `${db.config.stylePrefix}. ` : ''}${promptRaw}`,
+              negativePrompt: db.config.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+              width: 768,
+              height: 1152,
+              characterRefEntries: [],
+              loraScope: 'card',
+              stepsOverride: portraitSteps,
+            },
+            db.config,
+            seed,
+            portraitSteps,
+            caps
+          );
+          const exec = await executeComfyWorkflowWithMeta(db.config, wf);
+          if (exec?.pngBuffer && exec.pngBuffer.length > 64) {
+            portraitBuf = exec.pngBuffer;
+            portraitGenerated = true;
+          }
+          await freeComfyVram(db.config);
+        } catch (err) {
+          portraitWarning = `Krea 2 kapak portresi üretilemedi; varsayılan şık kart kapağı kullanıldı (${err?.message || err}).`;
+        } finally {
+          updateJobStatus('idle', '', 0, 0);
+        }
+      } else if (b.keepExistingPortrait !== false) {
+        try {
+          const paths = getSillyTavernUserPaths(__dirname);
+          if (paths.found && paths.charactersDir) {
+            const safeCard = sanitizeCardFilename(cardV2.name);
+            const existingPath = path.join(paths.charactersDir, `${safeCard}.png`);
+            if (fs.existsSync(existingPath)) {
+              portraitBuf = fs.readFileSync(existingPath);
+            }
+          }
+        } catch {}
+      }
+
+      const saved = writeCharacterCardToSillyTavern(__dirname, cardV2, portraitBuf);
+      loreActivationRev = Date.now();
+      lastCreatedCardMeta = {
+        name: saved.name,
+        avatarFilename: saved.avatarFilename,
+        linkedWorld: saved.linkedWorld,
+        createdAt: new Date().toISOString(),
+        rev: loreActivationRev,
+      };
+
+      const mergedAfter = buildMergedLoreLibrary(loreDb);
+      sendJson(res, 200, {
+        ok: true,
+        saved,
+        cardV2,
+        worldFilePath: worldWritten?.filePath || null,
+        globalSelect: globalSelectResult?.globalSelect || mergedAfter.stWorldsInfo.globalSelect || [],
+        portraitGenerated,
+        portraitWarning,
+        activationRev: loreActivationRev,
+        lastCreatedCard: lastCreatedCardMeta,
+        library: mergedAfter.library,
+        stWorldsInfo: mergedAfter.stWorldsInfo,
+        stCharacters: mergedAfter.stCharacters,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith('/v1/lore/character-card/png/') && req.method === 'GET') {
+      const rawFile = decodeURIComponent(reqUrl.pathname.slice('/v1/lore/character-card/png/'.length));
+      const base = path.basename(rawFile);
+      if (!base || !base.toLowerCase().endsWith('.png') || base.includes('..')) {
+        sendJson(res, 400, { error: 'Geçersiz karakter kartı dosya adı.' });
+        return;
+      }
+      const paths = getSillyTavernUserPaths(__dirname);
+      if (!paths.found || !paths.charactersDir) {
+        sendJson(res, 404, { error: 'SillyTavern characters klasörü bulunamadı.' });
+        return;
+      }
+      const fullPath = path.join(paths.charactersDir, base);
+      if (!fs.existsSync(fullPath)) {
+        sendJson(res, 404, { error: 'Karakter kartı bulunamadı.' });
+        return;
+      }
+      const buf = fs.readFileSync(fullPath);
+      const asDownload = reqUrl.searchParams.get('download') === '1';
+      res.writeHead(200, {
+        ...corsHeaders(),
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        ...(asDownload ? { 'Content-Disposition': `attachment; filename="${base.replace(/"/g, '')}"` } : {}),
+      });
+      res.end(buf);
       return;
     }
 
