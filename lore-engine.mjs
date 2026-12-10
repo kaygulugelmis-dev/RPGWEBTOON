@@ -1033,6 +1033,9 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
   const clothedRefAssetFile = cardMode === 'narrator'
     ? ''
     : path.basename(String(fields.clothed_ref_asset_file || fields.clothedRefAssetFile || '').trim());
+  const bodyRefAssetFile = cardMode === 'narrator'
+    ? ''
+    : path.basename(String(fields.body_ref_asset_file || fields.bodyRefAssetFile || '').trim());
   const rawTier = Number(fields.initial_power_tier ?? fields.initialPowerTier ?? 0);
   const initialPowerTier = Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5 ? Math.round(rawTier) : 0;
   const rawRole = String(fields.initial_combat_role ?? fields.initialCombatRole ?? '').trim();
@@ -1100,6 +1103,7 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
           initialOutfitLabel,
           initialWearPieces,
           clothedRefAssetFile,
+          bodyRefAssetFile,
           initialPowerTier,
           initialCombatRole,
           initialPowerBasis,
@@ -1360,6 +1364,7 @@ export function buildDeterministicCharacterCard({
     initial_outfit_label: initialOutfitLabel,
     initial_wear_pieces: initialWearPieces,
     clothed_ref_asset_file: '',
+    body_ref_asset_file: '',
     visual_portrait_prompt: mode === 'narrator'
       ? `Cinematic dark fantasy scene illustration of ${cleanTitle}${concept ? `, ${concept.slice(0, 120)}` : ''}, dramatic atmospheric lighting, architectural landmarks, vertical 2:3 framing`
       : `Solo full-body vertical portrait of one solitary person (${visualBodyDetails}, ${visualBaseTags}) dressed completely head-to-toe in ${initialWearPieces.join(', ')}, standing centered facing forward against an empty plain solid light-grey studio wall, detailed expressive face, cinematic semi-realistic webtoon illustration`,
@@ -1628,6 +1633,7 @@ export function scanSillyTavernUserPersonas(sidecarDir) {
             initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
             initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
             clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
+            bodyRefAssetFile: forgeMeta?.bodyRefAssetFile || '',
             initialPowerTier: Number(forgeMeta?.initialPowerTier) || 0,
             initialCombatRole: forgeMeta?.initialCombatRole || '',
             initialPowerBasis: forgeMeta?.initialPowerBasis || '',
@@ -1676,6 +1682,7 @@ export function scanSillyTavernCharactersFolder(sidecarDir) {
           initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
           initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
           clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
+          bodyRefAssetFile: forgeMeta?.bodyRefAssetFile || '',
           initialPowerTier: Number(forgeMeta?.initialPowerTier) || 0,
           initialCombatRole: forgeMeta?.initialCombatRole || '',
           initialPowerBasis: forgeMeta?.initialPowerBasis || '',

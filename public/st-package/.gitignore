@@ -1,9 +1,0 @@
-sidecar-data/
-launcher-config.json
-_yedek_*/
-_tmp_update_*/
-node_modules/
-.env
-*.log
-.DS_Store
-Thumbs.db

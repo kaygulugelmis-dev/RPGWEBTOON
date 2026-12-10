@@ -1,8 +1,0 @@
-{
-  "version": "8.0.1",
-  "releasedAt": "2026-12-10",
-  "defaultRepoOwner": "kaygulugelmis-dev",
-  "defaultRepoName": "RPGWEBTOON",
-  "defaultBranch": "main",
-  "notes": "v8.0.1 (Sohbete Girişte Otomatik Pass 2 Tetikleme Önleme + Konsolide Tek-Pass2 Mimarisi): 1) Sohbete Girişte Otomatik Pass 2 Önleme (v8.0.1): CHAT_CHANGED, sayfa açılışı veya sekme odaklanmasında kullanıcı henüz yeni bir prompt göndermeden reconcilePendingJobs ve MESSAGE_RECEIVED üzerinden otomatik Pass 2 & LLM yüklemesi tamamen engellendi (yalnızca kullanıcı mesaj gönderdiğinde veya manuel /redraw komutuyla tetiklenir). 2) LM Studio HTTP 400 'Multiple models are loaded' Düzeltmesi: resolveTargetLmStudioModel ile her LLM çağrısında model alanı açıkça gönderilir ve fazlalık örnekler otomatik boşaltılır. 3) 0ms Deterministik Kural Motoru Hakem & Tek Çağrıda Birleştirilmiş Pass 2: Mesaj öncesi hakem <1ms kural motoruyla çalışır; güç seviyesi, yetenek ve XP analizi tek Pass 2 çağrısında birleştirildi."
-}

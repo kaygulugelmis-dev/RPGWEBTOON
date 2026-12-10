@@ -2417,6 +2417,7 @@ function bindLoreEvents() {
         initial_outfit_label: existing.initialOutfitLabel || 'Başlangıç Takımı',
         initial_wear_pieces: existing.initialWearPieces || [],
         clothed_ref_asset_file: existing.clothedRefAssetFile || '',
+        body_ref_asset_file: existing.bodyRefAssetFile || '',
         visual_portrait_prompt: existing.visualPortraitPrompt || '',
         initial_power_tier: existing.initialPowerTier || null,
         initial_combat_role: existing.initialCombatRole || '',
@@ -2557,13 +2558,18 @@ function bindLoreEvents() {
       state.cardPortraitPreview = {
         pngBase64: res.pngBase64,
         assetFilename: res.assetFilename || '',
+        bodyRefAssetFile: res.bodyRefAssetFile || '',
         isClothedRef: Boolean(res.isClothedRef),
         width: res.width,
         height: res.height,
         durationMs: res.durationMs || 0,
       };
-      if (res.assetFilename) {
-        state.cardDraft = { ...edited, clothed_ref_asset_file: res.assetFilename };
+      if (res.assetFilename || res.bodyRefAssetFile) {
+        state.cardDraft = {
+          ...edited,
+          ...(res.assetFilename ? { clothed_ref_asset_file: res.assetFilename } : {}),
+          ...(res.bodyRefAssetFile ? { body_ref_asset_file: res.bodyRefAssetFile } : {}),
+        };
       }
       state.cardStatus = 'Krea 2 görseli hazır! (' + Math.round((res.durationMs || 0) / 1000) + ' sn) Artık karta kaydedebilirsiniz.';
       toast('Krea 2 kart görseli tamamlandı!');
@@ -2601,6 +2607,7 @@ function bindLoreEvents() {
       initial_outfit_label: found.initialOutfitLabel || 'Başlangıç Takımı',
       initial_wear_pieces: found.initialWearPieces || [],
       clothed_ref_asset_file: found.clothedRefAssetFile || '',
+      body_ref_asset_file: found.bodyRefAssetFile || '',
       visual_portrait_prompt: found.visualPortraitPrompt || '',
       initial_power_tier: found.initialPowerTier || null,
       initial_combat_role: found.initialCombatRole || '',
@@ -2656,6 +2663,7 @@ function bindLoreEvents() {
           bookName: getBookName(targetBook),
           card: edited,
           pregeneratedAssetFilename: state.cardPortraitPreview?.assetFilename || '',
+          pregeneratedBodyAssetFilename: state.cardPortraitPreview?.bodyRefAssetFile || '',
           customPngBase64: state.cardPortraitPreview?.pngBase64 || '',
           generatePortrait: shouldGeneratePortrait,
           alsoActivateGlobal: Boolean(state.cardAlsoGlobal),

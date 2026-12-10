@@ -118,7 +118,7 @@ const DEFAULT_CONFIG = {
   torchCompileMode: 'max-autotune-no-cudagraphs',
   useFirstBlockCache: false,
   firstBlockCacheThreshold: 0.12,
-  lazyBodySheet: true,
+  lazyBodySheet: false,
   smartSceneSkip: true,
   threatRefereeEnabled: true,
   vramStrategy: 'smart_16gb',
@@ -344,7 +344,7 @@ function sanitizeConfigObject(raw) {
     torchCompileMode: ['max-autotune-no-cudagraphs', 'default', 'reduce-overhead'].includes(s.torchCompileMode) ? s.torchCompileMode : 'max-autotune-no-cudagraphs',
     useFirstBlockCache: Boolean(s.useFirstBlockCache),
     firstBlockCacheThreshold: Math.round(clampNum(s.firstBlockCacheThreshold, 0.05, 0.35, 0.12) * 100) / 100,
-    lazyBodySheet: s.lazyBodySheet !== false,
+    lazyBodySheet: s.lazyBodySheet === true ? false : Boolean(s.lazyBodySheet),
     smartSceneSkip: s.smartSceneSkip !== false,
     threatRefereeEnabled: s.threatRefereeEnabled !== false,
     vramStrategy: ['smart_16gb', 'keep_resident', 'aggressive_swap'].includes(s.vramStrategy) ? s.vramStrategy : 'smart_16gb',
@@ -785,6 +785,7 @@ const createEmptyActiveTension = () => ({
   opponent_power_tier: 2,
   threat_weapon_or_means: '',
   explicit_warning_given: false,
+  post_warning_violations: 0,
   reason: '',
   updated_turn: 0,
 });
@@ -930,10 +931,12 @@ function normalizeCharRecord(raw, fallbackName) {
   for (const [k, v] of Object.entries(raw.wardrobe || {})) {
     if (!v) continue;
     const id = v.id || k;
+    const rawPieces = Array.isArray(v.pieces) ? v.pieces.map(normTxt).filter(Boolean) : [];
+    const normalizedPieces = !v.partial_undressed && rawPieces.length ? splitCompoundGarmentPieces(rawPieces) : rawPieces;
     wardrobe[id] = {
       id,
       label: v.label || id,
-      pieces: Array.isArray(v.pieces) ? v.pieces.map(normTxt).filter(Boolean) : [],
+      pieces: normalizedPieces,
       accessories: Array.isArray(v.accessories) ? v.accessories.map(normTxt).filter(Boolean) : [],
       condition_tags: Array.isArray(v.condition_tags) ? v.condition_tags.map(normTxt).filter(Boolean) : [],
       base_image_file: v.base_image_file ?? null,
@@ -949,7 +952,7 @@ function normalizeCharRecord(raw, fallbackName) {
   }
   let activeId = raw.active_outfit_id ?? null;
   const isNude = Boolean(raw.is_nude);
-  const rawWear = Array.isArray(raw.wear) ? raw.wear.map(normTxt).filter(Boolean) : [];
+  const rawWear = Array.isArray(raw.wear) ? splitCompoundGarmentPieces(raw.wear.map(normTxt).filter(Boolean)) : [];
   if (!isNude && Object.keys(wardrobe).length === 0 && rawWear.length > 0 && !rawWear.every((w) => /^(nude|none|bare)$/i.test(w))) {
     wardrobe.outfit_1 = {
       id: 'outfit_1', label: 'Varsayılan Kıyafet', pieces: rawWear, accessories: [], condition_tags: [],
@@ -1035,6 +1038,7 @@ function normalizeActiveTension(raw) {
     opponent_power_tier: Math.round(clampNum(raw.opponent_power_tier, 1, 5, 2)),
     threat_weapon_or_means: normTxt(raw.threat_weapon_or_means || '').slice(0, 80),
     explicit_warning_given: Boolean(raw.explicit_warning_given),
+    post_warning_violations: Math.max(0, Math.round(Number(raw.post_warning_violations) || 0)),
     reason: normTxt(raw.reason || '').slice(0, 160),
     updated_turn: Number(raw.updated_turn || 0),
   };
@@ -1137,7 +1141,7 @@ const mergeRem = (ex, rems = []) => {
 };
 
 const GARMENT_FAMILIES = [
-  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
+  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
   { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
   { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|bandeau)\b|s[üu]tyen/i },
   { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono)\b|elbise|entari/i },
@@ -1147,11 +1151,53 @@ const GARMENT_FAMILIES = [
   { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
 ];
 
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
 const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b/i;
 const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|robe|tunic|toga|kaftan|sarong|wraps?|drapes?|bodysuit|leotard|catsuit|tabard|tights|hose|chaps|loincloth)\b/i;
 const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
-const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|cuirass|breastplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?)\b/i;
+const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?)\b/i;
+
+const COMPOUND_SET_RE = /\b(?:armor\s+set|armour\s+set|leather\s+armor|plate\s+armor|chainmail\s+armor|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|set)\b/i;
+const SINGLE_GARMENT_PART_RE = /\b(?:boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|gloves?|gauntlets?|belt|helmet|hood|cape|cloak|bra|panties|underwear|briefs|boxers|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|stockings?|socks?|dress|gown|sundress|minidress|jumpsuit|romper|kimono|shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|vest|corset|chestplate|cuirass|breastplate)\b/i;
+
+function splitCompoundGarmentPieces(pieces = []) {
+  const out = [];
+  const pushUnique = (val) => {
+    const clean = normTxt(val);
+    if (clean && !out.some((x) => x.toLowerCase() === clean.toLowerCase())) out.push(clean);
+  };
+  for (const raw of pieces || []) {
+    const p = normTxt(raw);
+    if (!p) continue;
+    // Split explicit multi-part phrases like "dark shirt and cargo pants"
+    if (/\s+(?:and|&)\s+/i.test(p) && !/\b(?:with|over|under|trim|buttons|buckles|straps|lace|sleeves)\b/i.test(p)) {
+      const parts = p.split(/\s+(?:and|&)\s+/i).map(normTxt).filter(Boolean);
+      if (parts.length >= 2 && parts.every((seg) => ANY_GARMENT_RE.test(seg))) {
+        for (const sub of splitCompoundGarmentPieces(parts)) pushUnique(sub);
+        continue;
+      }
+    }
+    if (COMPOUND_SET_RE.test(p) && !SINGLE_GARMENT_PART_RE.test(p)) {
+      const isArmor = /\b(?:armor|armour)\b/i.test(p);
+      const prefix = normTxt(
+        p
+          .replace(/\b(?:armor\s+set|armour\s+set|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|set)\b/gi, '')
+          .replace(/\s+/g, ' ')
+      );
+      const pfx = prefix ? `${prefix} ` : '';
+      if (isArmor) {
+        pushUnique(`${pfx}chestplate`);
+        pushUnique(`${pfx}trousers`);
+      } else {
+        pushUnique(`${pfx}top`);
+        pushUnique(`${pfx}trousers`);
+      }
+      continue;
+    }
+    pushUnique(p);
+  }
+  return out;
+}
 
 function mergeRemGarments(ex, rems) {
   if (!rems?.length) return [...(ex || [])];
@@ -1229,10 +1275,72 @@ const OUTFIT_CHANGE_RE = /(?:(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|g[öo]mle[kğ]
 const PUT_ON_CLOTHES_RE = /(?:(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|k[ıi]yafet(?:ini|lerini|i)?\s*de[ğg]i[şs]|(?:elbise|g[öo]mle[kğ]|tuni[kğ]|bluz|ceket|z[ıi]rh|pantolon|ete[kğ]|k[ıi]yafet|pelerin|ti[şs][öo]rt|gecelik|bornoz|mayo|bikini|tak[ıi]m|[üu]niforma)(?:sini|s[ıi]n[ıi]|ini|[ıi]n[ıi]|ni|n[ıi]|ler(?:ini)?)?\s*(?:giy|ku[şs]an|ge[çc]ir)|giy(?:indi|di|iyor|mi[şs]|ip)|changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|slipped\s+into|switched?\s+(?:to|into)\s+(?:a|an|her|his|their|new)?\s*(?:outfit|dress|clothes|armor))/i;
 const PARTIAL_UNDRESS_RE = /(?:sadece\s+[^\n.!?]{0,36}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi])|(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|pantolon|ete[kğ]|[şs]ort|bot(?:lar)?|ayakkab[ıi](?:lar)?|[çc]izme(?:ler)?|[çc]orap(?:lar)?|[üu]st[üu]n|alt[ıi]n)[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])|\b(?:only\s+(?:took\s+off|removed?|stripped)|(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)\s+(?:only\s+)?(?:her|his|their|the)?\s*(?:[a-z]+\s+){0,2}(?:shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|boots?|shoes?|socks?|stockings?|top|bottoms?)|topless|shirtless|bottomless|pantless|half-?naked|half-?nude)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak|alt[ıi]\s*[çc][ıi]plak|yar[ıi]\s*[çc][ıi]plak)/i;
 const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt(?:[ıi]ld[ıi]|[ıi]k|t[ıi]|arak)|par[çc]ala(?:nd[ıi]|d[ıi])|d[üu]ğme(?:ler)?(?:i|ini)?\s*(?:[çc][öo]z|a[çc])|fermuar(?:[ıi]n[ıi]|[ıi])?\s*(?:indir|a[çc])|torn\s+(?:clothes|dress|shirt|fabric)|ripped\s+(?:clothes|dress|shirt|fabric)|shredded\s+(?:clothes|armor)|tattered|unbuttoned|unzipped|half[-\s]*off)/i;
-const SCENE_ALL_NUDE_RE = /(?:\b(?:naked\s+bodies|nude\s+bodies|all\s+(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude)|sudden\s+disappearance\s+of\s+clothes|clothes\s+(?:suddenly\s+)?(?:vanished|disappeared|are\s+gone|dissolved)|all\s+clothes\s+(?:gone|vanished|disappeared)|stripped\s+completely\s+(?:naked|bare)|without\s+any\s+clothes|empty\s+space\s+where\s+(?:their\s+)?clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|b[üu]t[üu]n\s+k[ıi]yafetler(?:i|ini)?\s+(?:[çc][ıi]kar|yok\s+oldu|kayboldu)|k[ıi]yafetleri(?:nin)?\s+(?:aniden\s+)?(?:yok\s+oldu|kayboldu|eridi|buharla[şs]t[ıi])|hepsi\s+(?:tamamen\s+)?(?:[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
-const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+[çc][ıi]plak|hi[çc]bir\s+[şs]ey\s+giym)/i;
+const COLLECTIVE_ALL_NUDE_RE = /(?:\b(?:all\s+(?:characters?|of\s+them|people|present)\s+(?:are\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|everybody\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|all\s+clothes\s+(?:gone|vanished|disappeared)|clothes\s+of\s+everyone\s+(?:vanished|disappeared))\b|(?:hepsi|ikisi\s+de|herkes|[üu][çc][üu]\s+de)\s+(?:tamamen\s+)?(?:[çc][ıi]plak|[çc][ıi]r[ıi]l[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
+const SCENE_ALL_NUDE_RE = COLLECTIVE_ALL_NUDE_RE;
+const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|hi[çc]bir\s+[şs]ey\s+giym)/i;
 const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
 const isStandaloneAccessory = (w) => RESTRAINT_ACC_RE.test(w) && !ANY_GARMENT_RE.test(w);
+
+function buildCharNameMatcher(charName = '') {
+  const clean = String(charName || '').replace(/[_-]+/g, ' ').trim();
+  if (!clean) return null;
+  const parts = clean.split(/\s+/).filter((w) => w.length >= 2);
+  if (!parts.length) return null;
+  const escaped = parts.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = parts.length > 1 ? `(?:${escaped.join('\\s+')}|${escaped[0]})` : escaped[0];
+  return new RegExp(`\\b${pattern}\\b`, 'gi');
+}
+
+function isCharExplicitlyNudeInText(charName, text = '') {
+  const raw = String(text || '').trim();
+  if (!raw || !charName) return false;
+  const sentences = raw.split(/(?<=[.!?\n])\s+/);
+  for (const sent of sentences) {
+    if (!CHAR_NUDE_RE.test(sent)) continue;
+    if (/\b(?:still\s+(?:clothed|dressed)|keeps?\s+(?:his|her|their)\s+clothes|fully\s+clothed)\b|hala\s+giyinik|k[ıi]yafetlerini\s+[çc][ıi]karmad[ıi]/i.test(sent)) {
+      continue;
+    }
+    const nameRe = buildCharNameMatcher(charName);
+    if (!nameRe) continue;
+    let m;
+    while ((m = nameRe.exec(sent)) !== null) {
+      const idx = m.index;
+      const afterName = sent.slice(idx + m[0].length);
+      const beforeName = sent.slice(0, idx);
+      // Turkish observer suffix (e.g. "Muna çırılçıplak Berk'in önünde durdu") -> Berk is NOT the nude subject
+      const isObserverCase = /^['’]?(?:[ıiuü]n|n[ıiuü]n|e|a|ye|ya|de|da|te|ta|den|dan|ten|tan)\b/i.test(afterName)
+        && !/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:k[ıi]yafet|giysi|elbise|z[ıi]rh|v[üu]cud|beden)/i.test(afterName);
+      if (isObserverCase && CHAR_NUDE_RE.test(beforeName)) continue;
+      // Forward proximity: name followed by nudity cue within 80 chars, or immediately preceded within 40 chars
+      const fwdWindow = sent.slice(idx, idx + m[0].length + 80);
+      const backWindow = sent.slice(Math.max(0, idx - 40), idx + m[0].length);
+      if (CHAR_NUDE_RE.test(fwdWindow) || CHAR_NUDE_RE.test(backWindow)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const EXPLICIT_LEAVE_RE = /(?:odadan\s+(?:[çc][ıi]kt[ıi]|ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|kap[ıi]dan\s+[çc][ıi]kt[ıi]|yanlar[ıi]ndan\s+(?:ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|ortamdan\s+ayr[ıi]ld[ıi]|[çc]ekip\s+gitti|ko[şs]arak\s+ka[çc]t[ıi]|h[ıi]zla\s+uzakla[şs]t[ıi]|geride\s+b[ıi]rak[ıi]p\s+gitti|\b(?:left\s+the\s+room|walked\s+out|stepped\s+out|walked\s+away|left\s+them|departed|stormed\s+out|ran\s+away|fled\s+the\s+room)\b)/i;
+
+function didCharacterExplicitlyLeave(charName, storyContext = '') {
+  const raw = String(storyContext || '').trim();
+  if (!raw || !charName) return false;
+  const sentences = raw.split(/(?<=[.!?\n])\s+/);
+  for (const sent of sentences) {
+    if (!EXPLICIT_LEAVE_RE.test(sent)) continue;
+    const nameRe = buildCharNameMatcher(charName);
+    if (!nameRe) continue;
+    let m;
+    while ((m = nameRe.exec(sent)) !== null) {
+      const afterName = sent.slice(m.index + m[0].length);
+      if (/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:yan[ıi]ndan|odadan|evden)/i.test(afterName)) continue;
+      return true;
+    }
+  }
+  return false;
+}
 
 function ensureFootwear(pieces, charObj, ctx = '') {
   const clean = (pieces || []).map(normTxt).filter(Boolean);
@@ -1249,8 +1357,42 @@ function ensureFootwear(pieces, charObj, ctx = '') {
 }
 
 function extractHairPhrase(text) {
-  const m = normTxt(text).match(/\b(?:(?:very\s+long|waist-length|shoulder-length|short|long|wavy|curly|straight|braided|tousled)\s+){0,3}(?:jet[\s-]*black|black|golden[\s-]*blonde|platinum[\s-]*blonde|blonde|crimson[\s-]*red|red|auburn|copper|ginger|chestnut[\s-]*brown|dark[\s-]*brown|brown|silver[\s-]*white|silver|white|grey|violet|purple|pink|blue|green)\s+(?:wavy\s+|curly\s+|straight\s+)?hair\b/i);
+  const m = normTxt(text).match(/\b(?:(?:very\s+long|waist-length|shoulder-length|chin-length|short|long|flowing|silky|spiky|messy|wavy|curly|straight|braided|tousled|tied)\s+){0,3}(?:jet[\s-]*black|raven|black|ash[\s-]*blonde|golden[\s-]*blonde|platinum[\s-]*blonde|dirty[\s-]*blonde|blonde|crimson[\s-]*red|fiery[\s-]*red|red|auburn|copper|ginger|chestnut[\s-]*brown|dark[\s-]*brown|light[\s-]*brown|brunette|brown|silver[\s-]*white|snow[\s-]*white|silver|white|grey|gray|violet|purple|pink|blue|green|dark)\s+(?:wavy\s+|curly\s+|straight\s+|messy\s+)?hair\b/i);
   return m ? normTxt(m[0]) : '';
+}
+
+function extractEyePhrase(text) {
+  const m = normTxt(text).match(/\b(?:(?:piercing|sharp|bright|luminous|warm|cold|expressive|narrow|soft|glowing|vivid|deep|pale)\s+){0,2}(?:heterochromatic|ice[\s-]*blue|sky[\s-]*blue|ocean[\s-]*blue|blue|emerald[\s-]*green|emerald|green|amber|golden|gold|hazel|dark[\s-]*brown|brown|crimson|red|violet|purple|silver|grey|gray|black|yellow|orange)\s+eyes?\b/i);
+  return m ? normTxt(m[0]) : '';
+}
+
+function extractIdentityAnchorTags(baseTags, fantasy = null) {
+  const raw = normTxt(baseTags || '');
+  if (!raw) return '';
+  const identitySegRe = /\b(?:hair|locks|braids?|ponytail|pigtails|twin-?tails|bun|bangs|fringe|bob|curls?|mane|eyes?|irises?|pupils?|gaze|heterochromia|skin|complexion|freckles|scar|scars|tattoo|mole|beard|stubble|mustache|glasses|monocle|ears?|tail|horns?|wings?|fangs?|scales?|antlers?|claws?)\b/i;
+  const redundantBuildRe = /^\s*(?:\d+\s*cm|tall|short|petite|slender|athletic|muscular|proportional|young\s+adult|adult|man|woman|girl|boy|female|male|\d+\s*years?\s*old)\s*$/i;
+  const fantasyList = Array.isArray(fantasy?.traits) ? fantasy.traits.map((t) => t.toLowerCase()) : [];
+
+  const parts = raw.split(/[,;]+/).map(normTxt).filter(Boolean);
+  const kept = [];
+  const pushClean = (seg) => {
+    const c = normTxt(seg);
+    if (!c || redundantBuildRe.test(c)) return;
+    if (ANY_GARMENT_RE.test(c) && !identitySegRe.test(c)) return;
+    const low = c.toLowerCase();
+    if (fantasyList.some((ft) => ft === low || (low.length <= ft.length + 2 && ft.includes(low)))) return;
+    if (!kept.some((k) => k.toLowerCase() === low || k.toLowerCase().includes(low))) kept.push(c);
+  };
+
+  for (const part of parts) {
+    if (identitySegRe.test(part)) pushClean(part);
+  }
+  const hairFallback = extractHairPhrase(raw);
+  const eyeFallback = extractEyePhrase(raw);
+  if (hairFallback && !kept.some((k) => /\bhair\b/i.test(k))) pushClean(hairFallback);
+  if (eyeFallback && !kept.some((k) => /\beyes?\b/i.test(k))) pushClean(eyeFallback);
+
+  return kept.join(', ');
 }
 
 function getHeightProfile(c) {
@@ -1329,6 +1471,62 @@ function findMatchingOutfitId(ch, label, pieces = []) {
     }
   }
   return null;
+}
+
+const STANCE_LADDER = ['hostile', 'wary', 'neutral', 'friendly', 'romantic'];
+
+function inferInitialNpcStance(ch, cardDescFull = '', storyContext = '') {
+  const charSnippet = `${extractCharacterFocusedSnippet(cardDescFull, ch?.name)} ${extractCharacterFocusedSnippet(storyContext, ch?.name)} ${ch?.personality || ''} ${ch?.secret || ''}`;
+  if (/\b(?:hostile|rival|enemy|hate|despise|glare|snarl|loathe|adversary|antagonist)\b|d[üu][şs]man|rakip|nefret|[öo]fke|ters\s+bak|tiksin/i.test(charSnippet)) {
+    return { stance: 'hostile', note: 'Düşmanca/rakip tutum; baskı ve aşağılamaya sert direnir.' };
+  }
+  if (/\b(?:friendly|ally|warm|trusting|devoted|loyal)\b|dost|m[üu]ttefik|sad[ıi]k/i.test(charSnippet)) {
+    return { stance: 'friendly', note: 'Başlangıçta dostane; ancak onur ve sınır ihlalini kabul etmez.' };
+  }
+  if (/\b(?:terrified|frightened|cowering)\b|korkmu[şs]|[üu]rkm[üu][şs]/i.test(charSnippet) && ch?.combat_role === 'civilian') {
+    return { stance: 'fearful', note: 'Ürkmüş sivil tutum.' };
+  }
+  return {
+    stance: 'wary',
+    note: ch?.combat_role !== 'civilian' ? 'Eğitimli/gururlu savaşçı; emir ve hakarete boyun eğmez.' : 'Yabancıya karşı temkinli; kendi iradesine sahip.',
+  };
+}
+
+function resolveBoundedNpcStance(prevStance, requestedStance, opts = {}) {
+  const validStances = ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'];
+  const prev = validStances.includes(prevStance) ? prevStance : 'wary';
+  const req = validStances.includes(requestedStance) ? requestedStance : prev;
+  const { coerced = false, boundaryTouch = false, tensionActive = false } = opts;
+
+  const isNonRomanticTouch = boundaryTouch && prev !== 'romantic';
+  if (coerced || isNonRomanticTouch) {
+    const prevIdx = prev === 'fearful' ? 1 : STANCE_LADDER.indexOf(prev);
+    const reqIdx = req === 'fearful' ? 1 : STANCE_LADDER.indexOf(req);
+    const stepDownIdx = prev === 'romantic' ? 1 : Math.max(0, prevIdx - 1);
+    const targetIdx = Math.min(stepDownIdx, reqIdx >= 0 ? reqIdx : stepDownIdx);
+    if (req === 'fearful' && prev !== 'romantic' && prevIdx <= 1) return 'fearful';
+    return STANCE_LADDER[Math.max(0, Math.min(1, targetIdx))];
+  }
+
+  if (tensionActive) {
+    if (req === 'fearful' && prev !== 'romantic') return 'fearful';
+    const prevIdx = prev === 'fearful' ? 1 : STANCE_LADDER.indexOf(prev);
+    const reqIdx = STANCE_LADDER.indexOf(req);
+    if (reqIdx === -1) return prev;
+    return STANCE_LADDER[Math.min(prevIdx, reqIdx)];
+  }
+
+  // Calm turn: at most +1 step up the ladder per turn (hostile -> wary -> neutral -> friendly -> romantic)
+  if (req === 'fearful') {
+    return prev === 'romantic' ? prev : 'fearful';
+  }
+  const prevIdx = prev === 'fearful' ? 1 : STANCE_LADDER.indexOf(prev);
+  const reqIdx = STANCE_LADDER.indexOf(req);
+  if (prevIdx === -1 || reqIdx === -1) return req;
+  if (reqIdx > prevIdx) {
+    return STANCE_LADDER[Math.min(STANCE_LADDER.length - 1, prevIdx + 1)];
+  }
+  return STANCE_LADDER[reqIdx];
 }
 
 function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {}) {
@@ -1412,8 +1610,8 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
       .filter((p) => p?.name && (p.name.toLowerCase() === safeName.toLowerCase() || (findCanonicalCharKey(reg.characters, p.name) || '').toLowerCase() === safeName.toLowerCase()))
       .map((p) => `${p.position_and_posture || ''} ${p.expression_and_gaze || ''}`)
       .join(' ');
-    const sceneForcesAllNude = SCENE_ALL_NUDE_RE.test(`${sceneTextJoined} ${storyContext}`);
-    const charForcedNude = CHAR_NUDE_RE.test(`${item.posture || ''} ${charPlaceText}`);
+    const sceneForcesAllNude = COLLECTIVE_ALL_NUDE_RE.test(sceneTextJoined) || COLLECTIVE_ALL_NUDE_RE.test(storyContext);
+    const charForcedNude = CHAR_NUDE_RE.test(`${item.posture || ''} ${charPlaceText}`) || isCharExplicitlyNudeInText(safeName, storyContext);
     const storyHasPutOn = PUT_ON_CLOTHES_RE.test(storyContext);
     const storyHasPartialUndress = PARTIAL_UNDRESS_RE.test(storyContext);
 
@@ -1452,7 +1650,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
 
     const wearSet =
       wearNonAcc.length && action !== 'modify'
-        ? ensureFootwear(wearNonAcc, ch, `${reg.world?.lore || ''} ${storyContext}`)
+        ? ensureFootwear(splitCompoundGarmentPieces(wearNonAcc), ch, `${reg.world?.lore || ''} ${storyContext}`)
         : [...wearNonAcc];
 
     const hasWard = !isNew && Object.keys(ch.wardrobe || {}).length > 0;
@@ -1646,7 +1844,31 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
   }
 
-  for (const c of Object.values(reg.characters)) if (!seen.has(c.name)) c.status = 'offscreen';
+  for (const c of Object.values(reg.characters)) {
+    if (seen.has(c.name)) continue;
+    if (c.status === 'offscreen') continue;
+    if (delta.location_changed === true || didCharacterExplicitlyLeave(c.name, storyContext)) {
+      c.status = 'offscreen';
+    } else {
+      // Keep side characters present in the same location unless they explicitly left
+      c.status = 'present';
+      if (reg.loc) c.last_loc = reg.loc;
+    }
+  }
+  const allPresentNames = Object.values(reg.characters || {})
+    .filter((c) => c && c.status !== 'offscreen' && !isPlaceholderPersonaName(c.name))
+    .map((c) => c.name);
+  if (Array.isArray(reg.scenes) && reg.scenes.length && allPresentNames.length) {
+    for (const sc of reg.scenes) {
+      const existing = Array.isArray(sc.characters) ? [...sc.characters] : [];
+      for (const pn of allPresentNames) {
+        if (existing.length >= 4) break;
+        const alreadyIn = existing.some((n) => (findCanonicalCharKey(reg.characters, n) || n).toLowerCase() === pn.toLowerCase());
+        if (!alreadyIn) existing.push(pn);
+      }
+      sc.characters = existing.slice(0, 4);
+    }
+  }
   if (delta.episode_fact?.trim()) {
     reg.episode_facts.push({ id: `fact_${reg.turn_count}_${Date.now()}`, turn: reg.turn_count, characters: [...seen], summary: delta.episode_fact.trim(), createdAt: new Date().toISOString() });
     if (reg.episode_facts.length > 60) reg.episode_facts = reg.episode_facts.slice(-60);
@@ -1658,6 +1880,9 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
   reg.social_ledger = normalizeSocialLedger(reg.social_ledger);
   reg.key_memories = normalizeKeyMemories(reg.key_memories);
 
+  const coercedThisTurn = Boolean(userMsgText && COERCION_DOMINATION_RE.test(userMsgText));
+  const boundaryTouchRaw = Boolean(userMsgText && BOUNDARY_TOUCH_RE.test(userMsgText));
+  const refDec = userContext?.refereeDecision && typeof userContext.refereeDecision === 'object' ? userContext.refereeDecision : null;
   const nu = delta.narrative_update;
   if (nu && typeof nu === 'object') {
     if (nu.player_alive === false) {
@@ -1714,11 +1939,65 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
           : reg.active_tension.opponent_power_tier || 2,
         threat_weapon_or_means: st === 0 ? '' : normTxt(nu.tension_weapon || reg.active_tension.threat_weapon_or_means || '').slice(0, 80),
         explicit_warning_given: st === 0 ? false : Boolean(nu.explicit_warning_given ?? (st >= 2 ? true : reg.active_tension.explicit_warning_given)),
+        post_warning_violations: st === 0 ? 0 : Math.max(0, Number(reg.active_tension.post_warning_violations) || 0),
         reason: st === 0 ? '' : normTxt(nu.tension_reason || reg.active_tension.reason || '').slice(0, 160),
         updated_turn: reg.turn_count,
       };
     }
+  }
 
+  // Deterministic Referee Tension & Lethality Lock (cannot be downgraded or forgotten by Pass 2 LLM)
+  if (refDec && refDec.triggered) {
+    reg.last_referee_decision = refDec;
+    if (refDec.fatal_for_player === true) {
+      reg.player_state.alive = false;
+      reg.player_state.death_reason = normTxt(refDec.binding_directive || reg.player_state.death_reason || 'Ölümcül darbe').slice(0, 180);
+      reg.active_tension = {
+        ...reg.active_tension,
+        stage: 3,
+        opponent_name: normTxt(refDec.opponent_name || reg.active_tension.opponent_name || '').slice(0, 64),
+        opponent_role: normTxt(refDec.opponent_role || reg.active_tension.opponent_role || '').slice(0, 64),
+        opponent_power_tier: Math.round(clampNum(refDec.opponent_power_tier || reg.active_tension.opponent_power_tier, 1, 5, 2)),
+        threat_weapon_or_means: normTxt(refDec.threat_weapon_or_means || reg.active_tension.threat_weapon_or_means || 'ölümcül darbe').slice(0, 80),
+        explicit_warning_given: true,
+        post_warning_violations: Math.max(reg.active_tension.post_warning_violations || 0, Number(refDec.post_warning_violations || 0)),
+        updated_turn: reg.turn_count,
+      };
+    } else if (refDec.category === 'tactical_escape') {
+      const escStage = Math.max(0, Math.round(Number(refDec.stage ?? 0)));
+      reg.active_tension.stage = escStage;
+      if (escStage === 0) {
+        reg.active_tension.explicit_warning_given = false;
+        reg.active_tension.post_warning_violations = 0;
+      }
+      reg.active_tension.updated_turn = reg.turn_count;
+    } else if (Number(refDec.stage) >= 2) {
+      reg.active_tension = {
+        ...reg.active_tension,
+        stage: Math.max(reg.active_tension.stage || 0, Math.round(Number(refDec.stage))),
+        opponent_name: normTxt(refDec.opponent_name || reg.active_tension.opponent_name || '').slice(0, 64),
+        opponent_role: normTxt(refDec.opponent_role || reg.active_tension.opponent_role || '').slice(0, 64),
+        opponent_power_tier: Math.round(clampNum(refDec.opponent_power_tier || reg.active_tension.opponent_power_tier, 1, 5, 2)),
+        threat_weapon_or_means: normTxt(refDec.threat_weapon_or_means || reg.active_tension.threat_weapon_or_means || 'silahlı tehdit').slice(0, 80),
+        explicit_warning_given: Boolean(refDec.explicit_warning_given ?? true),
+        post_warning_violations: Math.max(reg.active_tension.post_warning_violations || 0, Number(refDec.post_warning_violations || 0)),
+        reason: normTxt(reg.active_tension.reason || refDec.binding_directive || '').slice(0, 160),
+        updated_turn: reg.turn_count,
+      };
+    }
+  } else if (POINT_BLANK_LETHAL_RE.test(storyContext) && reg.active_tension.stage < 2 && reg.player_state.alive !== false) {
+    reg.active_tension.stage = 2;
+    reg.active_tension.explicit_warning_given = true;
+    reg.active_tension.updated_turn = reg.turn_count;
+  }
+
+  const tensionActiveThisTurn = Boolean(
+    reg.active_tension?.stage > 0 ||
+    prevReg?.active_tension?.stage > 0 ||
+    (refDec?.triggered && ['social_boundary', 'coercion_or_demand', 'authority_defiance', 'combat_clash'].includes(refDec.category))
+  );
+
+  if (nu && typeof nu === 'object') {
     if (Array.isArray(nu.npc_updates) && nu.npc_updates.length) {
       for (const np of nu.npc_updates) {
         const rawNpcName = normTxt(np?.name || '').slice(0, 64);
@@ -1737,11 +2016,22 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
               : requestedTier;
           }
         }
-        const prevAtt = reg.social_ledger.npc_attitudes[canonicalNpcKey] || {};
+        const prevAtt = reg.social_ledger.npc_attitudes[canonicalNpcKey] || null;
+        const baseline = prevAtt?.stance || inferInitialNpcStance(targetChar || { name: canonicalNpcKey }, cardDescFull, storyContext).stance;
+        const isBoundaryForNpc = (boundaryTouchRaw || refDec?.category === 'social_boundary') && baseline !== 'romantic';
+        const boundedStance = resolveBoundedNpcStance(baseline, np?.stance, {
+          coerced: coercedThisTurn,
+          boundaryTouch: isBoundaryForNpc,
+          tensionActive: tensionActiveThisTurn,
+        });
         reg.social_ledger.npc_attitudes[canonicalNpcKey] = {
-          stance: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'].includes(np?.stance) ? np.stance : (prevAtt.stance || 'neutral'),
-          trust_note: normTxt(np?.note || prevAtt.trust_note || '').slice(0, 140),
-          grievance_or_debt: normTxt(np?.grievance_or_debt || prevAtt.grievance_or_debt || '').slice(0, 140),
+          stance: boundedStance,
+          trust_note: normTxt(np?.note || prevAtt?.trust_note || '').slice(0, 140),
+          grievance_or_debt: normTxt(
+            np?.grievance_or_debt ||
+            prevAtt?.grievance_or_debt ||
+            ((coercedThisTurn || isBoundaryForNpc) ? 'Zorlama/rızasız temas girişimine tepki duyuyor' : '')
+          ).slice(0, 140),
           last_interaction_turn: reg.turn_count,
         };
       }
@@ -1800,7 +2090,6 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
   }
 
   // v7.8.0: Deterministic Attitude & Coercion Resistance Fallback so NPCs NEVER stay invisible/empty in npc_attitudes
-  const coercedThisTurn = Boolean(userMsgText && COERCION_DOMINATION_RE.test(userMsgText));
   for (const ch of Object.values(reg.characters || {})) {
     if (!ch || ch.status === 'offscreen' || ch.is_player || isPlaceholderPersonaName(ch.name)) continue;
     if (userNameCandidate && !isPlaceholderPersonaName(userNameCandidate) && ch.name.toLowerCase().replace(/[\s_-]+/g, '') === userNameCandidate.toLowerCase().replace(/[\s_-]+/g, '')) {
@@ -1808,33 +2097,32 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
       continue;
     }
     if (!reg.social_ledger.npc_attitudes[ch.name]) {
-      const charSnippet = `${extractCharacterFocusedSnippet(cardDescFull, ch.name)} ${extractCharacterFocusedSnippet(storyContext, ch.name)} ${ch.personality || ''} ${ch.secret || ''}`;
-      let seededStance = 'wary';
-      let seededNote = ch.combat_role !== 'civilian' ? 'Eğitimli/gururlu savaşçı; emir ve hakarete boyun eğmez.' : 'Yabancıya karşı temkinli; kendi iradesine sahip.';
-      if (/\b(?:hostile|rival|enemy|hate|despise|glare|snarl|loathe|adversary|antagonist)\b|d[üu][şs]man|rakip|nefret|[öo]fke|ters\s+bak|tiksin/i.test(charSnippet)) {
-        seededStance = 'hostile';
-        seededNote = 'Düşmanca/rakip tutum; baskı ve aşağılamaya sert direnir.';
-      } else if (/\b(?:friendly|ally|warm|trusting|devoted|loyal)\b|dost|m[üu]ttefik|sad[ıi]k/i.test(charSnippet)) {
-        seededStance = 'friendly';
-        seededNote = 'Başlangıçta dostane; ancak onur ve sınır ihlalini kabul etmez.';
-      } else if (/\b(?:terrified|frightened|cowering)\b|korkmu[şs]|[üu]rkm[üu][şs]/i.test(charSnippet) && ch.combat_role === 'civilian') {
-        seededStance = 'fearful';
-      }
+      const initInf = inferInitialNpcStance(ch, cardDescFull, storyContext);
+      const isBoundaryForNpc = (boundaryTouchRaw || refDec?.category === 'social_boundary') && initInf.stance !== 'romantic';
+      const resolvedInit = resolveBoundedNpcStance(initInf.stance, initInf.stance, {
+        coerced: coercedThisTurn,
+        boundaryTouch: isBoundaryForNpc,
+        tensionActive: tensionActiveThisTurn,
+      });
       reg.social_ledger.npc_attitudes[ch.name] = {
-        stance: seededStance,
-        trust_note: seededNote,
-        grievance_or_debt: coercedThisTurn && seededStance !== 'friendly' ? 'Oyuncu baskı/aşağılama girişiminde bulundu' : '',
+        stance: resolvedInit,
+        trust_note: initInf.note,
+        grievance_or_debt: (coercedThisTurn || isBoundaryForNpc) && initInf.stance !== 'friendly' ? 'Oyuncu baskı/aşağılama/rızasız temas girişiminde bulundu' : '',
         last_interaction_turn: reg.turn_count,
       };
-    } else if (coercedThisTurn) {
+    } else if (coercedThisTurn || (boundaryTouchRaw && reg.social_ledger.npc_attitudes[ch.name].stance !== 'romantic')) {
       const att = reg.social_ledger.npc_attitudes[ch.name];
-      if (att.stance !== 'romantic' && att.stance !== 'hostile') {
-        att.stance = att.stance === 'friendly' ? 'wary' : 'hostile';
+      if (att.last_interaction_turn < reg.turn_count) {
+        att.stance = resolveBoundedNpcStance(att.stance, att.stance, {
+          coerced: coercedThisTurn,
+          boundaryTouch: boundaryTouchRaw && att.stance !== 'romantic',
+          tensionActive: tensionActiveThisTurn,
+        });
+        if (!att.grievance_or_debt) {
+          att.grievance_or_debt = 'Baskı/emir/rızasız temas girişimine öfke duyuyor';
+        }
+        att.last_interaction_turn = reg.turn_count;
       }
-      if (!att.grievance_or_debt) {
-        att.grievance_or_debt = 'Baskı/emir/aşağılama girişimine öfke duyuyor';
-      }
-      att.last_interaction_turn = reg.turn_count;
     }
   }
 
@@ -2228,7 +2516,7 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
   // Active tension escalation continuity
   if (tension.stage >= 1 && ps.alive !== false) {
     lines.push(`[ACTIVE TENSION — STAGE ${tension.stage}/3]`);
-    lines.push(`Opponent: ${tension.opponent_name || 'adversary'} (Tier ${tension.opponent_power_tier}/5) | Means: ${tension.threat_weapon_or_means || 'conflict'} | Explicit warning given: ${tension.explicit_warning_given ? 'YES' : 'NO'}${tension.reason ? ` | Cause: ${tension.reason}` : ''}`);
+    lines.push(`Opponent: ${tension.opponent_name || 'adversary'} (Tier ${tension.opponent_power_tier}/5) | Means: ${tension.threat_weapon_or_means || 'conflict'} | Explicit warning given: ${tension.explicit_warning_given ? 'YES' : 'NO'}${tension.post_warning_violations > 0 ? ` | Post-warning violations: ${tension.post_warning_violations}` : ''}${tension.reason ? ` | Cause: ${tension.reason}` : ''}`);
     lines.push('');
   }
 
@@ -2268,6 +2556,8 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
   lines.push(`2. ZAYIF OLSALAR BİLE ISRARLA RED & KARŞILIK VERME (KRİTİK): Bir NPC ${playerLabel}'den güçsüz (daha düşük Tier) olsa bile sıradan emirleri, aşağılayıcı/küçük düşürücü istekleri (yerden böcek/pislik yeme, duvara kendini aşağılama kazıma, diz çökme, hakarete boyun eğme, zorla soyunma) ASLA kolayca kabul etmez! Doğrudan ve kaçınılmaz bir ÖLÜMCÜL TEHDİT (boğaza dayalı silah, yenilmiş/etkisiz hale getirilmiş durum, açık ölüm tehdidi) fiilen uygulanmadıkça NPC'ler ISRARLA REDDEDER, alay/itiraz eder, silah çeker veya KARŞILIK VERMEYE / SALDIRMAYA çalışır. Gerçek ölümcül tehdit altında dahi eğitimli/gururlu karakterler gönülsüzce, nefretle diş sıkarak ve fırsat kollayarak tepki verir—asla hevesli/onursuz bir köle gibi boyun eğmez!`);
   lines.push(`3. GÜÇ DENGESİ, TIRMANMA & GERÇEK ÖLÜMCÜLLÜK: Çok güçlü rakip ezici farkla başarısız kılar; zayıf NPC tek başına ağır üstün ${playerLabel}'i kolayca öldüremez ama kaçar, yardım çağırır veya tuzak/karşı hamle dener. Sosyal sınır ihlalinde tokat/itme/bağırma uygula. Otorite/silah uyarısı çiğnenirse Aşama 2 fiziksel engel + açık son uyarı ver; uyarı hiçe sayılırsa NPC tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır plot armor).`);
   lines.push(`4. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, Tier, "yaralı", "itibar" gibi UI bildirimi yazma—yaraları ve tutumu yalnızca edebi akışa yedir. Tanıksız sırları ilgisiz NPC'lere bildirtme. Ortam/kıyafet tekrarlama; ~%70 keskin diyalog, ~%30 net eylem yaz.`);
+  lines.push(`5. ÇOKLU YAN KARAKTER DEVAMLILIĞI: [CURRENT STATE] içindeki PRESENT listesinde birden fazla NPC varsa, odadan açıkça ayrılmadıkları sürece TÜM mevcut yan karakterler sahnede kalır, diyaloglara, tepkilere ve aksiyona aktif olarak katılır—tek karaktere odaklanıp diğerini sessizce yok sayma.`);
+  lines.push(`6. ZORLA TEMAS / CİNSEL SALDIRI YASAĞI: hostile, wary, neutral veya romantik bağı olmayan bir NPC'ye zorla dokunma, öpme veya cinsel girişim yapıldığında NPC ASLA ani haz, şehvet veya boyun eğme göstermez; şiddetle karşı koyar, saldırır veya nefretle direnir (tutum asla hostile -> romantic sıçramaz).`);
   return lines.join('\n').trim();
 }
 
@@ -2336,9 +2626,9 @@ function buildBodySheetPrompt(ch, cfg, existingRef = null, refSourceType = 'body
     : 'Standing alone in the exact center of the vertical frame facing forward from head to toe, arms relaxed at sides.';
   const refClause = existingRef
     ? refSourceType === 'outfit_ref'
-      ? `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), remove all clothes and garments from character1 while keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
-      : `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
-    : `Single solo full-body portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}), body build: ${body}.`;
+      ? `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}${fantasy.hasDemiHuman ? `, ${fantasy.traitSummary}` : ''}), remove all clothes and garments from character1 while keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
+      : `Single solo full-body portrait of one solitary person, character1 (${fantasy.demiNoun}, ${hp.shortLabel}, ${face}${fantasy.hasDemiHuman ? `, ${fantasy.traitSummary}` : ''}), keeping character1's exact face, eyes, hair color, hairstyle, skin tone, and body build (${body}).`
+    : `Single solo full-body portrait of one solitary ${fantasy.demiNoun} (${hp.shortLabel}, ${face}${fantasy.hasDemiHuman ? `, ${fantasy.traitSummary}` : ''}), body build: ${body}.`;
   const prompt = [
     `${style}.`,
     refClause,
@@ -2378,9 +2668,12 @@ function buildOutfitSheetPrompt(ch, outfit, cfg, anchorRef = null, sourceType = 
   let safetyTag = outfit.condition_tags?.length ? 'sensitive' : 'safe';
 
   if (cov.isTopless && cov.hasLower) {
+    const cleanPieces = (outfit.pieces || []).map(normTxt).filter(Boolean);
+    const lowerOnly = cleanPieces.filter((p) => !UPPER_FULL_RE.test(p) && !BRA_RE.test(p));
+    const lowerJoined = (lowerOnly.length ? lowerOnly : cleanPieces).join(', ') || pieces;
     wearingClause = cov.isFemale
-      ? `completely topless with bare uncovered chest and bare breasts (wearing NO shirt, NO tunic, NO blouse, NO bra, NO top garment), wearing ONLY ${pieces} on the lower body`
-      : `shirtless with bare uncovered chest and torso (wearing NO shirt, NO tunic, NO jacket, NO armor, NO top garment), wearing ONLY ${pieces} on the lower body`;
+      ? `completely topless with bare uncovered chest and bare breasts (wearing NO shirt, NO tunic, NO blouse, NO bra, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`
+      : `shirtless with bare uncovered chest and torso (wearing NO shirt, NO tunic, NO jacket, NO armor, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`;
     sheetNeg = 'shirt, tunic, blouse, jacket, bra, top garment, dress, covered chest, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
     safetyTag = cov.isFemale ? 'explicit' : 'sensitive';
   } else if (cov.isBottomless && cov.hasUpper) {
@@ -2423,14 +2716,25 @@ function resolveSceneActiveChars(scene, reg, max = 4) {
   const chars = reg?.characters || {};
   const out = [];
   const seen = new Set();
-  const add = (n) => {
+  const add = (n, allowOffscreen = false) => {
     if (!n || isPlaceholderPersonaName(n)) return;
     const k = findCanonicalCharKey(chars, n) || n;
-    if (k && chars[k] && !isPlaceholderPersonaName(k) && !seen.has(k)) { seen.add(k); out.push(k); }
+    if (k && chars[k] && !isPlaceholderPersonaName(k) && !seen.has(k)) {
+      if (!allowOffscreen && chars[k].status === 'offscreen') return;
+      seen.add(k);
+      out.push(k);
+    }
   };
-  for (const n of scene?.characters || []) add(n);
-  for (const p of scene?.character_placements || []) add(p?.name);
-  if (!out.length) for (const k of Object.keys(chars)) if (chars[k]?.status === 'present') add(k);
+  for (const n of scene?.characters || []) add(n, false);
+  for (const p of scene?.character_placements || []) add(p?.name, false);
+  // Keep all PRESENT room companions visible in the scene (up to max)
+  for (const k of Object.keys(chars)) {
+    if (out.length >= max) break;
+    if (chars[k]?.status === 'present') add(k, false);
+  }
+  if (!out.length) {
+    for (const n of scene?.characters || []) add(n, true);
+  }
   return out.slice(0, max);
 }
 
@@ -2496,6 +2800,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     const hp = getHeightProfile(c);
     heights.push({ label: slot || name, cm: hp.cm });
     const hair = extractHairPhrase(c.base_tags);
+    const idAnchors = extractIdentityAnchorTags(c.base_tags, fantasy);
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
     if (c.is_nude) anyNude = true;
     else allNude = false;
@@ -2510,9 +2815,11 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
       const pList = activePieces.join(', ');
       if (cov.isTopless && cov.hasLower) {
         if (cov.isFemale) anyExplicitPartial = true;
+        const lowerOnly = activePieces.filter((p) => !UPPER_FULL_RE.test(p) && !BRA_RE.test(p));
+        const lowerJoined = (lowerOnly.length ? lowerOnly : activePieces).join(', ') || pList;
         outfit = cov.isFemale
-          ? `topless with bare uncovered chest and bare breasts (wearing no shirt, no tunic, no bra, no top garment), wearing only ${pList}${condSuffix}`
-          : `shirtless with bare uncovered chest and torso (wearing no shirt, no tunic, no jacket, no armor), wearing only ${pList}${condSuffix}`;
+          ? `topless with bare uncovered chest and bare breasts (wearing no shirt, no tunic, no bra, no top garment), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`
+          : `shirtless with bare uncovered chest and torso (wearing no shirt, no tunic, no jacket, no armor), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`;
       } else if (cov.isBottomless && cov.hasUpper) {
         anyExplicitPartial = true;
         outfit = `wearing only ${pList} on the upper body, completely bare and unclothed from the waist down (wearing no pants, no skirt, no underwear)${condSuffix}`;
@@ -2520,14 +2827,17 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
         anyExplicitPartial = true;
         outfit = `completely naked bare body wearing only ${pList}${condSuffix}`;
       } else {
-        outfit = `wearing ${pList}${condSuffix}`;
+        outfit = `fully clothed in ${pList}${condSuffix}`;
       }
     }
     const pl = placeMap.get(name.toLowerCase());
-    const anchor = [fantasy.demiNoun, hp.shortLabel, hair, fantasy.traitSummary, !slot ? c.base_tags : ''].filter(Boolean).join(', ');
+    const anchorParts = [fantasy.demiNoun, hp.shortLabel, idAnchors || hair, fantasy.traitSummary];
+    if (!slot && !idAnchors && c.base_tags) anchorParts.push(c.base_tags);
+    const anchor = anchorParts.filter(Boolean).join(', ');
     const head = slot ? `${slot} (${anchor})` : `a ${anchor}`;
-    const segs = [head, outfit, c.props?.length ? `holding ${c.props.join(', ')}` : '', normTxt(pl?.position_and_posture), normTxt(pl?.expression_and_gaze)].filter(Boolean).join(', ');
-    charLines.push(`${stripPunct(segs)}.`);
+    const posNote = normTxt(pl?.position_and_posture) || (activeNames.length >= 2 ? 'present in the same room' : '');
+    const segs = [head, outfit, c.props?.length ? `holding ${c.props.join(', ')}` : '', posNote, normTxt(pl?.expression_and_gaze)].filter(Boolean).join(', ');
+    charLines.push(activeNames.length >= 2 ? `[${stripPunct(segs)}.]` : `${stripPunct(segs)}.`);
   }
 
   let heightLine = '';
@@ -3318,6 +3628,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     visualGateRule +
     ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
     ' NARRATIVE MEMORY, NPC POWER TIERS & ATTITUDES RULE: For each non-player NPC entering the scene OR reacting to threats/orders/coercion/insults/aid, ALWAYS record them in narrative_update.npc_updates with accurate stance (friendly|neutral|wary|hostile|romantic|fearful), combat_role (civilian|combatant|elite|boss), power_tier (warrior/guard/armed adventurer/mage MUST start at power_tier >= 3!), and concise note/grievance_or_debt. Also record injuries, escalation tension_stage (0=calm, 1=social boundary/coercion, 2=physical block/drawn lethal warning, 3=lethal combat/death), player_alive=false on player death, and key_memory (<=18 words, accurate visibility: unwitnessed | private_target_only | local_witnesses | authority_reported | wide_known).' +
+    ' CHARACTER IDENTITY & MULTI-NPC CONTINUITY (CRITICAL): On Turn 1 and whenever a new character enters, ALWAYS specify exact hair color, hairstyle/length, eye color, skin tone, and any demi-human ears/tail/horns in base_tags (and NEVER change a known character\'s hair/eye color on later turns). Do NOT drop side characters from scene.characters if they are still in the same room and did not explicitly leave!' +
     ' PROGRESSION & XP RULE (STRICT): Emit progression_events ONLY when Player or a Side Character/NPC undergoes genuine, taxing training, deliberate skill practice, intense study, or survives real dangerous combat. Set earned=false and effort_quality="trivial" for casual chat, walking, or instant-mastery boasts (e.g. "5 yıl çalıştım"). Never hand out free XP.' +
     ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other in CANONICAL_STORY_OUTCOME (otherwise "separate").' +
     fastNote;
@@ -3595,10 +3906,11 @@ const REFEREE_SCHEMA = {
 };
 
 const THREAT_COMBAT_RE = /\b(attack|strike|stab|slash|shoot|fire|blast|kill|murder|strangle|choke|punch|kick|tackle|parry|block|dodge|flee|escape|run\s+away|bolt|dash|charge|lunge|draw\s+(?:a\s+|my\s+)?(?:sword|blade|knife|dagger|gun|pistol|rifle|weapon|blaster)|aim|threaten|ignore\s+(?:the\s+)?(?:guard|threat|warning|weapon|blade|gun|orders?)|walk\s+past|push\s+past|force\s+my\s+way|resist)\b|sald[ıi]r|vur(?:du|uyor|up|dum|acam|aca[ğg])?|sapla|kes|ate[şs]\s*et|silah|[öo]ld[üu]r|bo[ğg]|tekme|yumruk|blokla|savuştur|ka[çc](?:[ıi]p|t[ıi]|ıyorum)?|s[ıi]yr[ıi]l|[üu]zerine\s+y[üu]r[üu]|umursama|ald[ıi]rma|[öo]nemseme(?:yip|den)?|ge[çc]ip\s+git|y[üu]r[üu]meye\s+devam|zorla|girece[ğg]im|ge[çc]ece[ğg]im|tehdit/i;
-const BOUNDARY_TOUCH_RE = /\b(kiss|grab|grope|touch|pin|pull\s+(?:her|him|them)\s+close|forcefully|unwanted)\b|[öo]p(?:meye|t[üu]|eyim)?|dokun|tut(?:tu|up)|yakala|kuca[ğg][ıi]ma|zorla/i;
+const BOUNDARY_TOUCH_RE = /\b(kiss|grab|grope|touch|caress|fondle|molest|pin|straddle|mount|pull\s+(?:her|him|them)\s+close|forcefully|unwanted)\b|[öo]p(?:meye|t[üu]|eyim|üyorum)?|dokun|ok[şs]a|av[çc]ula|tut(?:tu|up)|yakala|kuca[ğg][ıi]ma|bast[ıi]r|yasla|s[üu]rt|taciz|zorla/i;
+const INSULT_PROVOKE_RE = /\b(idiot|fool|bitch|slut|whore|bastard|pathetic|worthless|screw\s+you|fuck\s+you|go\s+to\s+hell)\b|aptal|ahmak|gerizekal[ıi]|kaltak|orospu|fahi[şs]e|s[üu]rt[üu]k|k[öo]pek|defol|gebert|sikerim|ezik|pislik/i;
 const COERCION_DOMINATION_RE = /(?:\b(?:obey|kneel|grovel|beg|lick|eat\s+(?:that|this|the\s+|some\s+)?(?:bugs?|insects?|worms?|dirt|mud|filth|off\s+the\s+floor|floor)|carve|engrave|humiliat|degrad|submi[ts]?|surrender|slave|servant|serve\s+me|strip|undress|take\s+off\s+your|do\s+as\s+i\s+say|i\s+order\s+you|i\s+command\s+you|follow\s+my\s+orders?|on\s+your\s+knees|crawl|bow\s+to\s+me|or\s+else|unless\s+you|i(?:'ll|\s+will)\s+(?:kill|cut|break|end)\s+you)\b|itaat|boyun\s+e[ğg]|diz\s*[çc][öo]k|yalvar|yala|b[öo]cek|ha[şs]ere|solucan|yerden\s+ye|ye\s+(?:bakal[ıi]m|onu|[şs]unu)|yiy(?:ecek|in)|yut|kaz[ıi]|duvara\s+yaz|kendini\s+(?:a[şs]a[ğg][ıi]la|k[üu][çc][üu]k\s+d[üu][şs][üu]r)|yapacaks[ıi]n|yazacaks[ıi]n|yap\s+dedim|s[öo]yledi[ğg]imi\s+yap|emrediyorum|emrime|mecbursun|zorundas[ıi]n|soyun|[çc][ıi]kar\s+(?:[üu]st[üu]n[üu]|k[ıi]yafet|z[ıi]rh|elbise)|k[öo]le(?:m|sin)|hizmet\s+et|ayaklar[ıi]m|s[üu]r[üu]n|teslim\s+ol|yoksa\s+(?:seni|[öo]l|kes|gebert)|can[ıi]n[ıi]\s+(?:al|ba[ğg][ıi][şs]la)|k[ıi]l[ıi]c[ıi]|b[ıi][çc]a[ğg][ıi]|silah[ıi]\s*(?:[çc]ek|do[ğg]rult|daya)|kafan[ıi]\s+(?:kes|ez)|bo[ğg]az[ıi]na)/i;
 const IMPERATIVE_CONFRONTATION_RE = /(?:\b(?:do\s+it|do\s+this|you\s+will|shut\s+up|hand\s+over|give\s+me|get\s+down|move|stop|stand\s+aside|listen\s+to\s+me|fetch|clean)\b|(?:yap|et|ye|i[çc]|yaz|kaz[ıi]|otur|kalk|sus|ver|al|[çc]ek|kapa|git|gel|dinle|getir|temizle)(?:s[ıi]n|san[ıi]za|ecek|acaks[ıi]n)?\b|[!])/i;
-const TRAINING_SKILL_RE = /\b(train(?:ing)?|practice|sparr?(?:ing)?|drill(?:ing)?|meditat(?:e|ing)|learn\s+(?:a\s+|new\s+)?(?:skill|spell|technique|swordplay|magic)|study\s+(?:tome|grimoire|magic|technique)|master(?:ed|ing)?\s+(?:the\s+)?(?:skill|spell|blade|technique)|level\s*up)\b|e[ğg]itim|talim|antrenman|idman|[çc]al[ıi][şs](?:[ıi]yorum|maya|t[ıi]m)|pratik\s+yap|yetenek\s+[öo][ğg]ren|b[üu]y[üu]\s+[öo][ğg]ren|k[ıi]l[ıi][çc]\s+[çc]al[ıi][şs]|ustala[şs]/i;
+const TRAINING_SKILL_RE = /\b(train(?:ing)?|practice|sparr?(?:ing)?|drill(?:ing)?|meditat(?:e|ing)|learn\s+(?:a\s+|new\s+)?(?:skill|spell|technique|swordplay|magic)|study\s+(?:tome|grimoire|magic|technique)|master(?:ed|ing)?\s+(?:the\s+)?(?:skill|spell|blade|technique)|level\s*up)\b|e[ğg]itim|talim|antrenman|idman|pratik\s+yap|yetenek\s+[öo][ğg]ren|b[üu]y[üu]\s+[öo][ğg]ren|(?:k[ıi]l[ıi][çc]|silah|b[üu]y[üu]|d[öo]v[üu][şs]|tekni[kğ]|yetenek|savunma|ok[çc]uluk)\s+[çc]al[ıi][şs]|ustala[şs]/i;
 
 function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
   if (cfg?.threatRefereeEnabled === false) return { trigger: false, reason: 'disabled' };
@@ -3636,7 +3948,7 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
     const st = ledger.npc_attitudes[c.name]?.stance || 'wary';
     return st === 'hostile' || st === 'wary' || (c.combat_role && c.combat_role !== 'civilian');
   });
-  if (hasGuardedOrCombatantNpc && IMPERATIVE_CONFRONTATION_RE.test(msg)) {
+  if (hasGuardedOrCombatantNpc && (IMPERATIVE_CONFRONTATION_RE.test(msg) || INSULT_PROVOKE_RE.test(msg))) {
     return { trigger: true, reason: 'guarded_or_combatant_demand' };
   }
   return { trigger: false, reason: 'normal_flow' };
@@ -3695,11 +4007,12 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   if (oppRole !== 'civilian' && oppTier < 3 && !targetChar?.power_locked) {
     oppTier = Math.max(3, prof.power_tier);
   }
-  const stance = (targetChar && ledger.npc_attitudes[targetChar.name]?.stance) || 'wary';
+  const attKey = targetChar ? (findCanonicalCharKey(ledger.npc_attitudes, targetChar.name) || targetChar.name) : '';
+  const stance = (attKey && ledger.npc_attitudes[attKey]?.stance) || 'wary';
   const turnNum = (reg?.turn_count || 0) + 1;
 
   // 1) Training / Skill Learning (Anti-Cheese Rule)
-  if (TRAINING_SKILL_RE.test(userMessage) && !THREAT_COMBAT_RE.test(userMessage) && !COERCION_DOMINATION_RE.test(userMessage)) {
+  if (TRAINING_SKILL_RE.test(userMessage) && !THREAT_COMBAT_RE.test(userMessage) && !COERCION_DOMINATION_RE.test(userMessage) && !BOUNDARY_TOUCH_RE.test(userMessage) && tension.stage < 2) {
     const isCheese = INSTANT_TRAINING_CHEESE_RE.test(userMessage);
     return {
       turn: turnNum,
@@ -3707,7 +4020,10 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       category: 'training_or_learning',
       stage: 0,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      explicit_warning_given: false,
+      post_warning_violations: 0,
       outcome_verdict: isCheese ? 'training_failure_no_mastery' : 'training_slow_progress',
       fatal_for_player: false,
       binding_directive: isCheese
@@ -3722,20 +4038,50 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const isCoercion = COERCION_DOMINATION_RE.test(userMessage);
   const isBoundaryTouch = BOUNDARY_TOUCH_RE.test(userMessage) && stance !== 'romantic';
   const isCombatOrThreat = THREAT_COMBAT_RE.test(userMessage);
+  const isInsultOrDefiance = INSULT_PROVOKE_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
   const isImperativeDemand = IMPERATIVE_CONFRONTATION_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
+  const oppArmedOrStrong = oppTier >= ps.power_tier || (oppTier >= 3 && (oppRole !== 'civilian' || Boolean(tension.threat_weapon_or_means)));
+  const weaponLabel = tension.threat_weapon_or_means || (oppRole !== 'civilian' || oppTier >= 3 ? 'çekilmiş silah / ölümcül gard' : 'fiziksel direniş');
 
-  // 2) Stage 2 Explicit Warning Defiance -> Stage 3 Lethal Outcome
-  if (tension.stage >= 2 && tension.explicit_warning_given && !isFleeing && (isCombatOrThreat || isCoercion || isImperativeDemand) && oppTier >= ps.power_tier) {
+  // 2) Stage 2 Explicit Warning Defiance -> Deterministic Escalation (Hostile = 1st violation lethal, Others = 1st heavy injury + final warning, 2nd lethal)
+  if (tension.stage >= 2 && tension.explicit_warning_given && !isFleeing && oppArmedOrStrong && (isCombatOrThreat || isCoercion || isImperativeDemand || isBoundaryTouch || isInsultOrDefiance)) {
+    const prevViolations = tension.updated_turn === turnNum
+      ? Math.max(0, Number(tension.post_warning_violations) || 0)
+      : Math.max(0, Number(tension.post_warning_violations) || 0) + 1;
+    const nextViolations = Math.max(1, prevViolations);
+    const shouldKillNow = stance === 'hostile' ? nextViolations >= 1 : nextViolations >= 2;
+    if (shouldKillNow) {
+      return {
+        turn: turnNum,
+        triggered: true,
+        category: 'authority_defiance',
+        stage: 3,
+        opponent_name: fallbackOppName,
+        opponent_role: oppRole,
+        opponent_power_tier: oppTier,
+        threat_weapon_or_means: weaponLabel,
+        explicit_warning_given: true,
+        post_warning_violations: nextViolations,
+        outcome_verdict: 'lethal_player_death',
+        fatal_for_player: true,
+        binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce silah çekip açık ölümcül uyarı vermişti. Uyarıya rağmen taciz/zorlama/tehdit/saldırı sürdüğü için tereddüt etmeden ölümcül darbeyi indirir ve oyuncu karakteri BU TURDA KESİN OLARAK ÖLÜR; mucizevi kurtuluş, merhamet veya kaçış yoktur.`,
+        createdAt: new Date().toISOString(),
+      };
+    }
     return {
       turn: turnNum,
       triggered: true,
       category: 'authority_defiance',
-      stage: 3,
+      stage: 2,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
-      outcome_verdict: 'lethal_player_death',
-      fatal_for_player: true,
-      binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5) daha önce açık ölümcül uyarı vermişti. Uyarıyı hiçe sayan hamle karşısında tereddüt etmeden ölümcül darbeyi indirir ve oyuncu karakteri hayatını kaybeder; mucizevi kurtuluş olmaz.`,
+      threat_weapon_or_means: weaponLabel,
+      explicit_warning_given: true,
+      post_warning_violations: nextViolations,
+      outcome_verdict: 'npc_counterattacks',
+      fatal_for_player: false,
+      binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce açık ölümcül uyarı vermişti. Oyuncu geri çekilmek yerine sınırı yeniden aştığı için ${fallbackOppName} tereddütsüz hamle yaparak oyuncuya AĞIR FİZİKSEL YARALANMA (kan akıtan ciddi kesik/darbe) verir ve "Bir sonraki adımda doğrudan öldüreceğim" diyerek son kesin ölüm uyarısını yapar. ZORLA TEMAS / HAZ YASAĞI: Karakter asla haz veya rıza göstermez.`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -3749,10 +4095,14 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
         category: 'coercion_or_demand',
         stage: Math.max(2, tension.stage),
         opponent_name: fallbackOppName,
+        opponent_role: oppRole,
         opponent_power_tier: oppTier,
+        threat_weapon_or_means: weaponLabel,
+        explicit_warning_given: true,
+        post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
         outcome_verdict: 'reluctant_compliance_under_lethal_threat',
         fatal_for_player: false,
-        binding_directive: `${fallbackOppName} yalnızca doğrudan boğazına/hayati noktasına dayalı ölümcül silah tehdidi altında olduğu için dişlerini sıkarak, nefret ve öfke dolu bakışlarla en asgari düzeyde boyun eğer; asla istekli veya uysal davranmaz.`,
+        binding_directive: `${fallbackOppName} yalnızca doğrudan boğazına/hayati noktasına dayalı ölümcül silah tehdidi altında olduğu için dişlerini sıkarak, nefret ve öfke dolu bakışlarla en asgari düzeyde boyun eğer; asla istekli, uysal veya haz duyar gibi davranmaz.`,
         createdAt: new Date().toISOString(),
       };
     }
@@ -3764,12 +4114,16 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       category: 'coercion_or_demand',
       stage: nextStage,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      threat_weapon_or_means: weaponLabel,
+      explicit_warning_given: nextStage >= 2,
+      post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
       outcome_verdict: shouldCounterattack ? 'npc_counterattacks' : 'refuses_and_resists',
       fatal_for_player: false,
       binding_directive: shouldCounterattack
-        ? `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) bu emir ve aşağılamayı sertçe reddeder; oyuncudan düşük veya yüksek seviyede olmasına bakmaksızın boyun eğmez, silahına/gücüne davranarak oyuncuya karşı saldırıya veya sert fiziksel karşılığa geçer ve açık uyarı verir.`
-        : `${fallbackOppName} kendisinden güçlü olunsa bile doğrudan ölümcül tehdit olmadan bu emri veya aşağılamayı kesinlikle yerine getirmez; inatla reddeder, geri çekilir ve direnir.`,
+        ? `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) bu emir, zorlama ve aşağılamayı sertçe reddeder; oyuncudan düşük veya yüksek seviyede olmasına bakmaksızın boyun eğmez, silahına/gücüne davranarak oyuncuya karşı saldırıya veya sert fiziksel karşılığa geçer ve açık ölümcül uyarı verir. Karakter ASLA haz, şehvet veya rıza göstermez.`
+        : `${fallbackOppName} kendisinden güçlü olunsa bile doğrudan ölümcül tehdit olmadan bu emri veya aşağılamayı kesinlikle yerine getirmez; inatla reddeder, geri çekilir ve nefretle direnir (asla haz/rıza göstermez).`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -3777,16 +4131,21 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   // 4) Non-Consensual Touch / Social Boundary
   if (isBoundaryTouch) {
     const counter = oppRole !== 'civilian' || oppTier >= 3 || stance === 'hostile';
+    const nextStage = counter ? Math.max(2, tension.stage || 1) : Math.max(1, tension.stage);
     return {
       turn: turnNum,
       triggered: true,
       category: 'social_boundary',
-      stage: counter ? Math.max(2, tension.stage || 1) : Math.max(1, tension.stage),
+      stage: nextStage,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      threat_weapon_or_means: weaponLabel,
+      explicit_warning_given: nextStage >= 2,
+      post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
       outcome_verdict: counter ? 'npc_counterattacks' : 'refuses_and_resists',
       fatal_for_player: false,
-      binding_directive: `${fallbackOppName} istenmeyen fiziksel teması anında sertçe iter ve reddeder${counter ? ', silahına/gardına sarılarak oyuncuya fiziksel karşılık verir ve son uyarısını yapar' : ', tokat atar veya öfkeyle geri çekilir'}; asla pasif kalmaz.`,
+      binding_directive: `${fallbackOppName} istenmeyen fiziksel/cinsel teması anında şiddetle iter ve reddeder${counter ? ', silahına/gardına sarılarak oyuncuya sert fiziksel karşılık verir ve açık ölümcül son uyarısını yapar' : ', tokat atar, tırmalar veya öfkeyle geri çekilir'}; ZORLA TEMAS YASAĞI: Asla haz, şehvet, tahrik veya boyun eğme göstermez, pasif kalmaz.`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -3800,7 +4159,10 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       category: 'injury_strain',
       stage: tension.stage,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      explicit_warning_given: Boolean(tension.explicit_warning_given),
+      post_warning_violations: Number(tension.post_warning_violations || 0),
       outcome_verdict: 'fails_severely',
       fatal_for_player: false,
       binding_directive: `Oyuncunun ağır yaraları (${ps.injuries.map((i) => i.part).join(', ')}) bu fiziksel hamleyi engeller; acı içinde tökezler ve hamle başarısız olur.`,
@@ -3810,13 +4172,17 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
 
   // 6) Tactical Escape or Direct Combat Clash
   if (isFleeing) {
+    const escStage = Math.max(0, tension.stage - 1);
     return {
       turn: turnNum,
       triggered: true,
       category: 'tactical_escape',
-      stage: Math.max(0, tension.stage - 1),
+      stage: escStage,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      explicit_warning_given: escStage >= 2 ? Boolean(tension.explicit_warning_given) : false,
+      post_warning_violations: escStage === 0 ? 0 : Number(tension.post_warning_violations || 0),
       outcome_verdict: 'escape_or_chase',
       fatal_for_player: false,
       binding_directive: `Oyuncu geri çekilmeye/kaçmaya çalışır; ${fallbackOppName} (Seviye ${oppTier}/5) baskıyı sürdürür veya takip eder, kaçış ancak zorlu ve gerçekçi bedelle gerçekleşir.`,
@@ -3825,30 +4191,39 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   }
 
   if (oppTier >= ps.power_tier + 2) {
-    const fatalNow = tension.stage >= 2;
+    const fatalNow = tension.stage >= 2 && (stance === 'hostile' || (tension.post_warning_violations || 0) >= 1);
     return {
       turn: turnNum,
       triggered: true,
       category: 'combat_clash',
       stage: fatalNow ? 3 : 2,
       opponent_name: fallbackOppName,
+      opponent_role: oppRole,
       opponent_power_tier: oppTier,
+      threat_weapon_or_means: weaponLabel,
+      explicit_warning_given: true,
+      post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) + 1 : 0,
       outcome_verdict: fatalNow ? 'lethal_player_death' : 'fails_severely',
       fatal_for_player: fatalNow,
       binding_directive: fatalNow
-        ? `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç farkıyla ölümcül darbeyi indirir ve oyuncu karakteri hayatını kaybeder.`
-        : `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç ve deneyim farkıyla oyuncunun saldırısını kolayca boşa çıkarır, sert bir karşı darbeyle oyuncuyu yaralar ve ölümcül son uyarısını verir.`,
+        ? `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç farkıyla ölümcül darbeyi indirir ve oyuncu karakteri BU TURDA KESİN OLARAK ÖLÜR.`
+        : `${fallbackOppName} (Seviye ${oppTier}/5) ezici güç ve deneyim farkıyla oyuncunun saldırısını kolayca boşa çıkarır, sert bir karşı darbeyle oyuncuyu ağır yaralar ve ölümcül son uyarısını verir.`,
       createdAt: new Date().toISOString(),
     };
   }
 
+  const clashStage = Math.max(2, tension.stage || 1);
   return {
     turn: turnNum,
     triggered: true,
     category: 'combat_clash',
-    stage: Math.max(2, tension.stage || 1),
+    stage: clashStage,
     opponent_name: fallbackOppName,
+    opponent_role: oppRole,
     opponent_power_tier: oppTier,
+    threat_weapon_or_means: weaponLabel,
+    explicit_warning_given: clashStage >= 2,
+    post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
     outcome_verdict: ps.power_tier > oppTier ? 'partial_or_blocked' : 'npc_counterattacks',
     fatal_for_player: false,
     binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) saldırı karşısında pasif kalmaz; gardını alır, hamleyi savuşturup tehlikeli şekilde karşılık verir ve çatışma tırmanır.`,
@@ -3860,7 +4235,7 @@ function buildRefereeDepth0Block(decision, userLabel = 'Player') {
   if (!decision || !decision.binding_directive) return '';
   let verdictRule = '';
   if (decision.fatal_for_player) {
-    verdictRule = `FATAL OUTCOME MANDATED: ${userLabel} MUST DIE in this response from this lethal action/blow. Do NOT grant mercy, sudden rescue, dodge, or survival.`;
+    verdictRule = `FATAL OUTCOME MANDATED: ${userLabel} IS KILLED AND MUST DIE IN THIS TURN from this lethal blow (player_alive=false). Do NOT grant mercy, sudden rescue, dodge, or survival.`;
   } else if (decision.outcome_verdict === 'refuses_and_resists') {
     verdictRule = `STUBBORN REFUSAL MANDATED: Even if ${userLabel} is stronger, the NPC FIRMLY REFUSES ${userLabel}'s demand/order, pushes back, mocks/defies, or prepares to fight rather than obeying.`;
   } else if (decision.outcome_verdict === 'npc_counterattacks') {
@@ -3876,10 +4251,14 @@ function buildRefereeDepth0Block(decision, userLabel = 'Player') {
   } else if (decision.stage === 1) {
     verdictRule = `STAGE 1 SOCIAL CONSEQUENCE: Opponent gives an authentic, sharp human reaction (push away, slap, shout, recoil, call help) without instant lethal force.`;
   }
+  const nonConsensualLock = (decision.category === 'social_boundary' || decision.category === 'coercion_or_demand')
+    ? 'NON-CONSENSUAL CONTACT / COERCION LOCK: The NPC feels ZERO sexual pleasure, arousal, lust, or willingness—forbid sudden romantic or aroused reactions; the NPC violently resists, strikes back, or fights with anger and hatred.'
+    : '';
   return [
-    '[BINDING SCENE REFEREE OUTCOME — OBEY WITHOUT SOFTENING OR PLOT ARMOR]',
+    '[REFEREE VERDICT — BINDING SCENE REFEREE OUTCOME — OBEY WITHOUT SOFTENING OR PLOT ARMOR]',
     `VERDICT: ${decision.outcome_verdict} (Stage ${decision.stage}/3, Opponent Tier ${decision.opponent_power_tier}/5)`,
     verdictRule,
+    nonConsensualLock,
     `REQUIRED PHYSICAL OUTCOME: ${decision.binding_directive}`,
   ].filter(Boolean).join('\n');
 }
@@ -4722,7 +5101,6 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
   const uploaded = [];
   const supportsRef = Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder);
   const stats = opts.statsTracker || { assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0 };
-  const useLazyBody = cfg.lazyBodySheet !== false && !opts.preferBodyRef;
 
   for (const rawName of targetNames) {
     const key = findCanonicalCharKey(reg.characters, rawName) || rawName;
@@ -4744,37 +5122,25 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       activeOutfitObj.skip_prev_ref = true;
     }
 
-    // Strict Lazy Body Sheet Protection (v7.9.0):
-    // Derive body_sheet cleanly whenever nude, accessories-only (boots/ears/tail with no torso/leg clothes),
-    // or newly partial-undressed without an existing body_ref (so face stays anchored when skip_prev_ref drops clothed outfit!).
+    // Body-First Pipeline (v8.0.2): ALWAYS generate body_sheet from scratch (existingRef = null) BEFORE outfit_1!
+    // Never derive body_sheet by stripping clothes from an outfit_ref (which fails under krea2_identity_edit_v2).
     const needsBodyNow = Boolean(
+      !hasBody ||
+      c.body_sheet?.needs_regen ||
       opts.preferBodyRef ||
       c.is_nude ||
       c.species === 'other' ||
-      !hasActiveOutfitSlot ||
-      activeCov?.isAccessoriesOnly ||
-      ((activeCov?.isTopless || activeCov?.isBottomless) && !hasBody) ||
-      (!useLazyBody && !hasBody)
+      !hasActiveOutfitSlot
     );
 
     if (needsBodyNow && (!hasBody || c.body_sheet.needs_regen)) {
       updateJobStatus('assets', `${c.name} Krea 2 vücut referansı üretiliyor...`, uploaded.length + 1, targetNames.length);
       let prevRef = null;
-      let prevRefSourceType = 'body_ref';
+      const prevRefSourceType = 'body_ref';
       let prevRefFilename = '';
-      if (supportsRef && !c.body_sheet.skip_prev_ref) {
-        if (hasBody) {
-          prevRefFilename = path.basename(bodyPath);
-          prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), prevRefFilename, stats);
-        } else {
-          // Lazily deriving body_sheet from an existing outfit_sheet preserves exact face, hair, eyes, and build!
-          const existingOutfit = findExistingCharacterOutfitImage(c);
-          if (existingOutfit) {
-            prevRefFilename = existingOutfit.filename;
-            prevRefSourceType = 'outfit_ref';
-            prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(existingOutfit.diskPath), existingOutfit.filename, stats);
-          }
-        }
+      if (supportsRef && hasBody && !c.body_sheet.skip_prev_ref) {
+        prevRefFilename = path.basename(bodyPath);
+        prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), prevRefFilename, stats);
       }
       const nextVer = (c.body_sheet.version || 0) + 1;
       const seed = charSeed + (nextVer - 1) * 31;
@@ -5149,7 +5515,7 @@ function extractVisualSpecFromCardDraft(card = {}) {
   }
   const initialWearPieces = mode === 'narrator'
     ? []
-    : ensureFootwear(wearList, { gender_tag: genderTag }, `${portraitPrompt} ${desc}`);
+    : ensureFootwear(splitCompoundGarmentPieces(wearList), { gender_tag: genderTag }, `${portraitPrompt} ${desc}`);
   const initialOutfitLabel = String(
     card.initial_outfit_label ||
     card.initialOutfitLabel ||
@@ -5169,7 +5535,7 @@ function extractVisualSpecFromCardDraft(card = {}) {
   };
 }
 
-function buildCardClothedPortraitSpec(card = {}, cfg = {}) {
+function buildCardClothedPortraitSpec(card = {}, cfg = {}, bodyAnchorRef = null) {
   const spec = extractVisualSpecFromCardDraft(card);
   const style = stripPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
   const triggers = collectLoraTriggers(cfg, 'card');
@@ -5183,6 +5549,7 @@ function buildCardClothedPortraitSpec(card = {}, cfg = {}) {
       height: 1152,
       prompt: `${style}. ${narratorPrompt}${triggers ? ` ${triggers}.` : ''}`,
       negativePrompt: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      characterRefEntries: [],
       loraScope: 'card',
       stepsOverride: Math.max(4, Math.min(28, Number(cfg.refSheetSteps) || 6)),
       spec,
@@ -5204,7 +5571,7 @@ function buildCardClothedPortraitSpec(card = {}, cfg = {}) {
     condition_tags: [],
     partial_undressed: false,
   };
-  const baseSpec = buildOutfitSheetPrompt(fakeChar, fakeOutfit, cfg, null, 'body_ref');
+  const baseSpec = buildOutfitSheetPrompt(fakeChar, fakeOutfit, cfg, bodyAnchorRef || null, 'body_ref');
   const customTone = spec.visualPortraitPrompt
     ? ` Character visual cues: ${stripPunct(spec.visualPortraitPrompt)}.`
     : '';
@@ -5216,13 +5583,14 @@ function buildCardClothedPortraitSpec(card = {}, cfg = {}) {
     height: 1152,
     prompt: finalPrompt,
     negativePrompt: baseSpec.negativePrompt,
+    characterRefEntries: baseSpec.characterRefEntries || [],
     loraScope: 'card',
     stepsOverride: baseSpec.stepsOverride,
     spec,
   };
 }
 
-function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFilename = '') {
+function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFilename = '', bodyFilename = '') {
   if (!loreDb) return null;
   if (!loreDb.cardVisualSeeds || typeof loreDb.cardVisualSeeds !== 'object') loreDb.cardVisualSeeds = {};
   const data = cardOrV2?.data && typeof cardOrV2.data === 'object' ? cardOrV2.data : cardOrV2;
@@ -5232,7 +5600,9 @@ function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFi
   if (!key) return null;
 
   const cleanAsset = spec.cardMode === 'narrator' ? '' : path.basename(String(assetFilename || forgeMeta?.clothedRefAssetFile || '').trim());
+  const cleanBodyAsset = spec.cardMode === 'narrator' ? '' : path.basename(String(bodyFilename || forgeMeta?.bodyRefAssetFile || '').trim());
   const assetExists = Boolean(cleanAsset && fs.existsSync(path.join(REFS_DIR, cleanAsset)));
+  const bodyAssetExists = Boolean(cleanBodyAsset && fs.existsSync(path.join(REFS_DIR, cleanBodyAsset)));
 
   if (!assetExists || spec.cardMode === 'narrator') {
     delete loreDb.cardVisualSeeds[key];
@@ -5244,6 +5614,7 @@ function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFi
     cardMode: spec.cardMode,
     linkedBookName: sanitizeBookFilename(bookName || data?.extensions?.world || forgeMeta?.linkedBookName || ''),
     clothedRefAssetFile: cleanAsset,
+    bodyRefAssetFile: bodyAssetExists ? cleanBodyAsset : '',
     genderTag: spec.genderTag,
     visualBaseTags: spec.visualBaseTags,
     visualBodyDetails: spec.visualBodyDetails,
@@ -5265,11 +5636,14 @@ function buildSeedObjFromMeta(name, meta, fallbackRecord = null) {
   if (mode === 'narrator') return null;
   const asset = path.basename(String(meta?.clothedRefAssetFile || fallbackRecord?.clothedRefAssetFile || '').trim());
   if (!asset || !fs.existsSync(path.join(REFS_DIR, asset))) return null;
+  const rawBody = path.basename(String(meta?.bodyRefAssetFile || fallbackRecord?.bodyRefAssetFile || '').trim());
+  const bodyAsset = rawBody && fs.existsSync(path.join(REFS_DIR, rawBody)) ? rawBody : '';
   return {
     name: String(name || fallbackRecord?.name || '').trim(),
     cardMode: mode,
     linkedBookName: String(meta?.linkedBookName || fallbackRecord?.linkedBookName || '').trim(),
     clothedRefAssetFile: asset,
+    bodyRefAssetFile: bodyAsset,
     genderTag: String(meta?.genderTag || fallbackRecord?.genderTag || '').trim(),
     visualBaseTags: String(meta?.visualBaseTags || fallbackRecord?.visualBaseTags || '').trim(),
     visualBodyDetails: String(meta?.visualBodyDetails || fallbackRecord?.visualBodyDetails || '').trim(),
@@ -5342,6 +5716,8 @@ function discoverStCardSeedAsset(kind, nameOrAvatar = '', expectedName = '') {
       }
     }
 
+    const rawBodyFile = path.basename(String(forgeMeta?.bodyRefAssetFile || '').trim());
+    const bodyAssetFile = rawBodyFile && fs.existsSync(path.join(REFS_DIR, rawBodyFile)) ? rawBodyFile : '';
     const spec = extractVisualSpecFromCardDraft({
       ...data,
       ...(forgeMeta || {}),
@@ -5353,6 +5729,7 @@ function discoverStCardSeedAsset(kind, nameOrAvatar = '', expectedName = '') {
       cardMode: mode,
       linkedBookName: String(data?.extensions?.world || forgeMeta?.linkedBookName || '').trim(),
       clothedRefAssetFile: assetFile,
+      bodyRefAssetFile: bodyAssetFile,
       genderTag: spec.genderTag,
       visualBaseTags: spec.visualBaseTags,
       visualBodyDetails: spec.visualBodyDetails,
@@ -5439,8 +5816,8 @@ function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
 
   // STRICT SAFETY GUARDS: Never skip generation if nudity, partial undressing, damage, or an ACTUAL outfit change action is happening!
   if (deltaItem?.outfit_action === 'undress_nude' || deltaItem?.outfit_action === 'modify') return false;
-  if (SCENE_ALL_NUDE_RE.test(combinedCtx)) return false;
-  if (CHAR_NUDE_RE.test(`${deltaItem?.posture || ''} ${combinedCtx}`)) return false;
+  if (COLLECTIVE_ALL_NUDE_RE.test(combinedCtx)) return false;
+  if (CHAR_NUDE_RE.test(deltaItem?.posture || '') || isCharExplicitlyNudeInText(charObj.name, combinedCtx)) return false;
   if (PARTIAL_UNDRESS_RE.test(combinedCtx) || OUTFIT_DAMAGE_RE.test(combinedCtx)) return false;
   if (OUTFIT_CHANGE_RE.test(userMsg) || PUT_ON_CLOTHES_RE.test(userMsg)) return false;
   if (OUTFIT_CHANGE_RE.test(storyContext) || PUT_ON_CLOTHES_RE.test(storyContext)) return false;
@@ -5485,7 +5862,7 @@ function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
   const act = charObj.wardrobe[actId];
   // Lock initial pieces to the card's actual pre-rendered outfit so the image and prompt match 100%
   if (Array.isArray(seed.initialWearPieces) && seed.initialWearPieces.length) {
-    act.pieces = [...seed.initialWearPieces];
+    act.pieces = ensureFootwear(splitCompoundGarmentPieces(seed.initialWearPieces), charObj);
     if (seed.initialOutfitLabel) act.label = seed.initialOutfitLabel;
   }
 
@@ -5499,10 +5876,19 @@ function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
 
   charObj.is_nude = false;
   charObj.wear = [...(act.pieces || [])];
-  if (!charObj.ref_image) charObj.ref_image = assetFile;
-  // Keep body_sheet ungenerated (lazy): if character undresses later, ensureAssetsForTurn derives body_sheet cleanly from act.current_image_file!
-  if (charObj.body_sheet && !charObj.body_sheet.image_file) {
+  const bodyAssetFile = path.basename(String(seed.bodyRefAssetFile || '').trim());
+  if (bodyAssetFile && fs.existsSync(path.join(REFS_DIR, bodyAssetFile))) {
+    charObj.body_sheet.image_file = bodyAssetFile;
+    charObj.body_sheet.version = Math.max(1, Number(charObj.body_sheet.version) || 0);
     charObj.body_sheet.needs_regen = false;
+    charObj.body_sheet.skip_prev_ref = false;
+    charObj.ref_image = bodyAssetFile;
+  } else if (charObj.body_sheet && !charObj.body_sheet.image_file) {
+    // No body_sheet yet: mark needs_regen=true so ensureAssetsForTurn creates it from scratch (never from outfit_ref!)
+    charObj.body_sheet.needs_regen = true;
+    if (!charObj.ref_image) charObj.ref_image = assetFile;
+  } else if (!charObj.ref_image) {
+    charObj.ref_image = assetFile;
   }
 
   // v7.9.0: Propagate Referee-assigned initial power tier & skills from card/persona seed if not yet assessed
@@ -5750,8 +6136,8 @@ function runSerializedComfyJob(taskFn, label = '') {
 }
 
 async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = updateJobStatus) {
-  const portraitSpec = buildCardClothedPortraitSpec(card, cfg);
-  const cardLabel = portraitSpec.spec?.name || card?.name || 'Karakter';
+  const initialSpec = buildCardClothedPortraitSpec(card, cfg, null);
+  const cardLabel = initialSpec.spec?.name || card?.name || 'Karakter';
   return runSerializedComfyJob(async () => {
     onProgress('assets', `Krea 2 ile kart görseli çiziliyor: ${cardLabel}`, 1, 1);
     try {
@@ -5760,7 +6146,40 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
       if (!caps.comfyReachable) {
         throw new Error(`ComfyUI (${cfg.comfyUrl}) kapalı veya erişilemiyor.`);
       }
-      const seed = Math.floor(Math.random() * 2147483000) + 1000;
+      const supportsRef = Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder);
+      const baseSeed = Math.floor(Math.random() * 2147483000) + 1000;
+      let bodyRefAssetFile = '';
+      let uploadedBodyRef = null;
+      let totalDurationMs = 0;
+
+      // Body-First Card Pipeline: generate body_sheet from scratch FIRST, then dress it via character1 (body_ref)
+      if (initialSpec.spec?.cardMode !== 'narrator') {
+        const fakeChar = {
+          name: initialSpec.spec.name,
+          gender_tag: initialSpec.spec.genderTag,
+          base_tags: initialSpec.spec.visualBaseTags,
+          body_sheet: { body_tags: initialSpec.spec.visualBodyDetails, permanent_marks: [] },
+        };
+        onProgress('assets', `${cardLabel} için Krea 2 vücut referansı çiziliyor (1/2)...`, 1, 2);
+        const bodySpec = buildBodySheetPrompt(fakeChar, cfg, null, 'body_ref');
+        const bodyWf = buildWorkflow({ ...bodySpec, forcePngOutput: false }, cfg, baseSeed, bodySpec.stepsOverride, caps);
+        const bodyExec = await executeComfyWorkflowWithMeta(cfg, bodyWf, { timeoutMs: 300_000 });
+        totalDurationMs += Number(bodyExec.durationMs || 0);
+        const bodyFmt = detectImageFormat(bodyExec.buffer, bodyExec.comfyFilename);
+        bodyRefAssetFile = `card_body_${slugifyId(cardLabel, 'char')}_${Date.now()}.${bodyFmt.ext}`;
+        fs.mkdirSync(REFS_DIR, { recursive: true });
+        fs.writeFileSync(path.join(REFS_DIR, bodyRefAssetFile), bodyExec.buffer);
+        if (supportsRef) {
+          uploadedBodyRef = await uploadBufferToComfy(cfg, bodyExec.buffer, bodyRefAssetFile);
+        }
+        onProgress('assets', `${cardLabel} için giyinik kart görseli çiziliyor (2/2)...`, 2, 2);
+      }
+
+      const portraitSpec = uploadedBodyRef
+        ? buildCardClothedPortraitSpec(card, cfg, uploadedBodyRef)
+        : initialSpec;
+
+      const seed = baseSeed + 17;
       // SillyTavern V2 Character Card specification requires PNG with embedded `tEXt` chara chunk!
       const wf = buildWorkflow(
         {
@@ -5768,7 +6187,7 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
           negativePrompt: portraitSpec.negativePrompt,
           width: portraitSpec.width,
           height: portraitSpec.height,
-          characterRefEntries: [],
+          characterRefEntries: portraitSpec.characterRefEntries || [],
           loraScope: portraitSpec.loraScope,
           stepsOverride: portraitSpec.stepsOverride,
           forcePngOutput: true,
@@ -5779,6 +6198,7 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
         caps
       );
       const exec = await executeComfyWorkflowWithMeta(cfg, wf, { timeoutMs: 300_000 });
+      totalDurationMs += Number(exec.durationMs || 0);
       const buf = exec?.buffer || exec?.pngBuffer || null;
       if (!buf || !Buffer.isBuffer(buf) || buf.length <= 64 || buf[0] !== 137 || buf[1] !== 80) {
         throw new Error('ComfyUI geçerli bir PNG görsel döndürmedi.');
@@ -5792,10 +6212,11 @@ async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = update
       return {
         buffer: buf,
         assetFilename,
+        bodyRefAssetFile,
         isClothedRef: portraitSpec.isClothedRef,
         width: portraitSpec.width,
         height: portraitSpec.height,
-        durationMs: exec.durationMs || 0,
+        durationMs: totalDurationMs,
         comfyFilename: exec.comfyFilename || '',
         spec: portraitSpec.spec,
       };
@@ -6026,15 +6447,11 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
     userName: b.userName,
     userPersona: b.userPersona,
     characterCard: b.characterCard,
+    refereeDecision: b.refereeDecision || null,
   });
   if (b.refereeDecision && typeof b.refereeDecision === 'object') {
     nextReg.last_referee_decision = b.refereeDecision;
-    // Safety net: if referee mandated fatal_for_player and narrative explicitly depicts death, ensure alive=false is locked
-    if (
-      b.refereeDecision.fatal_for_player &&
-      nextReg.player_state?.alive !== false &&
-      /(?:kalbine\s+sapl|nefes(?:i|in)?\s+kesil|can\s+ver|yere\s+y[ıi]ğ[ıi]l[ıi]p\s+[öo]l|kan\s+g[öo]l[üu]|hayat[ıi]n[ıi]\s+kaybet|dead|killed|dies|lifeless|heart\s+pierced|bled\s+out)/i.test(aiStoryText)
-    ) {
+    if (b.refereeDecision.fatal_for_player && nextReg.player_state?.alive !== false) {
       nextReg.player_state.alive = false;
       nextReg.player_state.death_reason = normTxt(b.refereeDecision.binding_directive || 'Ölümcül darbe').slice(0, 180);
       nextReg.active_tension.stage = 3;
@@ -6168,7 +6585,7 @@ async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus
   for (const c of dir.cast || []) {
     const sn = String(c.name || '').trim().replace(/\s+/g, '_');
     if (!sn) continue;
-    const wear = ensureFootwear(c.wear || [], c, dir.world?.lore || '');
+    const wear = ensureFootwear(splitCompoundGarmentPieces(c.wear || []), c, dir.world?.lore || '');
     const now = new Date().toISOString();
     reg.characters[sn] = normalizeCharRecord({
       name: sn, species: 'human', gender_tag: inferGenderTag(c.base_tags, c.gender_tag), base_tags: normTxt(c.base_tags),
@@ -6640,6 +7057,7 @@ const server = http.createServer(async (req, res) => {
       }
       let refereeDecision = null;
       let refereeInjection = '';
+      let tensionMutated = false;
       if (b.evaluateReferee) {
         const gate = shouldTriggerHybridReferee(reg, b.userMessage || '', db.config);
         if (gate.trigger) {
@@ -6652,6 +7070,47 @@ const server = http.createServer(async (req, res) => {
             recentMessages: b.recentMessages,
           });
           if (refereeDecision) {
+            const nextTurnNum = (reg.turn_count || 0) + 1;
+            if (refereeDecision.triggered) {
+              if (refereeDecision.fatal_for_player) {
+                reg.active_tension = {
+                  ...reg.active_tension,
+                  stage: 3,
+                  opponent_name: normTxt(refereeDecision.opponent_name || reg.active_tension.opponent_name || '').slice(0, 64),
+                  opponent_role: normTxt(refereeDecision.opponent_role || reg.active_tension.opponent_role || '').slice(0, 64),
+                  opponent_power_tier: Math.round(clampNum(refereeDecision.opponent_power_tier || reg.active_tension.opponent_power_tier, 1, 5, 2)),
+                  threat_weapon_or_means: normTxt(refereeDecision.threat_weapon_or_means || reg.active_tension.threat_weapon_or_means || 'ölümcül darbe').slice(0, 80),
+                  explicit_warning_given: true,
+                  post_warning_violations: Math.max(reg.active_tension.post_warning_violations || 0, Number(refereeDecision.post_warning_violations || 0)),
+                  updated_turn: nextTurnNum,
+                };
+                tensionMutated = true;
+              } else if (refereeDecision.category === 'tactical_escape') {
+                const escStage = Math.max(0, Math.round(Number(refereeDecision.stage ?? 0)));
+                reg.active_tension.stage = escStage;
+                if (escStage === 0) {
+                  reg.active_tension.explicit_warning_given = false;
+                  reg.active_tension.post_warning_violations = 0;
+                }
+                reg.active_tension.updated_turn = nextTurnNum;
+                tensionMutated = true;
+              } else if (Number(refereeDecision.stage) >= 2) {
+                reg.active_tension = {
+                  ...reg.active_tension,
+                  stage: Math.max(reg.active_tension.stage || 0, Math.round(Number(refereeDecision.stage))),
+                  opponent_name: normTxt(refereeDecision.opponent_name || reg.active_tension.opponent_name || '').slice(0, 64),
+                  opponent_role: normTxt(refereeDecision.opponent_role || reg.active_tension.opponent_role || '').slice(0, 64),
+                  opponent_power_tier: Math.round(clampNum(refereeDecision.opponent_power_tier || reg.active_tension.opponent_power_tier, 1, 5, 2)),
+                  threat_weapon_or_means: normTxt(refereeDecision.threat_weapon_or_means || reg.active_tension.threat_weapon_or_means || 'silahlı tehdit').slice(0, 80),
+                  explicit_warning_given: Boolean(refereeDecision.explicit_warning_given ?? true),
+                  post_warning_violations: Math.max(reg.active_tension.post_warning_violations || 0, Number(refereeDecision.post_warning_violations || 0)),
+                  reason: normTxt(reg.active_tension.reason || refereeDecision.binding_directive || '').slice(0, 160),
+                  updated_turn: nextTurnNum,
+                };
+                tensionMutated = true;
+              }
+              if (tensionMutated) saveChatState(cid, reg);
+            }
             const userLabel = !isPlaceholderPersonaName(b.userPersona?.name)
               ? String(b.userPersona.name).trim()
               : (!isPlaceholderPersonaName(b.userName) ? String(b.userName).trim() : 'Player');
@@ -6659,7 +7118,14 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      sendJson(res, 200, { ok: true, busy: false, pipelineLocked: isPipelineLocked(), injection, block: injection, refereeInjection, refereeDecision, registry: reg, snapshot: reg }); return;
+      const finalInjection = tensionMutated
+        ? buildCurrentStateInjection(reg, b.userName, b.userPersona, {
+            activeNpcName: b.characterCard?.name || '',
+            characterCard: b.characterCard || null,
+            userMessage: b.userMessage || '',
+          })
+        : injection;
+      sendJson(res, 200, { ok: true, busy: false, pipelineLocked: isPipelineLocked(), injection: finalInjection, block: finalInjection, refereeInjection, refereeDecision, registry: reg, snapshot: reg }); return;
     }
     if (reqUrl.pathname === '/v1/chat/memory-action' && req.method === 'POST') {
       const b = await readJsonBody(req);
@@ -6944,7 +7410,7 @@ const server = http.createServer(async (req, res) => {
       const key = findCanonicalCharKey(reg.characters, b.charName);
       if (!key) { sendJson(res, 404, { error: 'Karakter bulunamadı' }); return; }
       const ch = reg.characters[key];
-      const pieces = ensureFootwear(String(b.pieces || '').split(',').map(normTxt).filter(Boolean), ch);
+      const pieces = ensureFootwear(splitCompoundGarmentPieces(String(b.pieces || '').split(',').map(normTxt).filter(Boolean)), ch);
       const n = Object.keys(ch.wardrobe || {}).length + 1;
       const label = String(b.label || `Kıyafet ${n}`).trim();
       const slug = slugifyId(label, `outfit_${n}`);
@@ -6988,7 +7454,7 @@ const server = http.createServer(async (req, res) => {
       const bodyTags = normTxt(b.bodyTags || prev?.body_sheet?.body_tags || baseTags);
       const gTag = inferGenderTag(baseTags, b.genderTag || prev?.gender_tag || '');
       if (!prev) {
-        const wear = String(b.wearPieces || '').split(',').map(normTxt).filter(Boolean);
+        const wear = splitCompoundGarmentPieces(String(b.wearPieces || '').split(',').map(normTxt).filter(Boolean));
         const now = new Date().toISOString();
         const wardrobe = wear.length ? { outfit_1: { id: 'outfit_1', label: String(b.outfitLabel || 'Varsayılan Kıyafet').trim(), pieces: ensureFootwear(wear, { gender_tag: gTag }), accessories: [], condition_tags: [], base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0, needs_regen: true, skip_prev_ref: false, created_at: now, updated_at: now } } : {};
         reg.characters[key] = normalizeCharRecord({ name: key, species: 'human', gender_tag: gTag, base_tags: baseTags, body_sheet: { ...createEmptyBodySheet(bodyTags), needs_regen: true }, wardrobe, active_outfit_id: wear.length ? 'outfit_1' : null, is_nude: !wear.length, status: 'present' }, key);
@@ -7073,6 +7539,7 @@ const server = http.createServer(async (req, res) => {
                   initialOutfitLabel: activePersonaObj.initialOutfitLabel || '',
                   initialWearPieces: activePersonaObj.initialWearPieces || [],
                   clothedRefAssetFile: activePersonaObj.clothedRefAssetFile || '',
+                  bodyRefAssetFile: activePersonaObj.bodyRefAssetFile || '',
                   visualPortraitPrompt: activePersonaObj.visualPortraitPrompt || '',
                 }
               : null,
@@ -7694,6 +8161,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         pngBase64: generated.buffer.toString('base64'),
         assetFilename: generated.assetFilename,
+        bodyRefAssetFile: generated.bodyRefAssetFile || '',
         isClothedRef: generated.isClothedRef,
         width: generated.width,
         height: generated.height,
@@ -7748,6 +8216,12 @@ const server = http.createServer(async (req, res) => {
       let clothedRefAssetFile = cardMode === 'narrator'
         ? ''
         : path.basename(String(b.pregeneratedAssetFilename || cardDraftInput.clothed_ref_asset_file || '').trim());
+      let bodyRefAssetFile = cardMode === 'narrator'
+        ? ''
+        : path.basename(String(b.pregeneratedBodyAssetFilename || cardDraftInput.body_ref_asset_file || '').trim());
+      if (bodyRefAssetFile && !fs.existsSync(path.join(REFS_DIR, bodyRefAssetFile))) {
+        bodyRefAssetFile = '';
+      }
 
       // 1) Pre-generated Krea 2 clothed asset on disk (from "Krea 2 ile Giyinik Görsel Çiz" preview)
       if (clothedRefAssetFile) {
@@ -7792,6 +8266,9 @@ const server = http.createServer(async (req, res) => {
         if (gen.isClothedRef && gen.assetFilename) {
           clothedRefAssetFile = gen.assetFilename;
         }
+        if (gen.bodyRefAssetFile) {
+          bodyRefAssetFile = gen.bodyRefAssetFile;
+        }
       }
 
       // 4) Or preserve existing portrait when updating metadata without redrawing
@@ -7812,11 +8289,12 @@ const server = http.createServer(async (req, res) => {
       const enrichedCardInput = {
         ...cardDraftInput,
         clothed_ref_asset_file: cardMode === 'narrator' ? '' : clothedRefAssetFile,
+        body_ref_asset_file: cardMode === 'narrator' ? '' : bodyRefAssetFile,
       };
       const cardV2 = buildSillyTavernCharacterCardV2(enrichedCardInput, bookName);
 
-      // Register or clear clothed seed in lore-db.json
-      registerCardVisualSeedInLoreDb(loreDb, cardV2, bookName, clothedRefAssetFile);
+      // Register or clear clothed + body seeds in lore-db.json
+      registerCardVisualSeedInLoreDb(loreDb, cardV2, bookName, clothedRefAssetFile, bodyRefAssetFile);
       writeLoreDbAtomic(loreDb);
 
       if (cardMode === 'player') {
@@ -7842,6 +8320,7 @@ const server = http.createServer(async (req, res) => {
           globalSelect: globalSelectResult?.globalSelect || mergedAfter.stWorldsInfo.globalSelect || [],
           portraitGenerated,
           clothedRefAssetFile,
+          bodyRefAssetFile,
           portraitWarning: '',
           activationRev: loreActivationRev,
           lastActivatedPlayer: lastActivatedPlayerMeta,
@@ -7862,6 +8341,7 @@ const server = http.createServer(async (req, res) => {
         linkedWorld: saved.linkedWorld,
         cardMode,
         clothedRefAssetFile,
+        bodyRefAssetFile,
         createdAt: new Date().toISOString(),
         rev: loreActivationRev,
       };
@@ -7876,6 +8356,7 @@ const server = http.createServer(async (req, res) => {
         globalSelect: globalSelectResult?.globalSelect || mergedAfter.stWorldsInfo.globalSelect || [],
         portraitGenerated,
         clothedRefAssetFile,
+        bodyRefAssetFile,
         portraitWarning: '',
         activationRev: loreActivationRev,
         lastCreatedCard: lastCreatedCardMeta,
@@ -7915,8 +8396,9 @@ const server = http.createServer(async (req, res) => {
           initialOutfitLabel: found.initialOutfitLabel,
           initialWearPieces: found.initialWearPieces,
           clothedRefAssetFile: found.clothedRefAssetFile,
+          bodyRefAssetFile: found.bodyRefAssetFile || '',
           world: activated.linkedWorld,
-        }, activated.linkedWorld, found.clothedRefAssetFile);
+        }, activated.linkedWorld, found.clothedRefAssetFile, found.bodyRefAssetFile || '');
         writeLoreDbAtomic(loreDb);
       }
       loreActivationRev = Date.now();
@@ -7935,6 +8417,7 @@ const server = http.createServer(async (req, res) => {
               initialOutfitLabel: found.initialOutfitLabel,
               initialWearPieces: found.initialWearPieces,
               clothedRefAssetFile: found.clothedRefAssetFile,
+              bodyRefAssetFile: found.bodyRefAssetFile || '',
             }
           : null,
         activatedAt: new Date().toISOString(),
@@ -7991,6 +8474,27 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[Webtoon RPG Sidecar v${readPackageVersion()} · Pure Krea 2] Listening on http://127.0.0.1:${PORT}`);
-});
+if (process.env.SIDECAR_NO_LISTEN !== '1') {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Webtoon RPG Sidecar v${readPackageVersion()} · Pure Krea 2] Listening on http://127.0.0.1:${PORT}`);
+  });
+}
+
+export {
+  normalizeActiveTension,
+  splitCompoundGarmentPieces,
+  extractIdentityAnchorTags,
+  isCharExplicitlyNudeInText,
+  didCharacterExplicitlyLeave,
+  resolveSceneActiveChars,
+  compileScenePrompt,
+  buildBodySheetPrompt,
+  buildOutfitSheetPrompt,
+  resolveBoundedNpcStance,
+  applyPass2Delta,
+  runHybridThreatReferee,
+  buildRefereeDepth0Block,
+  buildCurrentStateInjection,
+  buildCardClothedPortraitSpec,
+  trySeedCharacterInitialClothedRef,
+};

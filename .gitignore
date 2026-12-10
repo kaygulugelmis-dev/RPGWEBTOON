@@ -1,10 +1,9 @@
+sidecar-data/
+launcher-config.json
+_yedek_*/
+_tmp_update_*/
 node_modules/
-build/
-dist/
-coverage/
-data/
-public/assets/aistudio/
-.DS_Store
+.env
 *.log
-.env*
-!.env.example
+.DS_Store
+Thumbs.db

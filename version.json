@@ -1,0 +1,8 @@
+{
+  "version": "8.0.2",
+  "releasedAt": "2026-12-11",
+  "defaultRepoOwner": "kaygulugelmis-dev",
+  "defaultRepoName": "RPGWEBTOON",
+  "defaultBranch": "main",
+  "notes": "v8.0.2 (7 Maddelik Krea 2 & Hakem Mimari Düzeltmeleri): 1) Önce body_sheet sonra outfit_1 hattı + kart üretiminde bodyRefAssetFile; 2) Stage 2 uyarı ihlali sayacı (post_warning_violations) ve kesin ölümcül eskalasyon (hostile=1. ihlal, diğerleri=2. ihlal); 3) Çoklu yan karakter (Muna vb.) sahne & diyalog sürekliliği; 4) Kilitli saç/göz/yarı-insan kimlik çıpaları (extractIdentityAnchorTags); 5) Kademeli ilişki merdiveni (STANCE_LADDER) ve zorla temasta haz yasağı; 6) Bileşik kıyafet ayrıştırma (splitCompoundGarmentPieces) ve parçalı soyunma koruması; 7) Tekil çıplaklık sızıntısının (SCENE_ALL_NUDE_RE) kaldırılması ve izole çoklu karakter sahne blokları."
+}
