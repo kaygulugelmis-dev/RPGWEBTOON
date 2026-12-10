@@ -1890,12 +1890,15 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                         <div>
                           <label className="block text-[11px] font-medium text-slate-400 mb-1">Rol (@Depth)</label>
                           <select
-                            value={activeEntry.role}
+                            value={activeEntry.role === null || activeEntry.role === undefined ? '' : String(activeEntry.role)}
                             onChange={(e) =>
-                              updateActiveEntry({ role: Number(e.target.value) as SillyTavernWorldInfoEntry['role'] })
+                              updateActiveEntry({
+                                role: e.target.value === '' ? null : (Number(e.target.value) as 0 | 1 | 2),
+                              })
                             }
                             className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2 py-1.5 text-xs text-slate-100"
                           >
+                            <option value="">Varsayılan (null)</option>
                             {Object.entries(ST_ROLE_LABELS).map(([v, l]) => (
                               <option key={v} value={v}>{l}</option>
                             ))}

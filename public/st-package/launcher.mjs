@@ -43,7 +43,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.1.0',
+      version: '7.2.0',
       releasedAt: '2026-12-09',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -87,19 +87,46 @@ function clearLauncherDebugTraces() {
   } catch {}
 }
 
-function getLocalLanIpv4List() {
-  const ips = [];
+function isTailscaleIpv4(ip) {
+  const m = String(ip || '').match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+function getNetworkInfo() {
+  const tailscaleIps = [];
+  const lanIps = [];
+  const otherIps = [];
   try {
     const nets = os.networkInterfaces();
-    for (const entries of Object.values(nets || {})) {
+    for (const [ifName, entries] of Object.entries(nets || {})) {
+      const lower = String(ifName || '').toLowerCase();
+      const isTsIface = /tailscale/.test(lower);
+      const isVirtualNonTs = !isTsIface && /(vethernet|wsl|docker|hyper-v|virtualbox|vmware|loopback)/.test(lower);
       for (const info of entries || []) {
-        if (info && info.family === 'IPv4' && !info.internal && info.address) {
-          ips.push(info.address);
+        if (!info || info.family !== 'IPv4' || info.internal || !info.address) continue;
+        const ip = info.address;
+        if (isTsIface || isTailscaleIpv4(ip)) {
+          if (!tailscaleIps.includes(ip)) tailscaleIps.push(ip);
+        } else if (!isVirtualNonTs) {
+          if (!lanIps.includes(ip)) lanIps.push(ip);
+        } else if (!otherIps.includes(ip)) {
+          otherIps.push(ip);
         }
       }
     }
   } catch {}
-  return ips;
+  return {
+    tailscaleIps,
+    lanIps,
+    allIps: [...tailscaleIps, ...lanIps, ...otherIps],
+  };
+}
+
+function getLocalLanIpv4List() {
+  return getNetworkInfo().allIps;
 }
 
 function execAsync(cmd, args, opts = {}) {
@@ -114,6 +141,258 @@ function execAsync(cmd, args, opts = {}) {
       });
     });
   });
+}
+
+async function getNetworkInfoWithTailscaleCli() {
+  const base = getNetworkInfo();
+  if (!base.tailscaleIps.length) {
+    try {
+      const tsRes = await execAsync('tailscale', ['ip', '-4'], { timeout: 2500 });
+      if (tsRes.ok && tsRes.stdout) {
+        for (const line of tsRes.stdout.split(/\r?\n/)) {
+          const ip = line.trim();
+          if (isTailscaleIpv4(ip) && !base.tailscaleIps.includes(ip)) {
+            base.tailscaleIps.push(ip);
+            if (!base.allIps.includes(ip)) base.allIps.unshift(ip);
+          }
+        }
+      }
+    } catch {}
+  }
+  return base;
+}
+
+function inspectSillyTavernRemoteConfig(stDir) {
+  const cfgPath = stDir ? path.join(stDir, 'config.yaml') : '';
+  if (!cfgPath || !fs.existsSync(cfgPath)) {
+    return { exists: false, listenEnabled: false, whitelistMode: true, whitelistEntries: [], allowsLan: false, allowsTailscale: false };
+  }
+  const raw = fs.readFileSync(cfgPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  let listenEnabled = false;
+  let whitelistMode = true;
+  const whitelistEntries = [];
+  let inWhitelist = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (/^listen\s*:\s*(true|false)/i.test(trimmed) && !line.startsWith(' ') && !line.startsWith('\t')) {
+      listenEnabled = /true/i.test(trimmed);
+      inWhitelist = false;
+      continue;
+    }
+    if (/^whitelistMode\s*:\s*(true|false)/i.test(trimmed) && !line.startsWith(' ') && !line.startsWith('\t')) {
+      whitelistMode = /true/i.test(trimmed);
+      inWhitelist = false;
+      continue;
+    }
+    const inlineWl = trimmed.match(/^whitelist\s*:\s*\[(.*)\]\s*(?:#.*)?$/);
+    if (inlineWl && !line.startsWith(' ') && !line.startsWith('\t')) {
+      for (const item of inlineWl[1].split(',')) {
+        const cleaned = item.trim().replace(/^['"]|['"]$/g, '');
+        if (cleaned) whitelistEntries.push(cleaned);
+      }
+      inWhitelist = false;
+      continue;
+    }
+    if (/^whitelist\s*:\s*(?:#.*)?$/.test(trimmed) && !line.startsWith(' ') && !line.startsWith('\t')) {
+      inWhitelist = true;
+      continue;
+    }
+    if (inWhitelist) {
+      if (!line.startsWith(' ') && !line.startsWith('\t') && !line.startsWith('-')) {
+        inWhitelist = false;
+      } else {
+        const m = trimmed.match(/^-\s*(.+?)\s*(?:#.*)?$/);
+        if (m) {
+          const val = m[1].trim().replace(/^['"]|['"]$/g, '');
+          if (val) whitelistEntries.push(val);
+        }
+      }
+    }
+  }
+
+  const allowsTailscale = !whitelistMode || whitelistEntries.some((w) => /^100\.(64\.0\.0\/10|\*)/.test(w) || isTailscaleIpv4(w.split('/')[0]));
+  const allowsLan = !whitelistMode || whitelistEntries.some((w) => /^192\.168\./.test(w) || /^10\./.test(w) || /^0\.0\.0\.0/.test(w));
+  return {
+    exists: true,
+    path: cfgPath,
+    listenEnabled,
+    whitelistMode,
+    whitelistEntries,
+    allowsLan,
+    allowsTailscale,
+  };
+}
+
+function patchSillyTavernRemoteConfig(stDir) {
+  const cfgPath = stDir ? path.join(stDir, 'config.yaml') : '';
+  if (!cfgPath || !fs.existsSync(cfgPath)) {
+    throw new Error('SillyTavern config.yaml bulunamadı. Önce SillyTavern klasörünü doğrulayın.');
+  }
+  const raw = fs.readFileSync(cfgPath, 'utf8');
+  const backupPath = `${cfgPath}.bak.${Date.now()}`;
+  fs.writeFileSync(backupPath, raw, 'utf8');
+
+  const requiredCidrs = ['::1', '127.0.0.1', '192.168.0.0/16', '100.64.0.0/10', '10.0.0.0/8', '172.16.0.0/12'];
+  const lines = raw.split(/\r?\n/);
+  const out = [];
+  let foundListen = false;
+  let foundWhitelist = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const isTopLevel = !line.startsWith(' ') && !line.startsWith('\t');
+
+    if (isTopLevel && /^listen\s*:\s*(true|false)/i.test(trimmed)) {
+      out.push('listen: true');
+      foundListen = true;
+      i++;
+      continue;
+    }
+
+    if (isTopLevel && /^whitelist\s*:/i.test(trimmed)) {
+      foundWhitelist = true;
+      const existing = [];
+      const inlineWl = trimmed.match(/^whitelist\s*:\s*\[(.*)\]\s*(?:#.*)?$/);
+      if (inlineWl) {
+        for (const item of inlineWl[1].split(',')) {
+          const cleaned = item.trim().replace(/^['"]|['"]$/g, '');
+          if (cleaned) existing.push(cleaned);
+        }
+        i++;
+      } else {
+        i++;
+        while (i < lines.length) {
+          const nxt = lines[i];
+          const nt = nxt.trim();
+          if (!nt || nt.startsWith('#')) {
+            i++;
+            continue;
+          }
+          if (!nxt.startsWith(' ') && !nxt.startsWith('\t') && !nxt.startsWith('-')) {
+            break;
+          }
+          const m = nt.match(/^-\s*(.+?)\s*(?:#.*)?$/);
+          if (m) {
+            const val = m[1].trim().replace(/^['"]|['"]$/g, '');
+            if (val) existing.push(val);
+          }
+          i++;
+        }
+      }
+      const merged = [];
+      for (const entry of [...existing, ...requiredCidrs]) {
+        if (entry && !merged.includes(entry)) merged.push(entry);
+      }
+      out.push('whitelist:');
+      for (const entry of merged) {
+        out.push(`  - ${entry}`);
+      }
+      continue;
+    }
+
+    out.push(line);
+    i++;
+  }
+
+  if (!foundListen) out.unshift('listen: true');
+  if (!foundWhitelist) {
+    out.push('whitelist:');
+    for (const entry of requiredCidrs) out.push(`  - ${entry}`);
+  }
+
+  fs.writeFileSync(cfgPath, out.join('\n'), 'utf8');
+  return { ok: true, cfgPath, backupPath };
+}
+
+const FIREWALL_RULES_SPEC = [
+  { name: 'Webtoon RPG Sidecar 3847', port: 3847 },
+  { name: 'Webtoon RPG Launcher 3848', port: 3848 },
+  { name: 'Webtoon RPG SillyTavern 8000', port: 8000 },
+];
+
+async function checkWindowsFirewallRules() {
+  if (process.platform !== 'win32') {
+    return { checked: false, allAllowedAny: true, issues: [] };
+  }
+  const issues = [];
+  for (const r of FIREWALL_RULES_SPEC) {
+    const res = await execAsync('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name=${r.name}`, 'verbose'], { timeout: 5000 });
+    if (!res.ok || !/Profiles:\s*.*(?:Public|Domain,Private,Public|All)/i.test(res.stdout)) {
+      issues.push(`${r.port}`);
+    }
+  }
+  return { checked: true, allAllowedAny: issues.length === 0, issues };
+}
+
+async function applyWindowsFirewallRules() {
+  if (process.platform !== 'win32') {
+    return { ok: true, skipped: true };
+  }
+  const cmds = [];
+  for (const r of FIREWALL_RULES_SPEC) {
+    cmds.push(`netsh advfirewall firewall delete rule name="${r.name}" >nul 2>&1`);
+    cmds.push(`netsh advfirewall firewall add rule name="${r.name}" dir=in action=allow protocol=TCP localport=${r.port} profile=any`);
+  }
+
+  // First try direct execution (succeeds if Launcher already runs elevated)
+  let directOk = true;
+  for (const r of FIREWALL_RULES_SPEC) {
+    await execAsync('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${r.name}`], { timeout: 4000 });
+    const addRes = await execAsync('netsh', [
+      'advfirewall', 'firewall', 'add', 'rule',
+      `name=${r.name}`, 'dir=in', 'action=allow', 'protocol=TCP', `localport=${r.port}`, 'profile=any',
+    ], { timeout: 5000 });
+    if (!addRes.ok) {
+      directOk = false;
+      break;
+    }
+  }
+  if (directOk) {
+    return { ok: true, elevated: false };
+  }
+
+  // Fallback: trigger UAC elevation via PowerShell Start-Process -Verb RunAs
+  const joinedCmd = cmds.join(' & ');
+  const psArgs = [
+    '-NoProfile',
+    '-Command',
+    `Start-Process cmd.exe -Verb RunAs -Wait -ArgumentList '/c ${joinedCmd.replace(/'/g, "''")}'`,
+  ];
+  const elevRes = await execAsync('powershell', psArgs, { timeout: 35000 });
+  const verify = await checkWindowsFirewallRules();
+  return { ok: verify.allAllowedAny || elevRes.ok, elevated: true, issues: verify.issues };
+}
+
+async function fixRemoteAccessAll(cfg) {
+  const results = { configPatched: false, firewallOk: false, stRestarted: false };
+  if (cfg.sillyTavernDir && fs.existsSync(path.join(cfg.sillyTavernDir, 'config.yaml'))) {
+    patchSillyTavernRemoteConfig(cfg.sillyTavernDir);
+    results.configPatched = true;
+  }
+  const fw = await applyWindowsFirewallRules();
+  results.firewallOk = Boolean(fw.ok);
+
+  if (services.sillytavern?.proc && services.sillytavern.status === 'running') {
+    await stopService('sillytavern').catch(() => null);
+    await startService('sillytavern').catch(() => null);
+    results.stRestarted = true;
+  }
+
+  const netInfo = await getNetworkInfoWithTailscaleCli();
+  const tsMsg = netInfo.tailscaleIps[0] ? ` Tailscale adresiniz: http://${netInfo.tailscaleIps[0]}:8000` : '';
+  return {
+    ok: results.firewallOk || results.configPatched,
+    ...results,
+    networkInfo: netInfo,
+    message: `SillyTavern config.yaml ve Güvenlik Duvarı (3847, 3848, 8000 · Any profili) güncellendi.${results.stRestarted ? ' SillyTavern yeniden başlatıldı.' : ' Eğer SillyTavern dışarıdan açıksa kapatıp yeniden başlatın.'}${tsMsg}`,
+  };
 }
 
 const DEFAULT_COMFY_DIR = 'E:\\AIMODEL\\ComfyUI_windows_portable';
@@ -985,8 +1264,12 @@ async function runFullDiagnostics() {
   // 4. Sidecar live check
   const sidecarHealth = await fetchJsonSafe(`${cfg.sidecarUrl}/health`, 1500);
   const sidecarDiag = sidecarHealth.ok ? await fetchJsonSafe(`${cfg.sidecarUrl}/v1/diagnostics`, 2500) : { ok: false, data: null };
-  const lanIps = getLocalLanIpv4List();
-  const lanHint = lanIps.length ? ` · Telefon/Yerel Ağ: http://${lanIps[0]}:3847` : '';
+  const netInfo = await getNetworkInfoWithTailscaleCli();
+  const lanHint = netInfo.tailscaleIps.length
+    ? ` · Tailscale: http://${netInfo.tailscaleIps[0]}:3847`
+    : netInfo.lanIps.length
+      ? ` · Yerel Ağ: http://${netInfo.lanIps[0]}:3847`
+      : '';
   checks.push({
     id: 'sidecar',
     title: 'Yerel Sidecar Servisi (:3847)',
@@ -996,6 +1279,32 @@ async function runFullDiagnostics() {
       : 'Kapalı — Başlatıcı sekmesinden veya Tüm Sistemi Başlat ile açılabilir',
     fixAction: sidecarHealth.ok ? null : 'start_sidecar',
     fixLabel: 'Sidecar’ı Başlat',
+  });
+
+  // 4b. Tailscale & Telefon Uzaktan Erişim Kontrolü (ST config.yaml + Windows Güvenlik Duvarı 3847/3848/8000 profile=any)
+  const stRemoteCfg = inspectSillyTavernRemoteConfig(cfg.sillyTavernDir);
+  const fwStatus = await checkWindowsFirewallRules();
+  const remoteProblems = [];
+  if (stExists && !stRemoteCfg.exists) {
+    remoteProblems.push('SillyTavern config.yaml henüz oluşmamış');
+  } else if (stExists) {
+    if (!stRemoteCfg.listenEnabled) remoteProblems.push('SillyTavern config.yaml içinde listen: false (uzak/Tailscale bağlantılarını reddeder)');
+    if (stRemoteCfg.whitelistMode && !stRemoteCfg.allowsTailscale) remoteProblems.push('config.yaml whitelist içinde Tailscale IP aralığı (100.64.0.0/10) eksik');
+  }
+  if (fwStatus.checked && !fwStatus.allAllowedAny) {
+    remoteProblems.push(`Windows Güvenlik Duvarı Public/Any profili eksik (${fwStatus.issues.join(', ')})`);
+  }
+  const tsAddrText = netInfo.tailscaleIps.length ? `Tailscale: http://${netInfo.tailscaleIps[0]}:8000` : 'Tailscale IP algılanmadı';
+  const lanAddrText = netInfo.lanIps.length ? `Ev Wi-Fi: http://${netInfo.lanIps[0]}:8000` : '';
+  checks.push({
+    id: 'remote_tailscale_access',
+    title: 'Telefon & Tailscale Uzaktan Erişim (8000 · 3847 · 3848)',
+    status: remoteProblems.length === 0 ? 'ok' : 'warn',
+    detail: remoteProblems.length === 0
+      ? `Hazır (${[tsAddrText, lanAddrText].filter(Boolean).join(' · ')})`
+      : `${remoteProblems.join(' · ')}. (${tsAddrText})`,
+    fixAction: remoteProblems.length > 0 ? 'fix_remote_access' : null,
+    fixLabel: 'Tailscale & Telefon Erişimini Aç (ST + Güvenlik Duvarı)',
   });
 
   // 5. LM Studio models
@@ -1761,8 +2070,8 @@ function renderLauncherHtml() {
         <button type="button" id="start-all-btn" class="btn btn-primary" style="width:100%;">Tüm Sistemi Başlat</button>
         <button type="button" id="stop-all-btn" class="btn btn-danger" style="width:100%;">Hepsini Durdur</button>
         <div class="quick-links">
-          <a class="btn btn-sm" href="http://127.0.0.1:3847/" target="_blank" rel="noopener noreferrer">Kasa :3847</a>
-          <a class="btn btn-sm" href="http://127.0.0.1:8000/" target="_blank" rel="noopener noreferrer">ST :8000</a>
+          <a class="btn btn-sm" id="ql-sidecar" href="http://127.0.0.1:3847/" target="_blank" rel="noopener noreferrer">Kasa :3847</a>
+          <a class="btn btn-sm" id="ql-st" href="http://127.0.0.1:8000/" target="_blank" rel="noopener noreferrer">ST :8000</a>
         </div>
       </div>
     </aside>
@@ -1778,6 +2087,17 @@ function renderLauncherHtml() {
             <p class="page-desc">Sidecar, ComfyUI, LM Studio ve SillyTavern süreçlerini arka planda temizce yönetir.</p>
           </div>
           <button type="button" id="refresh-status-btn" class="btn">Durumu Yenile</button>
+        </div>
+
+        <div id="remote-access-card" class="card" style="gap:10px;">
+          <div class="row-between">
+            <div>
+              <strong style="font-size:14px;">Telefon &amp; Tailscale Uzaktan Erişim Adresleri</strong>
+              <div class="dim" style="margin-top:2px;">Ev dışından Tailscale ile bağlanırken <code class="mono">192.168.x.x</code> değil, <code class="mono">100.x.y.z</code> Tailscale IP adresini kullanın.</div>
+            </div>
+            <button type="button" id="fix-remote-btn" class="btn btn-sm btn-primary">Tailscale &amp; Güvenlik Duvarı İzinlerini Aç</button>
+          </div>
+          <div id="remote-access-urls" class="grid-2" style="gap:10px;"></div>
         </div>
 
         <div id="services-grid" class="grid-2"></div>
@@ -1994,7 +2314,53 @@ function renderLauncherHtml() {
       }
     };
 
+    let lastNetworkInfo = { tailscaleIps: [], lanIps: [], allIps: [] };
+
+    function serviceUrl(port, hostOverride) {
+      const rawHost = hostOverride || (typeof window !== 'undefined' && window.location?.hostname) || '127.0.0.1';
+      const h = rawHost.includes(':') && !rawHost.startsWith('[') ? '[' + rawHost + ']' : rawHost;
+      return 'http://' + h + ':' + port;
+    }
+
+    function updateQuickHostLinks() {
+      const qlSc = document.getElementById('ql-sidecar');
+      const qlSt = document.getElementById('ql-st');
+      if (qlSc) qlSc.href = serviceUrl(3847);
+      if (qlSt) qlSt.href = serviceUrl(8000);
+    }
+
+    function renderRemoteAccessCard() {
+      const box = document.getElementById('remote-access-urls');
+      if (!box) return;
+      const tsIps = lastNetworkInfo.tailscaleIps || [];
+      const lanIps = lastNetworkInfo.lanIps || [];
+      const mkBox = (title, ip, hint) => {
+        if (!ip) {
+          return '<div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);">' +
+            '<div class="muted" style="font-weight:600;">' + esc(title) + '</div>' +
+            '<div class="dim" style="margin-top:4px;">' + esc(hint) + '</div></div>';
+        }
+        const stUrl = serviceUrl(8000, ip);
+        const vaultUrl = serviceUrl(3847, ip) + '/vault';
+        return '<div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);display:flex;flex-direction:column;gap:5px;">' +
+          '<div class="row-between"><strong style="font-size:12.5px;">' + esc(title) + '</strong><span class="mono ok-txt" style="font-size:11.5px;">' + esc(ip) + '</span></div>' +
+          '<div class="mono" style="font-size:11.5px;">ST: <a href="' + stUrl + '" target="_blank" style="color:var(--accent);">' + esc(stUrl) + '</a></div>' +
+          '<div class="mono" style="font-size:11.5px;">Lore &amp; Kasa: <a href="' + vaultUrl + '" target="_blank" style="color:var(--accent);">' + esc(vaultUrl) + '</a></div>' +
+          '<div class="row-between" style="margin-top:2px;"><span class="dim">' + esc(hint) + '</span>' +
+          '<button type="button" class="btn btn-sm btn-copy-remote" data-copy-url="' + esc(stUrl) + '">ST Linkini Kopyala</button></div>' +
+        '</div>';
+      };
+      box.innerHTML =
+        mkBox('Tailscale (Ev Dışı / Mobil Veri)', tsIps[0] || '', tsIps.length ? 'Tailscale aktifken her yerden bu adresi açın.' : 'PC üzerinde Tailscale bağlı değil veya IP bulunamadı.') +
+        mkBox('Ev Wi-Fi (Aynı Modem)', lanIps[0] || '', lanIps.length ? 'Sadece aynı Wi-Fi ağındayken kullanın.' : 'Yerel Wi-Fi/Ethernet IP bulunamadı.');
+      box.querySelectorAll('.btn-copy-remote').forEach((btn) => {
+        btn.addEventListener('click', () => copyTextReliable(btn.getAttribute('data-copy-url') || '', 'Adres kopyalandı.'));
+      });
+    }
+
     function renderServices() {
+      updateQuickHostLinks();
+      renderRemoteAccessCard();
       const grid = document.getElementById('services-grid');
       const mini = document.getElementById('sidebar-mini-list');
       const items = Object.values(lastServices);
@@ -2034,9 +2400,9 @@ function renderLauncherHtml() {
               '<button type="button" class="btn btn-sm" onclick="svcCmd(\\'' + s.id + '\\',\\'restart\\')">Yenile</button>' +
               '<button type="button" class="btn btn-sm" onclick="selectLog(\\'' + s.id + '\\')">Log</button>' +
             '</div>' +
-            (s.id === 'sillytavern' && active ? '<a class="btn btn-sm" href="http://127.0.0.1:8000" target="_blank">ST Aç</a>' : '') +
-            (s.id === 'sidecar' && active ? '<a class="btn btn-sm" href="http://127.0.0.1:3847" target="_blank">Kasa Aç</a>' : '') +
-            (s.id === 'comfyui' && active ? '<a class="btn btn-sm" href="http://127.0.0.1:8188" target="_blank">Comfy Aç</a>' : '') +
+            (s.id === 'sillytavern' && active ? '<a class="btn btn-sm" href="' + serviceUrl(8000) + '" target="_blank">ST Aç</a>' : '') +
+            (s.id === 'sidecar' && active ? '<a class="btn btn-sm" href="' + serviceUrl(3847) + '" target="_blank">Kasa Aç</a>' : '') +
+            (s.id === 'comfyui' && active ? '<a class="btn btn-sm" href="' + serviceUrl(8188) + '" target="_blank">Comfy Aç</a>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -2110,9 +2476,20 @@ function renderLauncherHtml() {
       try {
         const data = await api('/api/process/status');
         lastServices = data.services || {};
+        if (data.networkInfo) lastNetworkInfo = data.networkInfo;
         renderServices();
       } catch {}
     }
+
+    document.getElementById('fix-remote-btn')?.addEventListener('click', async () => {
+      try {
+        notify('SillyTavern config.yaml ve Windows Güvenlik Duvarı (Public/Any · 3847, 3848, 8000) ayarlanıyor...', 'ok');
+        const res = await api('/api/fix/remote-access', 'POST', {});
+        notify(res.message || 'Tailscale ve telefon erişim izinleri uygulandı.', res.ok ? 'ok' : 'warn');
+        await refreshProcessStatus();
+        await loadDiagnostics();
+      } catch (e) { notify(e.message, 'err'); }
+    });
 
     function updateDiagSummaryBar(diagData) {
       const checks = (diagData && diagData.checks) || [];
@@ -2159,6 +2536,9 @@ function renderLauncherHtml() {
         if (item.fixAction === 'patch_st') {
           await api('/api/fix/patch-st', 'POST', {});
           notify('SillyTavern eklentisi ve settings.json hasarsız yamalandı.', 'ok');
+        } else if (item.fixAction === 'fix_remote_access') {
+          const res = await api('/api/fix/remote-access', 'POST', {});
+          notify(res.message || 'Tailscale & Telefon erişimi ayarlandı.', res.ok ? 'ok' : 'warn');
         } else if (item.fixAction === 'sync_comfy_models') {
           await api('/api/fix/sync-comfy-model', 'POST', item.fixPayload || {});
           notify('ComfyUI model adları Sidecar ayarına eşitlendi.', 'ok');
@@ -2927,7 +3307,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === '/api/process/status' && req.method === 'GET') {
-      sendJson(res, 200, { services: await getServicesOverview() });
+      sendJson(res, 200, { services: await getServicesOverview(), networkInfo: await getNetworkInfoWithTailscaleCli() });
       return;
     }
 
@@ -2998,6 +3378,13 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/api/fix/patch-st' && req.method === 'POST') {
       const cfg = readLauncherConfig();
       const result = patchSillyTavern(cfg.sillyTavernDir);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/fix/remote-access' && req.method === 'POST') {
+      const cfg = readLauncherConfig();
+      const result = await fixRemoteAccessAll(cfg);
       sendJson(res, 200, result);
       return;
     }

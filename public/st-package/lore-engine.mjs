@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge & SillyTavern World Info Engine (v7.1.0)
+ * Webtoon RPG Studio — Sidecar Lore Forge & SillyTavern World Info Engine (v7.2.0)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output Lore Bible generation, SillyTavern worlds/*.json
  * compilation, settings.json globalSelect activation, and trigger simulation.
@@ -351,7 +351,8 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
   const logicNum = Number(raw.selectiveLogic);
   const selectiveLogic = Number.isFinite(logicNum) && logicNum >= 0 && logicNum <= 3 ? Math.floor(logicNum) : 0;
   const roleNum = Number(raw.role);
-  const role = Number.isFinite(roleNum) && roleNum >= 0 && roleNum <= 2 ? Math.floor(roleNum) : 0;
+  const parsedRole = Number.isFinite(roleNum) && roleNum >= 0 && roleNum <= 2 ? Math.floor(roleNum) : 0;
+  const role = position === 4 ? parsedRole : (raw.role === null || raw.role === undefined ? null : parsedRole);
   const constant = Boolean(raw.constant);
 
   return {
@@ -362,23 +363,31 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
     content: String(raw.content || '').trim(),
     constant,
     vectorized: Boolean(raw.vectorized),
-    selective: raw.selective !== undefined ? Boolean(raw.selective) : keysecondary.length > 0,
+    selective: raw.selective !== undefined ? Boolean(raw.selective) : true,
     selectiveLogic,
     addMemo: raw.addMemo !== undefined ? Boolean(raw.addMemo) : true,
     order: Number.isFinite(Number(raw.order)) ? Math.max(0, Math.min(10000, Math.floor(Number(raw.order)))) : 100,
     position,
     disable: Boolean(raw.disable),
+    ignoreBudget: Boolean(raw.ignoreBudget),
     excludeRecursion: Boolean(raw.excludeRecursion),
     preventRecursion: Boolean(raw.preventRecursion),
+    matchPersonaDescription: Boolean(raw.matchPersonaDescription),
+    matchCharacterDescription: Boolean(raw.matchCharacterDescription),
+    matchCharacterPersonality: Boolean(raw.matchCharacterPersonality),
+    matchCharacterDepthPrompt: Boolean(raw.matchCharacterDepthPrompt),
+    matchScenario: Boolean(raw.matchScenario),
+    matchCreatorNotes: Boolean(raw.matchCreatorNotes),
     delayUntilRecursion: Boolean(raw.delayUntilRecursion),
     probability: Number.isFinite(Number(raw.probability)) ? Math.max(0, Math.min(100, Math.floor(Number(raw.probability)))) : 100,
     useProbability: raw.useProbability !== undefined ? Boolean(raw.useProbability) : true,
     depth: Number.isFinite(Number(raw.depth)) ? Math.max(0, Math.min(999, Math.floor(Number(raw.depth)))) : 4,
+    outletName: String(raw.outletName || '').trim(),
     group: String(raw.group || '').trim(),
     groupOverride: Boolean(raw.groupOverride),
     groupWeight: Number.isFinite(Number(raw.groupWeight)) ? Math.max(1, Math.floor(Number(raw.groupWeight))) : 100,
-    scanDepth: raw.scanDepth === null || raw.scanDepth === undefined || raw.scanDepth === '' ? null : Math.max(0, Math.floor(Number(raw.scanDepth))),
-    caseSensitive: typeof raw.caseSensitive === 'boolean' ? raw.caseSensitive : false,
+    scanDepth: raw.scanDepth === null || raw.scanDepth === undefined || String(raw.scanDepth).trim() === '' ? null : Math.max(0, Math.floor(Number(raw.scanDepth))),
+    caseSensitive: typeof raw.caseSensitive === 'boolean' ? raw.caseSensitive : null,
     matchWholeWords: typeof raw.matchWholeWords === 'boolean' ? raw.matchWholeWords : false,
     useGroupScoring: typeof raw.useGroupScoring === 'boolean' ? raw.useGroupScoring : null,
     automationId: String(raw.automationId || '').trim(),
@@ -386,6 +395,7 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
     sticky: Number.isFinite(Number(raw.sticky)) ? Math.max(0, Math.min(99, Math.floor(Number(raw.sticky)))) : (constant ? 0 : 3),
     cooldown: Number.isFinite(Number(raw.cooldown)) ? Math.max(0, Math.min(99, Math.floor(Number(raw.cooldown)))) : 0,
     delay: Number.isFinite(Number(raw.delay)) ? Math.max(0, Math.min(999, Math.floor(Number(raw.delay)))) : 0,
+    triggers: Array.isArray(raw.triggers) ? raw.triggers.map((t) => String(t)) : [],
     displayIndex: Number.isFinite(Number(raw.displayIndex)) ? Math.max(0, Math.floor(Number(raw.displayIndex))) : uid,
   };
 }
@@ -444,23 +454,19 @@ export function buildCompilePartToWorldInfoMessages({
         'Sen bir SillyTavern World Info (Lorebook) Mimarısın.',
         'Görevin: Verilen uzun Türkçe Lore bölümünü, HİÇBİR BİLGİ VE DETAY KAYBETMEDEN SillyTavern World Info JSON girdilerine (entries) ayırmaktır.',
         '',
-        'SILLYTAVERN WORLD INFO MEKANİK KURALLARI:',
-        '1. **Bilgi Kaybı Yasak:** Verilen metindeki tüm karakterler, yerler, fraksiyonlar, yasalar, fiyatlar, psikolojik travmalar, kıyafetler ve sırlar ilgili girdilerin `content` alanında tam ve yoğun biçimde korunmalıdır.',
-        '2. **Akıllı Bölme:** Metni 3 ile 7 arasında mantıksal, tematik girdiye böl (ör. her önemli karakter, her fraksiyon, her mekan veya sistem kuralı ayrı bir girdi olsun).',
-        '3. **Sabit (constant) vs Tetiklemeli:** Yalnızca her turda LLM bağlamında kesinlikle bulunması gereken çekirdek anayasa / RP kuralları / evrenin en temel kuralı için `constant: true` kullan (en fazla 1-2 kısa sabit girdi). Diğer tüm karakter, mekan, fraksiyon, tarih, ekonomi, dövüş ve sır girdileri `constant: false` olmalı!',
-        '4. **Türkçe Kök Anahtar Kelimeler (`key`):** Türkçe eklemeli bir dildir. `key` dizisine mutlaka ek almamış KÖK kelimeler, özel isimler, unvanlar ve yaygın eşanlamlılar koy (ör. `"prensesin"` yerine `"prenses"`, `"kılıçla"` yerine `"kılıç"`). En az 4–10 güçlü tetikleyici anahtar kelime yaz.',
-        '5. **İkincil Anahtarlar (`keysecondary` & `selectiveLogic`):** Yalnızca genel kelimelerle çakışabilecek dar konularda ikincil anahtar kullan (`selective: true`, `selectiveLogic: 0` = AND ANY); aksi halde `keysecondary: []`, `selective: false` bırak.',
-        '6. **Enjeksiyon Pozisyonu (`position`) & Öncelik (`order`):**',
-        '   - `0` = Before Char (Evren yasaları, kozmoloji, temel atmosfer; order: 700–900)',
-        '   - `1` = After Char (Karakterler, NPC profilleri, mekanlar, fraksiyonlar, ekonomi, büyü, dövüş; order: 200–650)',
-        '   - `4` = At Depth (`depth: 2`, `role: 0` System — Hardcore RP Oyun Yöneticisi Anayasası ve oyuncu özerkliği kuralları; order: 950–1000)',
-        '7. **Özyineleme (Recursion) ve Sticky:**',
-        '   - Ana karakterler ve ana mekanlar: `sticky: 4` veya `5`, `excludeRecursion: false`, `preventRecursion: false`.',
-        '   - Dar alt detaylar / sırlar / ekonomi tabloları: `sticky: 2`, `preventRecursion: true`.',
-        '   - `matchWholeWords: false`, `caseSensitive: false` (Türkçe ek uyumu için kritik!).',
+        'SILLYTAVERN WORLD INFO V3 MEKANİK KURALLARI:',
+        '1. **Bilgi Kaybı Yasak:** Verilen metindeki tüm karakterler, yerler, fraksiyonlar, yasalar, fiyatlar, psikolojik travmalar, kıyafetler, mikro-tepkiler, saatli bombalar ve sırlar ilgili girdilerin `content` alanında `[KATEGORİ BAŞLIĞI]` biçiminde düzenli ve eksiksiz korunmalıdır.',
+        '2. **Akıllı Tematik Bölme:** Metni 2 ile 6 arasında yoğun, temiz, yüksek sinyalli girdiye böl (ör. NPC dosyalarını ikili gruplar halinde, Coğrafya/Ekonomi/Tarih/Kültür/Tabuları ayrı tematik girdiler halinde tut).',
+        '3. **Sabit (`constant: true`) vs Tetiklemeli (`constant: false`):** Yalnızca her turda aktif kalması gereken açılış saatli bombaları, 6 aşamalı güven eşiği / mikro-tepkiler ve yaşayan dünya takvimi için `constant: true` + `comment` başına `[SABİT]` etiketi koy (`order: 10..20`). Diğer tüm biyoloji, psikoloji, büyü, envanter, NPC, tarih, coğrafya, ekonomi ve kültür girdileri `constant: false` (`order: 50..90`) olmalı!',
+        '4. **Zengin Türkçe Kök Anahtar Kelimeler (`key`):** Türkçe eklemeli bir dildir. `key` dizisine mutlaka ek almamış 6–15 adet KÖK kelime, özel isim, unvan ve gündelik tetikleyici koy (ör. `"saç"`, `"yara"`, `"kılıç"`, `"hançer"`, `"vergi"`, `"atasözü"` + özel isimler). `matchWholeWords: false`, `caseSensitive: null`.',
+        '5. **İkincil Anahtarlar & Seçici Mantık:** Çoğu tematik girdi için `keysecondary: []`, `selective: true`, `selectiveLogic: 0` bırak; dar konularda ikincil anahtar ekle.',
+        '6. **Enjeksiyon Pozisyonu (`position`) & Rol (`role`):**',
+        '   - `position: 1` (After Char) çoğu dünya, karakter, NPC, kültür, ekonomi girdisi için en ideal konumdur (`role: null`).',
+        '   - `position: 4` (At Depth, `depth: 2`, `role: 0` System) yalnızca Hardcore GM anayasası / oyuncu özerkliği gibi sistem kuralları için kullanılır.',
+        '7. **Özyineleme (Recursion) ve Sticky:** Ana karakterler, NPC grupları ve fraksiyonlarda `excludeRecursion: false`, `preventRecursion: false` bırak ki ilgili girdiler zincirleme tetiklensin; `sticky: 0` veya `3`.',
         '',
         'ÇIKTI FORMATI: YALNIZCA geçerli bir JSON nesnesi döndür, markdown kod bloğu dışında açıklama yazma:',
-        '{"entries":[{"comment":"Başlık","content":"Tam detaylı Türkçe lore metni","key":["kök1","özel isim"],"keysecondary":[],"constant":false,"selective":false,"selectiveLogic":0,"position":1,"order":400,"depth":4,"role":0,"sticky":3,"cooldown":0,"delay":0,"excludeRecursion":false,"preventRecursion":false,"probability":100,"group":"kategori"}]}',
+        '{"entries":[{"comment":"KISIM II: Başlık","content":"[BAŞLIK]\\nTam detaylı Türkçe lore metni","key":["kök1","özel isim","kök2"],"keysecondary":[],"constant":false,"selective":true,"selectiveLogic":0,"position":1,"order":60,"depth":4,"role":null,"sticky":0,"cooldown":0,"delay":0,"excludeRecursion":false,"preventRecursion":false,"matchWholeWords":false,"probability":100,"group":""}]}',
       ].join('\n'),
     },
     {

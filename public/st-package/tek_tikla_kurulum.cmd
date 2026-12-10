@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
+title Webtoon RPG Orkestrator v7.2.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
 
 set "SRC_DIR=%~dp0"
 if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
@@ -37,7 +37,7 @@ set "BACKUP_DIR=%ST_ROOT%\_yedek_%TS%"
 
 echo.
 echo ============================================================
-echo   Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
+echo   Webtoon RPG Orkestrator v7.2.0 (Krea 2 + Lore Studiyo) - Tek Tikla Kurulum
 echo ============================================================
 echo Kaynak Klasor : "%SRC_DIR%"
 echo Hedef Klasor  : "%ST_ROOT%"
@@ -110,10 +110,12 @@ if errorlevel 1 (
   node "%ST_ROOT%\sidecar\merge-st-settings.mjs" --stRoot "%ST_ROOT%" --srcDir "%SRC_DIR%" --backupDir "%BACKUP_DIR%"
 )
 
-netsh advfirewall firewall show rule name="Webtoon RPG Sidecar 3847" >nul 2>&1
-if errorlevel 1 (
-  netsh advfirewall firewall add rule name="Webtoon RPG Sidecar 3847" dir=in action=allow protocol=TCP localport=3847 profile=private >nul 2>&1
-)
+netsh advfirewall firewall delete rule name="Webtoon RPG Sidecar 3847" >nul 2>&1
+netsh advfirewall firewall add rule name="Webtoon RPG Sidecar 3847" dir=in action=allow protocol=TCP localport=3847 profile=any >nul 2>&1
+netsh advfirewall firewall delete rule name="Webtoon RPG Launcher 3848" >nul 2>&1
+netsh advfirewall firewall add rule name="Webtoon RPG Launcher 3848" dir=in action=allow protocol=TCP localport=3848 profile=any >nul 2>&1
+netsh advfirewall firewall delete rule name="Webtoon RPG SillyTavern 8000" >nul 2>&1
+netsh advfirewall firewall add rule name="Webtoon RPG SillyTavern 8000" dir=in action=allow protocol=TCP localport=8000 profile=any >nul 2>&1
 
 echo.
 echo ============================================================

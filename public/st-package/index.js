@@ -9,11 +9,32 @@ import {
 const EXT_ID = 'rp_state_injector';
 const SNAP_KEY = 'rp_state';
 const PROMPT_TAG = 'RP_CURRENT_STATE_INJECT';
+const SIDECAR_URL_STORAGE_KEY = 'webtoon_rpg_sidecar_url';
 
-function resolveSidecarUrl() {
+function readUrlParamSidecar() {
   try {
+    if (typeof window === 'undefined' || !window.location?.search) return '';
+    const params = new URLSearchParams(window.location.search);
+    const val = String(params.get('sidecar') || '').trim().replace(/\/+$/, '');
+    if (!val) return '';
+    if (val === 'reset' || val === 'auto') {
+      window.localStorage?.removeItem(SIDECAR_URL_STORAGE_KEY);
+      return '';
+    }
+    if (/^https?:\/\/[^/\s]+/i.test(val)) {
+      window.localStorage?.setItem(SIDECAR_URL_STORAGE_KEY, val);
+      return val;
+    }
+  } catch {}
+  return '';
+}
+
+function getSidecarUrl() {
+  try {
+    const fromParam = readUrlParamSidecar();
+    if (fromParam) return fromParam;
     const custom = typeof window !== 'undefined' && window.localStorage
-      ? String(window.localStorage.getItem('webtoon_rpg_sidecar_url') || '').trim().replace(/\/+$/, '')
+      ? String(window.localStorage.getItem(SIDECAR_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '')
       : '';
     if (custom) return custom;
     const host = (typeof window !== 'undefined' && window.location?.hostname)
@@ -26,15 +47,48 @@ function resolveSidecarUrl() {
   }
 }
 
-const SIDECAR_URL = resolveSidecarUrl();
-
 const inFlightMessages = new Set();
-let sidecarVersion = '7.1.0';
+const activeJobWatchers = new Map();
+const appliedJobIds = new Set();
+let sidecarVersion = '7.2.0';
+let sidecarReachable = false;
+let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
 let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
 let lastKnownLoreActivationRev = null;
 let lastLoreCheckAt = 0;
+
+// Mobile / background resilience state
+let stGenerationActive = false;
+let stGenerationStartedAt = 0;
+let stStreamLastTokenAt = 0;
+let currentLocalBadge = null; // { source, text, tone, actionLabel, onAction }
+let currentSidecarBadge = null; // { text, tone }
+let statusMonitorTimer = null;
+let statusPollInFlight = false;
+let reconcileInFlight = false;
+let wakeLockSentinel = null;
+
+function simpleTextHash(str) {
+  const s = String(str || '').trim();
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${s.length}_${(h >>> 0).toString(16)}`;
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function getContextSafe() {
   if (typeof SillyTavern !== 'undefined' && typeof SillyTavern.getContext === 'function') {
@@ -116,42 +170,248 @@ function getPrecedingUserMessage(chat, targetIndex) {
   return '';
 }
 
-function showStatusBadge(text) {
+function ensureMobileBadgeStyles() {
+  if (typeof document === 'undefined' || document.getElementById('wrpg-mobile-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'wrpg-mobile-styles';
+  style.textContent = `
+    @keyframes wrpgPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.55; }
+    }
+    #rp-injector-status-badge {
+      position: fixed;
+      top: calc(env(safe-area-inset-top, 0px) + 50px);
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: calc(100vw - 24px);
+      min-width: 200px;
+      background: rgba(11, 14, 20, 0.96);
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      padding: 8px 14px;
+      border-radius: 10px;
+      z-index: 2147483000;
+      font-size: 13px;
+      line-height: 1.35;
+      font-family: system-ui, -apple-system, sans-serif;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+      word-break: break-word;
+    }
+    #rp-injector-status-badge .wrpg-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: #38bdf8;
+      flex-shrink: 0;
+      animation: wrpgPulse 1.2s ease-in-out infinite;
+    }
+    #rp-injector-status-badge.warn { border-color: rgba(251, 191, 36, 0.65); }
+    #rp-injector-status-badge.warn .wrpg-dot { background: #fbbf24; }
+    #rp-injector-status-badge.ok { border-color: rgba(52, 211, 153, 0.65); }
+    #rp-injector-status-badge.ok .wrpg-dot { background: #34d399; animation: none; }
+    #rp-injector-status-badge .wrpg-action {
+      background: #0284c7;
+      color: #fff;
+      border: 1px solid #38bdf8;
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+  `;
+  document.head?.appendChild(style);
+}
+
+function renderBadgeNow() {
+  if (typeof document === 'undefined') return;
+  const active = currentLocalBadge || currentSidecarBadge;
   const id = 'rp-injector-status-badge';
   let el = document.getElementById(id);
+  if (!active || !active.text) {
+    if (el) el.remove();
+    return;
+  }
+  ensureMobileBadgeStyles();
   if (!el) {
     el = document.createElement('div');
     el.id = id;
-    el.style.cssText =
-      'position:fixed;bottom:76px;right:24px;background:rgba(11,14,20,0.96);color:#f1f5f9;border:1px solid rgba(14,165,233,0.45);padding:9px 14px;border-radius:8px;z-index:9999;font-size:13px;font-family:sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.5);';
     document.body.appendChild(el);
   }
-  el.textContent = text;
+  el.className = active.tone ? active.tone : '';
+  el.innerHTML = '';
+
+  const dot = document.createElement('span');
+  dot.className = 'wrpg-dot';
+  el.appendChild(dot);
+
+  const txt = document.createElement('span');
+  txt.textContent = active.text;
+  txt.style.flex = '1';
+  el.appendChild(txt);
+
+  if (active.actionLabel && typeof active.onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wrpg-action';
+    btn.textContent = active.actionLabel;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      active.onAction();
+    });
+    el.appendChild(btn);
+  }
 }
 
-function hideStatusBadge() {
-  const el = document.getElementById('rp-injector-status-badge');
-  if (el) el.remove();
-}
-
-function startStatusPolling() {
-  let stopped = false;
-  const tick = async () => {
-    if (stopped) return;
-    try {
-      const res = await fetch(`${SIDECAR_URL}/v1/status`);
-      if (res.ok) {
-        const st = await res.json();
-        if (!stopped && st?.phase && st.phase !== 'idle' && st.stepLabel) {
-          const prog = st.totalSteps > 0 ? ` (${st.currentStep}/${st.totalSteps})` : '';
-          showStatusBadge(`${st.stepLabel}${prog}`);
-        }
-      }
-    } catch {}
-    if (!stopped) setTimeout(tick, 800);
+function showStatusBadge(text, opts = {}) {
+  currentLocalBadge = {
+    source: opts.source || 'local',
+    text: String(text || ''),
+    tone: opts.tone || '',
+    actionLabel: opts.actionLabel || '',
+    onAction: opts.onAction || null,
   };
-  setTimeout(tick, 500);
-  return () => { stopped = true; };
+  renderBadgeNow();
+}
+
+function hideStatusBadge(sourceFilter = null) {
+  if (sourceFilter && currentLocalBadge && currentLocalBadge.source !== sourceFilter) {
+    return;
+  }
+  currentLocalBadge = null;
+  renderBadgeNow();
+}
+
+async function requestScreenWakeLock() {
+  try {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    if (!navigator?.wakeLock?.request) return;
+    if (wakeLockSentinel && !wakeLockSentinel.released) return;
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeLockSentinel.addEventListener('release', () => {
+      wakeLockSentinel = null;
+    });
+  } catch {}
+}
+
+async function releaseScreenWakeLockIfIdle() {
+  if (stGenerationActive || currentSidecarBadge || activeJobWatchers.size > 0 || inFlightMessages.size > 0) return;
+  try {
+    if (wakeLockSentinel && !wakeLockSentinel.released) {
+      await wakeLockSentinel.release();
+    }
+  } catch {}
+  wakeLockSentinel = null;
+}
+
+function isSillyTavernStopButtonVisible() {
+  try {
+    const el = document.getElementById('mes_stop');
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden' && el.offsetParent !== null;
+  } catch {
+    return false;
+  }
+}
+
+function checkStalledGeneration() {
+  if (!stGenerationActive) return;
+  const elapsedSinceToken = Date.now() - (stStreamLastTokenAt || stGenerationStartedAt || Date.now());
+  const stopVisible = isSillyTavernStopButtonVisible();
+  if (!stopVisible && elapsedSinceToken > 8000) {
+    // ST already finished silently while backgrounded
+    stGenerationActive = false;
+    if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
+    releaseScreenWakeLockIfIdle();
+    return;
+  }
+  if (stopVisible && elapsedSinceToken > 20000) {
+    showStatusBadge('Hikaye akışı arka planda duraklamış görünüyor', {
+      source: 'llm',
+      tone: 'warn',
+      actionLabel: 'Durdur & Kurtar',
+      onAction: () => {
+        try {
+          document.getElementById('mes_stop')?.click();
+        } catch {}
+        stGenerationActive = false;
+        hideStatusBadge('llm');
+        setTimeout(() => reconcilePendingJobs(), 900);
+      },
+    });
+  }
+}
+
+async function pollSidecarStatusOnce() {
+  if (statusPollInFlight) return;
+  statusPollInFlight = true;
+  try {
+    const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/status`, {}, 3500);
+    if (!res.ok) return;
+    sidecarReachable = true;
+    const st = await res.json();
+    if (st?.phase && st.phase !== 'idle' && st.stepLabel) {
+      const prog = st.totalSteps > 0 ? ` (${st.currentStep}/${st.totalSteps})` : '';
+      currentSidecarBadge = {
+        text: `${st.stepLabel}${prog}`,
+        tone: '',
+      };
+      requestScreenWakeLock();
+    } else {
+      currentSidecarBadge = null;
+      releaseScreenWakeLockIfIdle();
+    }
+    renderBadgeNow();
+  } catch {
+    // Ignore transient network failures when phone switches networks or sleeps
+  } finally {
+    statusPollInFlight = false;
+  }
+}
+
+function scheduleNextGlobalPoll(delayOverrideMs = null) {
+  if (statusMonitorTimer) {
+    clearTimeout(statusMonitorTimer);
+    statusMonitorTimer = null;
+  }
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const isActive = stGenerationActive || Boolean(currentSidecarBadge) || activeJobWatchers.size > 0 || inFlightMessages.size > 0;
+  const delay = delayOverrideMs !== null ? delayOverrideMs : (isActive ? 900 : 4000);
+  statusMonitorTimer = setTimeout(async () => {
+    await pollSidecarStatusOnce();
+    checkStalledGeneration();
+    scheduleNextGlobalPoll();
+  }, delay);
+}
+
+function startGlobalStatusMonitor() {
+  scheduleNextGlobalPoll(250);
+}
+
+function showConnectionHintIfRemote(errMsg = '') {
+  if (sidecarConnectWarned) return;
+  const host = typeof window !== 'undefined' ? (window.location?.hostname || '') : '';
+  const isLocal = /^(127\.0\.0\.1|localhost|::1)$/i.test(host);
+  if (!host || isLocal) return;
+  sidecarConnectWarned = true;
+  const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const sidecarUrl = getSidecarUrl();
+  const msg = isHttps && sidecarUrl.startsWith('http://')
+    ? `Tarayıcı HTTPS üzerinden HTTP Sidecar (${sidecarUrl}) bağlantısını engelliyor olabilir. SillyTavern'ı http://${host}:8000 olarak açın.`
+    : `Telefondan Sidecar (${sidecarUrl}) erişilemedi${errMsg ? `: ${errMsg}` : ''}. PC'de Güvenlik Duvarı (3847/3848/8000 · Public/Any profili) ve WebtoonRPG_Launcher açık olmalı. Farklı adres için /sidecar komutunu kullanabilirsiniz.`;
+  if (typeof window.toastr?.warning === 'function') {
+    window.toastr.warning(msg, 'Webtoon RPG Uzaktan Bağlantı', { timeOut: 14000 });
+  }
 }
 
 function escapeHtml(str) {
@@ -164,11 +424,12 @@ function escapeHtml(str) {
 
 function toggleVaultDrawer(forceOpen) {
   const existing = document.getElementById('rp-vault-drawer');
+  const sidecarUrl = getSidecarUrl();
   if (existing) {
     if (forceOpen === true) {
       existing.style.display = 'flex';
       const frame = existing.querySelector('iframe');
-      if (frame) frame.src = `${SIDECAR_URL}/vault?t=${Date.now()}`;
+      if (frame) frame.src = `${sidecarUrl}/vault?t=${Date.now()}`;
       return;
     }
     existing.remove();
@@ -178,19 +439,46 @@ function toggleVaultDrawer(forceOpen) {
   const drawer = document.createElement('div');
   drawer.id = 'rp-vault-drawer';
   drawer.style.cssText =
-    'position:fixed;top:0;right:0;width:min(94vw,640px);height:100vh;background:#0b0e14;border-left:1px solid #1e293b;z-index:10000;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,0.6);';
+    'position:fixed;top:0;right:0;width:min(96vw,680px);height:100dvh;background:#0b0e14;border-left:1px solid #1e293b;z-index:2147482000;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,0.6);';
   drawer.innerHTML =
     '<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #1e293b;background:#111620;color:#f1f5f9;font-family:sans-serif;font-size:13px;">' +
       '<strong>Canlı Vücut &amp; Gardırop Kasası (Sidecar :3847)</strong>' +
       '<div style="display:flex;gap:8px;align-items:center;">' +
-        `<a href="${SIDECAR_URL}/vault" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;font-size:12px;text-decoration:none;">Yeni Sekmede Aç</a>` +
+        `<a href="${sidecarUrl}/vault" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;font-size:12px;text-decoration:none;">Yeni Sekmede Aç</a>` +
         '<button type="button" id="rp-vault-close" style="background:#1e293b;color:#f1f5f9;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;">Kapat</button>' +
       '</div>' +
     '</div>' +
-    `<iframe src="${SIDECAR_URL}/vault" style="border:none;width:100%;flex:1;background:#0b0e14;"></iframe>`;
+    `<iframe src="${sidecarUrl}/vault" style="border:none;width:100%;flex:1;background:#0b0e14;"></iframe>`;
 
   document.body.appendChild(drawer);
   document.getElementById('rp-vault-close')?.addEventListener('click', () => drawer.remove());
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function fetchJobImagesAsBase64(imagesMeta) {
+  const out = [];
+  const sidecarUrl = getSidecarUrl();
+  for (const meta of (imagesMeta || [])) {
+    if (!meta?.urlPath) continue;
+    const url = meta.urlPath.startsWith('http') ? meta.urlPath : `${sidecarUrl}${meta.urlPath}`;
+    const res = await fetchWithTimeout(url, {}, 15000);
+    if (!res.ok) throw new Error(`Arka plan görseli indirilemedi (${res.status})`);
+    const buf = await res.arrayBuffer();
+    out.push({
+      ...meta,
+      base64: arrayBufferToBase64(buf),
+    });
+  }
+  return out;
 }
 
 async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex) {
@@ -265,7 +553,6 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
     await latestCtx.saveMetadata();
   }
 
-  // Pre-warm next turn's prompt injection right after snapshot persistence
   await syncContextInjection({ force: true });
 }
 
@@ -278,17 +565,14 @@ async function syncHistoryToSidecar(beforeIndex = null) {
     allowMetadataFallback: !hasExplicitBound,
   });
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    await fetch(`${SIDECAR_URL}/v1/turn/sync-history`, {
+    await fetchWithTimeout(`${getSidecarUrl()}/v1/turn/sync-history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
       body: JSON.stringify({
         chatId: getChatId(ctx),
         snapshot: latestSnap
       })
-    }).finally(() => clearTimeout(timer));
+    }, 3000);
   } catch {}
 }
 
@@ -306,7 +590,6 @@ async function syncContextInjection(opts = {}) {
   const userName = ctx.name1 || 'Player';
   const userPersona = getUserPersonaContext(ctx);
 
-  // Deduplicate rapid back-to-back syncs (e.g., GENERATION_STARTED + GENERATE_BEFORE_COMBINE_PROMPTS)
   const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}`;
   const now = Date.now();
   if (!opts.force && syncKey === lastSyncedContextKey && now - lastSyncedContextAt < 800) {
@@ -315,19 +598,16 @@ async function syncContextInjection(opts = {}) {
 
   const seq = ++contextSyncSeq;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const res = await fetch(`${SIDECAR_URL}/v1/context-block`, {
+    const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/context-block`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
       body: JSON.stringify({
         chatId,
         prevSnapshot: prevSnap,
         userName,
         userPersona
       })
-    }).finally(() => clearTimeout(timer));
+    }, 2500);
     if (!res.ok || seq !== contextSyncSeq) return;
     const data = await res.json();
     if (seq !== contextSyncSeq) return;
@@ -341,8 +621,212 @@ async function syncContextInjection(opts = {}) {
     );
     lastSyncedContextKey = syncKey;
     lastSyncedContextAt = Date.now();
+  } catch {}
+}
+
+function findTargetMessageForJob(chat, job) {
+  if (!Array.isArray(chat)) return -1;
+  if (job.messageId !== null && job.messageId !== undefined) {
+    const idx = Number(job.messageId);
+    if (idx >= 0 && idx < chat.length && chat[idx] && !chat[idx].is_user && !chat[idx].is_system) {
+      if (!job.messageHash || simpleTextHash(chat[idx].mes) === job.messageHash) {
+        return idx;
+      }
+    }
+  }
+  if (job.messageHash) {
+    for (let i = chat.length - 1; i >= 0; i--) {
+      const m = chat[i];
+      if (m && !m.is_user && !m.is_system && simpleTextHash(m.mes) === job.messageHash) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+async function applyCompletedJobToChat(job, { showRecoveryToast = false } = {}) {
+  if (!job || job.status !== 'completed' || job.appliedToChat || appliedJobIds.has(job.id)) return false;
+  const ctx = getContextSafe();
+  if (!ctx || !Array.isArray(ctx.chat)) return false;
+  if (job.chatId && job.chatId !== getChatId(ctx)) return false;
+
+  appliedJobIds.add(job.id);
+  const resObj = job.result || {};
+  const imgs = await fetchJobImagesAsBase64(resObj.imagesMeta || []);
+
+  let targetIdx = -1;
+  if (job.type === 'director_start') {
+    const openingText = resObj.openingText || 'Hikaye başlıyor...';
+    const existingIdx = ctx.chat.findIndex((m) => !m.is_user && String(m.mes || '').trim() === openingText.trim());
+    if (existingIdx >= 0) {
+      targetIdx = existingIdx;
+    } else {
+      const newMsg = {
+        name: ctx.name2 || 'Assistant',
+        is_user: false,
+        send_date: new Date().toISOString(),
+        mes: openingText,
+        extra: { [SNAP_KEY]: resObj.snapshot },
+      };
+      ctx.chat.push(newMsg);
+      targetIdx = ctx.chat.length - 1;
+      if (typeof ctx.addOneMessage === 'function') {
+        ctx.addOneMessage(newMsg);
+      }
+    }
+  } else {
+    targetIdx = findTargetMessageForJob(ctx.chat, job);
+  }
+
+  if (targetIdx < 0) {
+    appliedJobIds.delete(job.id);
+    return false;
+  }
+
+  await persistImagesAndSnapshot(ctx, targetIdx, resObj.snapshot, imgs);
+
+  try {
+    await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/${encodeURIComponent(job.id)}/ack`, {
+      method: 'POST',
+    }, 4000);
+  } catch {}
+
+  if (showRecoveryToast && typeof window.toastr?.success === 'function') {
+    window.toastr.success(
+      imgs.length
+        ? `Arka planda tamamlanan ${imgs.length} sahne görseli sohbete eklendi.`
+        : 'Arka planda tamamlanan sahne durumu sohbete işlendi.',
+      'Webtoon RPG Orkestratör'
+    );
+  }
+  return true;
+}
+
+async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda sahneyi çiziyor...') {
+  if (activeJobWatchers.has(jobId)) {
+    return activeJobWatchers.get(jobId);
+  }
+
+  const p = (async () => {
+    requestScreenWakeLock();
+    showStatusBadge(initialLabel, { source: 'job' });
+    scheduleNextGlobalPoll(500);
+
+    try {
+      while (true) {
+        if (typeof document !== 'undefined' && document.hidden) {
+          // Pause fast polling while backgrounded; resume immediately when visible
+          await new Promise((resolve) => {
+            const onVis = () => {
+              if (!document.hidden) {
+                document.removeEventListener('visibilitychange', onVis);
+                resolve();
+              }
+            };
+            document.addEventListener('visibilitychange', onVis);
+            setTimeout(() => {
+              document.removeEventListener('visibilitychange', onVis);
+              resolve();
+            }, 8000);
+          });
+        }
+
+        let job = null;
+        try {
+          const r = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/${encodeURIComponent(jobId)}`, {}, 4500);
+          if (r.ok) {
+            const payload = await r.json();
+            job = payload?.job || null;
+          } else if (r.status === 404) {
+            throw new Error('Arka plan işi bulunamadı');
+          }
+        } catch (netErr) {
+          if (String(netErr?.message || '').includes('bulunamadı')) throw netErr;
+          // Transient sleep / Wi-Fi / Tailscale reconnect -> keep waiting cleanly
+          showStatusBadge('Sidecar yeniden bağlanıyor, çizim arka planda devam ediyor...', { source: 'job', tone: 'warn' });
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+
+        if (job) {
+          if (job.status === 'completed') {
+            return job;
+          }
+          if (job.status === 'failed') {
+            throw new Error(job.error || job.progressMessage || 'Görsel üretimi başarısız');
+          }
+          if (job.progressMessage) {
+            showStatusBadge(job.progressMessage, { source: 'job' });
+          }
+        }
+        await new Promise((r) => setTimeout(r, 950));
+      }
+    } finally {
+      activeJobWatchers.delete(jobId);
+      hideStatusBadge('job');
+      releaseScreenWakeLockIfIdle();
+    }
+  })();
+
+  activeJobWatchers.set(jobId, p);
+  return p;
+}
+
+async function trackRunningJobInBackground(job) {
+  if (!job?.id || activeJobWatchers.has(job.id)) return;
+  try {
+    const doneJob = await waitForJobCompletion(job.id, job.progressMessage || 'Sahne arka planda üretiliyor...');
+    await applyCompletedJobToChat(doneJob, { showRecoveryToast: true });
+  } catch (err) {
+    console.warn(`[${EXT_ID}] Arka plan iş takibi hatası:`, err);
+  }
+}
+
+async function reconcilePendingJobs() {
+  if (reconcileInFlight) return;
+  const ctx = getContextSafe();
+  if (!ctx || !Array.isArray(ctx.chat)) return;
+  const chatId = getChatId(ctx);
+  reconcileInFlight = true;
+
+  try {
+    const res = await fetchWithTimeout(
+      `${getSidecarUrl()}/v1/jobs?chatId=${encodeURIComponent(chatId)}&pendingOnly=1`,
+      {},
+      4500
+    );
+    if (!res.ok) return;
+    sidecarReachable = true;
+    const data = await res.json();
+    const pendingJobs = Array.isArray(data?.jobs) ? data.jobs : [];
+
+    for (const job of pendingJobs) {
+      if (job.status === 'completed' && !job.appliedToChat) {
+        await applyCompletedJobToChat(job, { showRecoveryToast: true });
+      } else if (job.status === 'queued' || job.status === 'running') {
+        void trackRunningJobInBackground(job);
+      }
+    }
+
+    // Detect if ST received an assistant message while browser slept and missed MESSAGE_RECEIVED
+    if (!stGenerationActive && !isSillyTavernStopButtonVisible() && ctx.chat.length > 0) {
+      const lastIdx = ctx.chat.length - 1;
+      const lastMsg = ctx.chat[lastIdx];
+      if (lastMsg && !lastMsg.is_user && !lastMsg.is_system && typeof lastMsg.mes === 'string' && lastMsg.mes.trim()) {
+        const hasStateOrMedia = Boolean(lastMsg.extra?.[SNAP_KEY] || (Array.isArray(lastMsg.extra?.media) && lastMsg.extra.media.length));
+        const hash = simpleTextHash(lastMsg.mes);
+        const alreadyTracked = pendingJobs.some((j) => j.messageHash === hash || j.messageId === lastIdx);
+        const lockKey = `${chatId}_${lastIdx}`;
+        if (!hasStateOrMedia && !alreadyTracked && !inFlightMessages.has(lockKey) && lastIdx > 0) {
+          void processAssistantMessageAt(lastIdx);
+        }
+      }
+    }
   } catch {
-    // Sidecar offline or timed out — do not block SillyTavern generation
+    // Offline or sleeping
+  } finally {
+    reconcileInFlight = false;
   }
 }
 
@@ -358,18 +842,21 @@ async function processAssistantMessageAt(messageId) {
   const lockKey = `${chatId}_${messageId}`;
   if (inFlightMessages.has(lockKey)) return;
   inFlightMessages.add(lockKey);
+  requestScreenWakeLock();
 
-  const stopPolling = startStatusPolling();
   try {
-    showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`);
+    showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`, { source: 'job' });
     const prevSnapshot = getPreviousSnapshot(chat, messageId, { allowMetadataFallback: false });
     const userMessage = getPrecedingUserMessage(chat, messageId);
+    const messageHash = simpleTextHash(msg.mes);
 
-    const res = await fetch(`${SIDECAR_URL}/v1/turn/process`, {
+    const submitRes = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chatId,
+        messageId,
+        messageHash,
         prevSnapshot,
         userMessage,
         assistantMessage: msg.mes,
@@ -377,21 +864,23 @@ async function processAssistantMessageAt(messageId) {
         characterCard: getCharacterCardContext(ctx),
         userPersona: getUserPersonaContext(ctx)
       })
-    });
+    }, 8000);
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Sidecar hatası (${res.status})`);
+    if (!submitRes.ok) {
+      const err = await submitRes.json().catch(() => ({}));
+      throw new Error(err.error || `Sidecar hatası (${submitRes.status})`);
     }
 
-    const data = await res.json();
-    await persistImagesAndSnapshot(ctx, messageId, data.snapshot, data.images || []);
+    const submitted = await submitRes.json();
+    const job = await waitForJobCompletion(submitted.jobId, 'Pass 2 durum & sahne çıkarımı yapılıyor...');
+    await applyCompletedJobToChat(job, { showRecoveryToast: false });
   } catch (err) {
     console.error(`[${EXT_ID}] Tur işleme hatası:`, err);
+    showConnectionHintIfRemote(err?.message || '');
     if (typeof window.toastr?.warning === 'function') {
       const isLanHost = !/^(127\.0\.0\.1|localhost)$/i.test(window.location?.hostname || '');
       const lanHint = isLanHost
-        ? ` Telefondan bağlanıyorsanız PC'de Sidecar (${SIDECAR_URL}) açık ve Windows Güvenlik Duvarı 3847 portuna izinli olmalı.`
+        ? ` Telefondan bağlanıyorsanız PC'de Sidecar (${getSidecarUrl()}) açık ve Windows Güvenlik Duvarı 3847 portuna Public/Any izinli olmalı.`
         : ' WebtoonRPG_Launcher çalışıyor mu?';
       window.toastr.warning(
         `Sidecar bağlantısı veya görsel üretimi başarısız: ${err?.message || err}.${lanHint}`,
@@ -399,9 +888,9 @@ async function processAssistantMessageAt(messageId) {
       );
     }
   } finally {
-    stopPolling();
-    hideStatusBadge();
+    hideStatusBadge('job');
     inFlightMessages.delete(lockKey);
+    releaseScreenWakeLockIfIdle();
   }
 }
 
@@ -413,27 +902,30 @@ async function runRedrawLastMessage() {
   for (let i = chat.length - 1; i >= 0; i--) {
     const m = chat[i];
     if (m && !m.is_user && !m.is_system) {
-      const stopPolling = startStatusPolling();
-      showStatusBadge('Son sahne aktif vücut + gardırop kartlarıyla yeniden çiziliyor...');
+      requestScreenWakeLock();
+      showStatusBadge('Son sahne aktif vücut + gardırop kartlarıyla yeniden çiziliyor...', { source: 'job' });
       try {
-        const res = await fetch(`${SIDECAR_URL}/v1/turn/redraw`, {
+        const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-redraw`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chatId: getChatId(ctx),
+            messageId: i,
+            messageHash: simpleTextHash(m.mes),
             snapshot: m.extra?.[SNAP_KEY] || getPreviousSnapshot(chat, i)
           })
-        });
+        }, 8000);
         if (!res.ok) throw new Error(`Yeniden çizim hatası (${res.status})`);
-        const data = await res.json();
-        await persistImagesAndSnapshot(ctx, i, data.snapshot, data.images || []);
+        const submitted = await res.json();
+        const job = await waitForJobCompletion(submitted.jobId, 'Sahne yeniden çiziliyor...');
+        await applyCompletedJobToChat(job, { showRecoveryToast: false });
       } catch (err) {
         if (typeof window.toastr?.error === 'function') {
           window.toastr.error(String(err?.message || err), 'Redraw');
         }
       } finally {
-        stopPolling();
-        hideStatusBadge();
+        hideStatusBadge('job');
+        releaseScreenWakeLockIfIdle();
       }
       return;
     }
@@ -444,10 +936,10 @@ async function runStoryDirector(ideaText) {
   const ctx = getContextSafe();
   if (!ctx || !Array.isArray(ctx.chat)) return;
 
-  const stopPolling = startStatusPolling();
-  showStatusBadge('Evren, çıplak vücut sayfaları, gardırop kartları & açılış sahnesi hazırlanıyor...');
+  requestScreenWakeLock();
+  showStatusBadge('Evren, çıplak vücut sayfaları, gardırop kartları & açılış sahnesi hazırlanıyor...', { source: 'job' });
   try {
-    const res = await fetch(`${SIDECAR_URL}/v1/director/start`, {
+    const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/director-start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -457,37 +949,22 @@ async function runStoryDirector(ideaText) {
         characterCard: getCharacterCardContext(ctx),
         userPersona: getUserPersonaContext(ctx)
       })
-    });
+    }, 8000);
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || `Director hatası (${res.status})`);
     }
-    const data = await res.json();
-    const newMsg = {
-      name: ctx.name2 || 'Assistant',
-      is_user: false,
-      send_date: new Date().toISOString(),
-      mes: data.openingText || 'Hikaye başlıyor...',
-      extra: {
-        [SNAP_KEY]: data.snapshot
-      }
-    };
-
-    ctx.chat.push(newMsg);
-    const msgIdx = ctx.chat.length - 1;
-    if (typeof ctx.addOneMessage === 'function') {
-      ctx.addOneMessage(newMsg);
-    }
-
-    await persistImagesAndSnapshot(ctx, msgIdx, data.snapshot, data.images || []);
+    const submitted = await res.json();
+    const job = await waitForJobCompletion(submitted.jobId, 'Evren & açılış sahnesi hazırlanıyor...');
+    await applyCompletedJobToChat(job, { showRecoveryToast: false });
     await syncContextInjection();
   } catch (err) {
     if (typeof window.toastr?.error === 'function') {
       window.toastr.error(String(err?.message || err), 'Story Director');
     }
   } finally {
-    stopPolling();
-    hideStatusBadge();
+    hideStatusBadge('job');
+    releaseScreenWakeLockIfIdle();
   }
 }
 
@@ -513,13 +990,14 @@ async function handleBodyCommand(argText) {
   const ctx = getContextSafe();
   const snap = getPreviousSnapshot(ctx?.chat || [], (ctx?.chat || []).length);
   const tokens = String(argText || '').trim().split(/\s+/).filter(Boolean);
+  const sidecarUrl = getSidecarUrl();
 
   if (tokens[0] === 'yenile' && tokens[1]) {
     const charName = tokens[1];
-    const stopPolling = startStatusPolling();
-    showStatusBadge(`${charName} çıplak vücut sayfası yenileniyor...`);
+    showStatusBadge(`${charName} çıplak vücut sayfası yenileniyor...`, { source: 'job' });
+    scheduleNextGlobalPoll(500);
     try {
-      const res = await fetch(`${SIDECAR_URL}/v1/character/regen-body`, {
+      const res = await fetch(`${sidecarUrl}/v1/character/regen-body`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId: getChatId(ctx), charName })
@@ -531,8 +1009,7 @@ async function handleBodyCommand(argText) {
     } catch (err) {
       window.toastr?.error(String(err?.message || err), '/body');
     } finally {
-      stopPolling();
-      hideStatusBadge();
+      hideStatusBadge('job');
     }
     return;
   }
@@ -544,7 +1021,7 @@ async function handleBodyCommand(argText) {
   }
 
   const html = chars.map((ch) => {
-    const imgUrl = ch.body_sheet?.image_file ? `${SIDECAR_URL}/v1/assets/${encodeURIComponent(ch.body_sheet.image_file)}` : '';
+    const imgUrl = ch.body_sheet?.image_file ? `${sidecarUrl}/v1/assets/${encodeURIComponent(ch.body_sheet.image_file)}` : '';
     const marks = [...(ch.body_sheet?.permanent_marks || []), ...(ch.body_sheet?.transient_marks || [])].join(', ');
     return `<div style="margin-bottom:10px;"><b>${escapeHtml(ch.name)}</b> (v${ch.body_sheet?.version || 0})${marks ? `<br><small>İzler: ${escapeHtml(marks)}</small>` : ''}${imgUrl ? `<br><img src="${imgUrl}" style="max-width:260px;border-radius:6px;margin-top:4px;" />` : '<br><small>Vücut görseli henüz üretilmedi.</small>'}</div>`;
   }).join('');
@@ -557,10 +1034,11 @@ async function handleWardrobeCommand(argText) {
   const snap = getPreviousSnapshot(ctx?.chat || [], (ctx?.chat || []).length);
   const tokens = String(argText || '').trim().split(/\s+/).filter(Boolean);
   const sub = (tokens[0] || '').toLowerCase();
+  const sidecarUrl = getSidecarUrl();
 
   if (sub === 'ciplak' && tokens[1]) {
     try {
-      const res = await fetch(`${SIDECAR_URL}/v1/character/select-outfit`, {
+      const res = await fetch(`${sidecarUrl}/v1/character/select-outfit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId: getChatId(ctx), charName: tokens[1], isNude: true })
@@ -577,7 +1055,7 @@ async function handleWardrobeCommand(argText) {
 
   if (sub === 'giy' && tokens[1] && tokens[2]) {
     try {
-      const res = await fetch(`${SIDECAR_URL}/v1/character/select-outfit`, {
+      const res = await fetch(`${sidecarUrl}/v1/character/select-outfit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId: getChatId(ctx), charName: tokens[1], outfitId: tokens.slice(2).join('_') })
@@ -593,10 +1071,10 @@ async function handleWardrobeCommand(argText) {
   }
 
   if (sub === 'yenile' && tokens[1]) {
-    const stopPolling = startStatusPolling();
-    showStatusBadge(`${tokens[1]} aktif kıyafet kartı yenileniyor...`);
+    showStatusBadge(`${tokens[1]} aktif kıyafet kartı yenileniyor...`, { source: 'job' });
+    scheduleNextGlobalPoll(500);
     try {
-      const res = await fetch(`${SIDECAR_URL}/v1/character/regen-outfit`, {
+      const res = await fetch(`${sidecarUrl}/v1/character/regen-outfit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId: getChatId(ctx), charName: tokens[1], outfitId: tokens[2] || '' })
@@ -608,8 +1086,7 @@ async function handleWardrobeCommand(argText) {
     } catch (err) {
       window.toastr?.error(String(err?.message || err), '/wardrobe');
     } finally {
-      stopPolling();
-      hideStatusBadge();
+      hideStatusBadge('job');
     }
     return;
   }
@@ -624,7 +1101,7 @@ async function handleWardrobeCommand(argText) {
     const outfits = Object.values(ch.wardrobe || {});
     const items = outfits.map((o) => {
       const isAct = !ch.is_nude && ch.active_outfit_id === o.id;
-      const imgUrl = o.current_image_file ? `${SIDECAR_URL}/v1/assets/${encodeURIComponent(o.current_image_file)}` : '';
+      const imgUrl = o.current_image_file ? `${sidecarUrl}/v1/assets/${encodeURIComponent(o.current_image_file)}` : '';
       return `<div style="margin-top:6px;"><b>${escapeHtml(o.label)}</b> <code>${escapeHtml(o.id)}</code> ${isAct ? '[AKTİF]' : ''}${o.condition_tags?.length ? ` (${escapeHtml(o.condition_tags.join(', '))})` : ''}${imgUrl ? `<br><img src="${imgUrl}" style="max-width:140px;border-radius:6px;margin-top:3px;" />` : ''}</div>`;
     }).join('');
     return `<div style="margin-bottom:12px;"><b>${escapeHtml(ch.name)}</b> ${ch.is_nude ? '[ÇIPLAK MOD]' : ''}${items || '<br><small>Kıyafet yok</small>'}</div>`;
@@ -714,24 +1191,56 @@ function registerSlashCommands() {
       Parser.addCommandObject(Cmd.fromProps({
         name: 'lore',
         callback: async () => {
+          const sidecarUrl = getSidecarUrl();
           try {
-            const res = await fetch(`${SIDECAR_URL}/v1/lore/active-meta`);
+            const res = await fetchWithTimeout(`${sidecarUrl}/v1/lore/active-meta`, {}, 4000);
             const meta = res.ok ? await res.json() : null;
             const activeList = Array.isArray(meta?.activeGlobalWorlds) && meta.activeGlobalWorlds.length
               ? meta.activeGlobalWorlds.map((w) => escapeHtml(w)).join(', ')
               : 'Aktif global lorebook yok';
-            const studioUrl = `${SIDECAR_URL}/vault#lore`;
+            const studioUrl = `${sidecarUrl}/vault#lore`;
             window.toastr?.info(
               `<b>Aktif Global Lorebook:</b> ${activeList}<br><b>Lore Stüdyo:</b> <a href="${studioUrl}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">${studioUrl}</a>`,
               `Lore Stüdyo v${sidecarVersion}`,
               { timeOut: 14000, escapeHtml: false }
             );
           } catch {
-            window.toastr?.warning(`Sidecar (${SIDECAR_URL}) bağlantısı kurulamadı.`, 'Lore Stüdyo');
+            window.toastr?.warning(`Sidecar (${sidecarUrl}) bağlantısı kurulamadı.`, 'Lore Stüdyo');
           }
           return '';
         },
         helpString: 'Aktif SillyTavern Lorebook durumunu ve Lore Stüdyo bağlantısını gösterir.'
+      }));
+
+      Parser.addCommandObject(Cmd.fromProps({
+        name: 'sidecar',
+        callback: async (_args, value) => {
+          const val = String(value || '').trim().replace(/\/+$/, '');
+          if (!val || val === 'status') {
+            window.toastr?.info(
+              `<b>Aktif Sidecar URL:</b> <code>${escapeHtml(getSidecarUrl())}</code><br>Sıfırlamak için: <code>/sidecar reset</code><br>Özel adres: <code>/sidecar http://100.x.y.z:3847</code>`,
+              'Sidecar Bağlantısı',
+              { timeOut: 12000 }
+            );
+            return '';
+          }
+          if (val === 'reset' || val === 'auto') {
+            window.localStorage?.removeItem(SIDECAR_URL_STORAGE_KEY);
+            sidecarConnectWarned = false;
+            window.toastr?.success(`Sidecar otomatik adrese sıfırlandı: ${getSidecarUrl()}`, 'Sidecar');
+          } else if (/^https?:\/\/[^/\s]+/i.test(val)) {
+            window.localStorage?.setItem(SIDECAR_URL_STORAGE_KEY, val);
+            sidecarConnectWarned = false;
+            window.toastr?.success(`Sidecar adresi ayarlandı: ${val}`, 'Sidecar');
+          } else {
+            window.toastr?.warning('Geçerli bir adres girin. Örnek: /sidecar http://100.85.12.34:3847', 'Sidecar');
+            return '';
+          }
+          void pollSidecarStatusOnce();
+          void reconcilePendingJobs();
+          return '';
+        },
+        helpString: 'Sidecar adresini ayarlar veya gösterir (/sidecar http://100.x.y.z:3847 | reset).'
       }));
     } catch (err) {
       console.warn(`[${EXT_ID}] Slash komut kaydı uyarısı:`, err);
@@ -746,7 +1255,7 @@ function showLoreReloadBanner(bookName) {
     if (!el) {
       el = document.createElement('div');
       el.id = id;
-      el.style.cssText = 'position:fixed;top:14px;right:14px;z-index:99999;max-width:360px;background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;padding:12px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;font-size:13px;';
+      el.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 52px);right:14px;z-index:2147482500;max-width:min(92vw,360px);background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;padding:12px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;font-size:13px;';
       document.body.appendChild(el);
     }
     el.innerHTML =
@@ -766,7 +1275,7 @@ async function checkSidecarLoreActivation(initial = false) {
   if (!initial && now - lastLoreCheckAt < 5000) return;
   lastLoreCheckAt = now;
   try {
-    const res = await fetch(`${SIDECAR_URL}/v1/lore/active-meta`);
+    const res = await fetchWithTimeout(`${getSidecarUrl()}/v1/lore/active-meta`, {}, 3500);
     if (!res.ok) return;
     const meta = await res.json();
     const rev = Number(meta?.activationRev || 0);
@@ -782,12 +1291,24 @@ async function checkSidecarLoreActivation(initial = false) {
   } catch {}
 }
 
+function onAppResume() {
+  void pollSidecarStatusOnce();
+  scheduleNextGlobalPoll(300);
+  void reconcilePendingJobs();
+  void checkSidecarLoreActivation(false);
+  checkStalledGeneration();
+  if (stGenerationActive || currentSidecarBadge || activeJobWatchers.size > 0) {
+    requestScreenWakeLock();
+  }
+}
+
 function initExtension() {
   if (typeof eventSource === 'undefined' || !event_types) return;
 
+  readUrlParamSidecar();
   registerSlashCommands();
+  startGlobalStatusMonitor();
 
-  // Awaitable hooks before prompt assembly so Turn 1 and subsequent turns never race
   if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
     eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
       await syncContextInjection();
@@ -795,8 +1316,31 @@ function initExtension() {
   }
 
   eventSource.on(event_types.GENERATION_STARTED, async () => {
+    stGenerationActive = true;
+    stGenerationStartedAt = Date.now();
+    stStreamLastTokenAt = Date.now();
+    requestScreenWakeLock();
+    showStatusBadge('LM Studio hikaye yanıtı üretiyor...', { source: 'llm' });
+    scheduleNextGlobalPoll(600);
     await syncContextInjection();
   });
+
+  if (event_types.STREAM_TOKEN_RECEIVED) {
+    eventSource.on(event_types.STREAM_TOKEN_RECEIVED, () => {
+      stStreamLastTokenAt = Date.now();
+      if (stGenerationActive && currentLocalBadge?.source === 'llm' && currentLocalBadge?.tone === 'warn') {
+        showStatusBadge('LM Studio yanıt yazıyor...', { source: 'llm' });
+      }
+    });
+  }
+
+  const endLlmStatus = () => {
+    stGenerationActive = false;
+    if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
+    releaseScreenWakeLockIfIdle();
+  };
+  if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, endLlmStatus);
+  if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, endLlmStatus);
 
   if (event_types.MESSAGE_SENT) {
     eventSource.on(event_types.MESSAGE_SENT, async () => {
@@ -809,18 +1353,27 @@ function initExtension() {
       lastSyncedContextKey = '';
       await syncHistoryToSidecar();
       await syncContextInjection({ force: true });
-      checkSidecarLoreActivation(false);
+      void reconcilePendingJobs();
+      void checkSidecarLoreActivation(false);
     });
   }
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('focus', () => checkSidecarLoreActivation(false));
+    window.addEventListener('focus', onAppResume);
+    window.addEventListener('pageshow', onAppResume);
+    window.addEventListener('online', onAppResume);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') checkSidecarLoreActivation(false);
+      if (document.visibilityState === 'visible') {
+        onAppResume();
+      } else if (statusMonitorTimer) {
+        clearTimeout(statusMonitorTimer);
+        statusMonitorTimer = null;
+      }
     });
   }
 
   eventSource.on(event_types.MESSAGE_RECEIVED, (messageId) => {
+    endLlmStatus();
     processAssistantMessageAt(messageId);
   });
 
@@ -851,20 +1404,25 @@ function initExtension() {
     });
   }
 
-  fetch(`${SIDECAR_URL}/health`)
+  const sidecarUrl = getSidecarUrl();
+  fetchWithTimeout(`${sidecarUrl}/health`, {}, 4500)
     .then((r) => (r.ok ? r.json() : null))
     .then((info) => {
       if (info?.ok) {
+        sidecarReachable = true;
         if (info.version) sidecarVersion = String(info.version);
-        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (Engine=${info.engine || 'krea2'}, Krea2Ready=${Boolean(info.comfyKrea2Ready)}, Krea2Ref=${Boolean(info.comfyKrea2RefInstalled)}, RefLoRA=${Boolean(info.comfyKrea2RefLoraMatched)}${info.clipIsFp8Warning ? ', UYARI: CLIP FP8!' : ''}).`);
-        syncContextInjection({ force: true });
-        checkSidecarLoreActivation(true);
+        console.info(`[${EXT_ID}] Sidecar v${sidecarVersion} bağlantısı hazır (${sidecarUrl}, Engine=${info.engine || 'krea2'}, ActiveJobs=${info.activeJobCount || 0}, PendingAck=${info.pendingAckCount || 0}).`);
+        void syncContextInjection({ force: true });
+        void checkSidecarLoreActivation(true);
+        void reconcilePendingJobs();
       } else {
-        console.warn(`[${EXT_ID}] Sidecar (${SIDECAR_URL}) yanıt vermedi. WebtoonRPG_Launcher.cmd çalışıyor mu?`);
+        console.warn(`[${EXT_ID}] Sidecar (${sidecarUrl}) yanıt vermedi.`);
+        showConnectionHintIfRemote('HTTP yanıt vermedi');
       }
     })
-    .catch(() => {
-      console.warn(`[${EXT_ID}] Sidecar (${SIDECAR_URL}) kapalı görünüyor. WebtoonRPG_Launcher.cmd dosyasını başlatın.`);
+    .catch((err) => {
+      console.warn(`[${EXT_ID}] Sidecar (${sidecarUrl}) kapalı veya erişilemiyor.`);
+      showConnectionHintIfRemote(err?.name === 'AbortError' ? 'zaman aşımı' : 'bağlantı reddedildi');
     });
 }
 

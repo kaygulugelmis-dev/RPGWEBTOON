@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.1.0)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.2.0)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
-//        + Lore Forge & SillyTavern World Info (Lorebook) Engine
+//        + Lore Forge & SillyTavern World Info (Lorebook) Engine + Persistent Background Jobs
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -40,6 +40,8 @@ const PORT = Number(process.env.WEBTOON_RPG_PORT || 3847);
 const DATA_DIR = path.join(__dirname, 'sidecar-data');
 const DB_FILE = path.join(DATA_DIR, 'sidecar-db.json');
 const LORE_DB_FILE = path.join(DATA_DIR, 'lore-db.json');
+const JOBS_FILE = path.join(DATA_DIR, 'jobs.json');
+const JOB_OUTPUTS_DIR = path.join(DATA_DIR, 'job-outputs');
 const REFS_DIR = path.join(DATA_DIR, 'refs');
 const DEBUG_IMAGES_DIR = path.join(DATA_DIR, 'debug');
 const DEBUG_TRACES_FILE = path.join(DATA_DIR, 'debug-traces.json');
@@ -47,6 +49,7 @@ const DEBUG_TRACES_LIMIT = 50;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(REFS_DIR, { recursive: true });
+fs.mkdirSync(JOB_OUTPUTS_DIR, { recursive: true });
 fs.mkdirSync(DEBUG_IMAGES_DIR, { recursive: true });
 
 const DEFAULT_STYLE_PREFIX =
@@ -86,9 +89,57 @@ const DEFAULT_CONFIG = {
   qcVisionModel: '',
 };
 
-let jobStatus = { busy: false, phase: 'idle', message: '', stepLabel: '', current: 0, currentStep: 0, total: 0, totalSteps: 0, updatedAt: new Date().toISOString() };
+const sseClients = new Set();
+let jobStatus = { busy: false, phase: 'idle', message: '', stepLabel: '', current: 0, currentStep: 0, total: 0, totalSteps: 0, activeJobId: '', activeChatId: '', updatedAt: new Date().toISOString() };
+let currentActiveJobMeta = { jobId: '', chatId: '' };
+function broadcastSseEvent(eventName, payload) {
+  if (!sseClients.size) return;
+  const line = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(line); } catch { sseClients.delete(res); }
+  }
+}
 function updateJobStatus(phase, message, current = 0, total = 0) {
-  jobStatus = { busy: phase !== 'idle', phase, message, stepLabel: message, current, currentStep: current, total, totalSteps: total, updatedAt: new Date().toISOString() };
+  jobStatus = {
+    busy: phase !== 'idle',
+    phase,
+    message,
+    stepLabel: message,
+    current,
+    currentStep: current,
+    total,
+    totalSteps: total,
+    activeJobId: phase !== 'idle' ? currentActiveJobMeta.jobId : '',
+    activeChatId: phase !== 'idle' ? currentActiveJobMeta.chatId : '',
+    updatedAt: new Date().toISOString(),
+  };
+  broadcastSseEvent('status', jobStatus);
+}
+
+function isTailscaleIpv4(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function getSidecarNetworkInfo() {
+  const tailscaleIps = [];
+  const lanIps = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const [ifaceName, entries] of Object.entries(nets || {})) {
+      const lowerName = String(ifaceName || '').toLowerCase();
+      for (const info of entries || []) {
+        if (!info || info.family !== 'IPv4' || info.internal || !info.address) continue;
+        if (isTailscaleIpv4(info.address) || /tailscale/i.test(lowerName)) {
+          if (!tailscaleIps.includes(info.address)) tailscaleIps.push(info.address);
+        } else if (!/vethernet|wsl|docker|hyper-v|virtualbox|vmware/i.test(lowerName)) {
+          if (!lanIps.includes(info.address)) lanIps.push(info.address);
+        }
+      }
+    }
+  } catch {}
+  return { tailscaleIps, lanIps };
 }
 
 let cachedPackageVersion = '';
@@ -101,7 +152,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.1.0');
+  return (cachedPackageVersion = '7.2.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -1483,7 +1534,7 @@ const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || ''
 
 async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null) {
   const known = Object.values(prevReg.characters || {}).map((c) => `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${(c.wear || []).join(', ')}], status=${c.status}`).join('\n');
-  const res = await fetch(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+  const res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       temperature: 0.12, max_tokens: 8192,
@@ -1497,7 +1548,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
       ],
       response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
     }),
-  });
+  }, 150_000);
   if (!res.ok) throw new Error(`LM Studio Pass 2 hatası (${res.status})`);
   const d = await res.json();
   return JSON.parse(extractBalancedJson(d?.choices?.[0]?.message?.content || '{}'));
@@ -1983,6 +2034,419 @@ function buildMergedLoreLibrary(loreDb) {
 }
 
 // ============================================================================
+// Persistent Async Background Jobs (Mobile / Tailscale / Tab-Close Resilient)
+// ============================================================================
+function readJobsStore() {
+  try {
+    if (!fs.existsSync(JOBS_FILE)) return { jobs: [] };
+    const parsed = JSON.parse(fs.readFileSync(JOBS_FILE, 'utf8'));
+    return { jobs: Array.isArray(parsed?.jobs) ? parsed.jobs : [] };
+  } catch { return { jobs: [] }; }
+}
+
+function writeJobsStoreAtomic(store) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${JOBS_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ jobs: (store.jobs || []).slice(0, 40) }, null, 2), 'utf8');
+    fs.renameSync(tmp, JOBS_FILE);
+  } catch {}
+}
+
+function initializeJobsOnBoot() {
+  const store = readJobsStore();
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  for (const j of store.jobs) {
+    if (j.status === 'queued' || j.status === 'running') {
+      j.status = 'failed';
+      j.error = 'Sidecar servisi yeniden başlatıldığı için işlem tamamlanamadı.';
+      j.updatedAt = nowIso;
+      changed = true;
+    }
+  }
+  if (changed) writeJobsStoreAtomic(store);
+}
+initializeJobsOnBoot();
+
+function pruneOldJobOutputs(jobs) {
+  const keepFiles = new Set();
+  for (const j of jobs) {
+    if (j?.result?.imagesMeta) {
+      for (const m of j.result.imagesMeta) {
+        if (m?.filename) keepFiles.add(path.basename(m.filename));
+      }
+    }
+  }
+  try {
+    for (const f of fs.readdirSync(JOB_OUTPUTS_DIR)) {
+      if (!keepFiles.has(f)) {
+        try { fs.rmSync(path.join(JOB_OUTPUTS_DIR, f), { force: true }); } catch {}
+      }
+    }
+  } catch {}
+}
+
+let gpuJobQueuePromise = Promise.resolve();
+
+function updateJobRecord(jobId, patch) {
+  const store = readJobsStore();
+  const idx = store.jobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+  store.jobs[idx] = { ...store.jobs[idx], ...patch, updatedAt: new Date().toISOString() };
+  writeJobsStoreAtomic(store);
+  broadcastSseEvent('job', store.jobs[idx]);
+  return store.jobs[idx];
+}
+
+function enqueueBackgroundJob({ type, chatId, messageId = null, messageHash = '', dedupeKey = '' }, runnerFn) {
+  const store = readJobsStore();
+  if (dedupeKey) {
+    const existing = store.jobs.find((j) => j.dedupeKey === dedupeKey && (j.status === 'queued' || j.status === 'running' || (j.status === 'completed' && !j.appliedToChat)));
+    if (existing) return existing;
+  }
+
+  const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const now = new Date().toISOString();
+  const jobRecord = {
+    id: jobId,
+    type,
+    chatId: String(chatId || 'default'),
+    messageId: messageId !== null && messageId !== undefined ? Number(messageId) : null,
+    messageHash: String(messageHash || ''),
+    dedupeKey: String(dedupeKey || ''),
+    status: 'queued',
+    appliedToChat: false,
+    progressPhase: 'queued',
+    progressMessage: 'Sırada bekliyor...',
+    createdAt: now,
+    updatedAt: now,
+    result: null,
+    error: null,
+  };
+
+  store.jobs.unshift(jobRecord);
+  const trimmed = store.jobs.slice(0, 35);
+  writeJobsStoreAtomic({ jobs: trimmed });
+  pruneOldJobOutputs(trimmed);
+  broadcastSseEvent('job', jobRecord);
+
+  gpuJobQueuePromise = gpuJobQueuePromise
+    .catch(() => {})
+    .then(async () => {
+      currentActiveJobMeta = { jobId, chatId: jobRecord.chatId };
+      updateJobRecord(jobId, { status: 'running', progressPhase: 'starting', progressMessage: 'Başlatılıyor...' });
+      try {
+        const rawRes = await runnerFn((phase, msg, cur, tot) => {
+          updateJobStatus(phase, msg, cur, tot);
+          updateJobRecord(jobId, { progressPhase: phase, progressMessage: msg });
+        });
+        const imagesMeta = [];
+        const imgs = Array.isArray(rawRes.images) ? rawRes.images : [];
+        for (let i = 0; i < imgs.length; i++) {
+          const im = imgs[i];
+          const filename = `${jobId}_p${i + 1}.png`;
+          if (im.base64) {
+            fs.writeFileSync(path.join(JOB_OUTPUTS_DIR, filename), Buffer.from(im.base64, 'base64'));
+          }
+          imagesMeta.push({
+            filename,
+            urlPath: `/v1/jobs/image/${encodeURIComponent(filename)}`,
+            prompt: im.prompt || '',
+            rawPrompt: im.rawPrompt || im.prompt || '',
+            comfyFilename: im.comfyFilename || '',
+            shotType: im.shotType || '',
+            cameraAngle: im.cameraAngle || '',
+            usedRefEncoder: Boolean(im.usedRefEncoder),
+            seed: im.seed ?? null,
+            qcReport: im.qcReport || null,
+          });
+        }
+        const cleanResult = {
+          ok: true,
+          snapshot: rawRes.snapshot || null,
+          openingText: rawRes.openingText || '',
+          injection: rawRes.injection || '',
+          imagesMeta,
+        };
+        updateJobRecord(jobId, {
+          status: 'completed',
+          progressPhase: 'completed',
+          progressMessage: imagesMeta.length ? `${imagesMeta.length} sahne görseli hazır` : 'Durum güncellendi',
+          result: cleanResult,
+        });
+      } catch (err) {
+        updateJobRecord(jobId, {
+          status: 'failed',
+          progressPhase: 'failed',
+          progressMessage: String(err?.message || err),
+          error: String(err?.message || err),
+        });
+      } finally {
+        currentActiveJobMeta = { jobId: '', chatId: '' };
+        updateJobStatus('idle', '', 0, 0);
+      }
+    });
+
+  return jobRecord;
+}
+
+async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) {
+  const cid = String(b.chatId || 'default');
+  const db = readDb();
+  const baseReg = b.prevSnapshot && typeof b.prevSnapshot === 'object'
+    ? normalizeRegistry(b.prevSnapshot, cid)
+    : getOrCreateChatRegistry(db, cid);
+  const aiStoryText = String(b.assistantMessage || b.aiStory || '');
+  const userMsgText = String(b.userMessage || '');
+  onProgress('pass2', 'Pass 2 durum & sahne çıkarımı yapılıyor...', 0, 1);
+  const delta = await runPass2Extraction(cfg, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona);
+  const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
+  synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
+  saveChatState(cid, nextReg);
+  const imgRes = b.generateImages !== false && nextReg.scenes?.length
+    ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600))
+    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false });
+  const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
+  return { ok: true, snapshot: nextReg, registry: nextReg, delta, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock };
+}
+
+async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus) {
+  const cid = String(b.chatId || 'default');
+  const ideaText = String(b.idea || b.theme || 'karanlık fantezi').trim() || 'karanlık fantezi';
+  onProgress('director', 'Yeni evren ve kadro hazırlanıyor...', 0, 1);
+  const r = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      temperature: 0.75, max_tokens: 8192,
+      messages: [
+        { role: 'system', content: 'Uncensored Webtoon RPG World Director for Krea 2. Return ONLY valid JSON matching schema. Visual descriptions in crisp natural English; opening.scene in vivid Turkish.' },
+        { role: 'user', content: `Tema: ${ideaText}\nOyuncu: ${b.userName || 'Player'}` },
+      ],
+      response_format: { type: 'json_schema', json_schema: { name: 'director_krea2_v7', strict: true, schema: DIRECTOR_SCHEMA } },
+    }),
+  }, 150_000);
+  if (!r.ok) throw new Error(`Director LLM hatası (${r.status})`);
+  const dir = JSON.parse(extractBalancedJson((await r.json())?.choices?.[0]?.message?.content || '{}'));
+  const reg = createEmptyRegistry(cid);
+  reg.lore_initialized = true; reg.world = dir.world || reg.world; reg.loc = normTxt(dir.opening?.loc || 'Başlangıç');
+  reg.scenes = dir.opening?.scene_visual ? [dir.opening.scene_visual] : [];
+  for (const c of dir.cast || []) {
+    const sn = String(c.name || '').trim().replace(/\s+/g, '_');
+    if (!sn) continue;
+    const wear = ensureFootwear(c.wear || [], c, dir.world?.lore || '');
+    const now = new Date().toISOString();
+    reg.characters[sn] = normalizeCharRecord({
+      name: sn, species: 'human', gender_tag: inferGenderTag(c.base_tags, c.gender_tag), base_tags: normTxt(c.base_tags),
+      personality: c.personality, secret: c.secret, wear, accessories: c.accessories || [],
+      body_sheet: { ...createEmptyBodySheet(c.body_details || c.base_tags), needs_regen: true },
+      wardrobe: { outfit_1: { id: 'outfit_1', label: c.outfit_label || 'Başlangıç Kıyafeti', pieces: wear, accessories: c.accessories || [], condition_tags: [], base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0, needs_regen: true, skip_prev_ref: false, created_at: now, updated_at: now } },
+      active_outfit_id: 'outfit_1', is_nude: false, last_loc: reg.loc, status: 'present',
+    }, sn);
+  }
+  synthesizeUserCharacterIfNeeded(reg, { is_world_setup: true }, b.userName, b.userPersona, dir.opening?.scene || '', ideaText);
+  saveChatState(cid, reg);
+  const imgRes = b.generateImages !== false && reg.scenes.length ? await generateTurnImages(cfg, cid, reg, reg.scenes, dir.opening?.scene || '') : (onProgress('idle', '', 0, 0), { images: [] });
+  const ctxBlock = buildCurrentStateInjection(reg, b.userName, b.userPersona);
+  return { ok: true, director: dir, openingText: dir.opening?.scene || '', snapshot: reg, registry: reg, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock };
+}
+
+let loreBgJob = {
+  running: false,
+  kind: 'idle',
+  projectId: '',
+  currentPartIndex: 0,
+  totalParts: 0,
+  message: '',
+  error: '',
+  stopRequested: false,
+  lastBookId: '',
+  entryCount: 0,
+  updatedAt: new Date().toISOString(),
+};
+
+function setLoreBgJob(patch) {
+  loreBgJob = { ...loreBgJob, ...patch, updatedAt: new Date().toISOString() };
+  broadcastSseEvent('lore_job', loreBgJob);
+}
+
+async function runLoreAllPartsBackground(cfg, { projectId, modelName = '' }) {
+  setLoreBgJob({ running: true, kind: 'run_all', projectId, currentPartIndex: 0, totalParts: 0, message: 'Bölümler hazırlanıyor...', error: '', stopRequested: false });
+  try {
+    const initDb = readLoreDb();
+    const projInit = initDb.projects.find((p) => p.id === projectId);
+    if (!projInit) throw new Error('Lore projesi bulunamadı.');
+    const guide = initDb.guides.find((g) => g.id === projInit.guideId) || initDb.guides[0] || createDefaultGuideTemplate();
+    const parsed = parseGuideStructure(guide.systemPrompt);
+    const total = Math.max(projInit.parts?.length || 0, parsed.sections.length);
+    setLoreBgJob({ totalParts: total });
+
+    for (let i = 0; i < total; i++) {
+      if (loreBgJob.stopRequested) {
+        setLoreBgJob({ running: false, kind: 'paused', message: 'Kullanıcı tarafından duraklatıldı.' });
+        updateJobStatus('idle', '', 0, 0);
+        return;
+      }
+      const loreDb = readLoreDb();
+      const proj = loreDb.projects.find((p) => p.id === projectId);
+      if (!proj) break;
+      const existingPart = proj.parts?.[i];
+      if (existingPart?.content && existingPart.content.trim().length > 60) continue;
+
+      const sec = parsed.sections[i] || { title: existingPart?.title || `Kısım ${i + 1}` };
+      setLoreBgJob({ currentPartIndex: i, message: `Otomatik Üretim (${i + 1}/${total}): ${sec.title} yazılıyor...` });
+      updateJobStatus('lore_part', `Lore Forge: ${sec.title} yazılıyor...`, i + 1, total);
+
+      const previousSummaries = (proj.parts || [])
+        .slice(0, i)
+        .filter((p) => p?.summary || p?.content)
+        .map((p) => ({ title: p.title, summary: p.summary || String(p.content || '').slice(0, 700) }));
+
+      const msgs = buildPartGenerationMessages({
+        worldTitle: proj.title || 'Yeni Evren',
+        seedPrompt: proj.seedPrompt || '',
+        guideText: guide.systemPrompt,
+        partIndex: i,
+        continuityAnchor: proj.continuityAnchor || '',
+        previousSummaries,
+        existingContent: existingPart?.content || '',
+        expandMode: false,
+        customInstruction: '',
+        language: proj.language || 'Türkçe',
+      });
+      const result = await callLmStudioForLore(cfg, msgs, { modelName: modelName || proj.modelName || '', temperature: 0.75 });
+      let summary = '';
+      let anchorDelta = '';
+      try {
+        updateJobStatus('lore_anchor', `Lore Forge: Kısım ${i + 1} kanon çıpası güncelleniyor...`, i + 1, total);
+        const sumMsgs = buildSummaryAndAnchorUpdateMessages({ partTitle: sec.title, partContent: result.text, currentAnchor: proj.continuityAnchor || '' });
+        const sumRes = await callLmStudioForLore(cfg, sumMsgs, { modelName: modelName || proj.modelName || '', temperature: 0.35 });
+        summary = sumRes.text;
+        const deltaMatch = sumRes.text.match(/YENİ KANON EKLERİ:?([\s\S]*)$/i);
+        if (deltaMatch) anchorDelta = deltaMatch[1].trim();
+      } catch {}
+
+      const freshDb = readLoreDb();
+      const pIdx = freshDb.projects.findIndex((p) => p.id === projectId);
+      if (pIdx >= 0 && freshDb.projects[pIdx].parts?.[i]) {
+        freshDb.projects[pIdx].parts[i] = {
+          ...freshDb.projects[pIdx].parts[i],
+          content: result.text,
+          summary: summary || result.text.slice(0, 700),
+          wordCount: countWords(result.text),
+          charCount: result.text.length,
+          status: 'awaiting_approval',
+          updatedAt: new Date().toISOString(),
+        };
+        if (anchorDelta) {
+          freshDb.projects[pIdx].continuityAnchor = `${freshDb.projects[pIdx].continuityAnchor || ''}\n\n[${sec.title}]\n${anchorDelta}`.trim();
+        }
+        freshDb.projects[pIdx].updatedAt = new Date().toISOString();
+        writeLoreDbAtomic(freshDb);
+      }
+    }
+    setLoreBgJob({ running: false, kind: 'completed', message: 'Tüm Lore bölümleri tamamlandı!' });
+  } catch (err) {
+    setLoreBgJob({ running: false, kind: 'failed', error: String(err?.message || err), message: 'Hata: ' + String(err?.message || err) });
+  } finally {
+    updateJobStatus('idle', '', 0, 0);
+  }
+}
+
+async function runLoreCompileBackground(cfg, b) {
+  setLoreBgJob({ running: true, kind: 'compile', projectId: String(b.projectId || ''), currentPartIndex: 0, totalParts: 0, message: 'SillyTavern Lorebook derleniyor...', error: '', lastBookId: '', entryCount: 0 });
+  try {
+    const loreDb = readLoreDb();
+    const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+    const rawParts = Array.isArray(b.parts) && b.parts.length ? b.parts : (proj?.parts || []);
+    const parts = rawParts.filter((p) => String(p?.content || '').trim().length > 0);
+    if (!parts.length) throw new Error('Derlenecek en az bir dolu lore bölümü gerekli.');
+    const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || proj?.title || 'Yeni_Lorebook');
+    const guideId = b.guideId || proj?.guideId;
+    const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+    const parsedGuide = parseGuideStructure(b.guideText || guide.systemPrompt);
+    const deterministicOnly = b.deterministicOnly === true || b.useLlm === false;
+    const modelName = String(b.modelName || b.model || proj?.modelName || '').trim();
+    const compiledEntries = [];
+    let nextUid = 0;
+    setLoreBgJob({ totalParts: parts.length });
+
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const secMeta = parsedGuide.sections[p.index ?? i] || {};
+      setLoreBgJob({ currentPartIndex: i, message: `SillyTavern World Info derleniyor (${i + 1}/${parts.length}): ${p.title || `Kısım ${i + 1}`}...` });
+      updateJobStatus('lore_compile', `SillyTavern World Info derleniyor (${i + 1}/${parts.length}): ${p.title || `Kısım ${i + 1}`}...`, i + 1, parts.length);
+      let partEntries = [];
+      if (!deterministicOnly) {
+        try {
+          const msgs = buildCompilePartToWorldInfoMessages({
+            worldTitle, partIndex: i, totalParts: parts.length, partTitle: p.title || `Kısım ${i + 1}`, partContent: p.content,
+            suggestedConstant: secMeta.suggestedConstant, defaultPosition: secMeta.defaultPosition, defaultOrder: secMeta.defaultOrder, defaultSticky: secMeta.defaultSticky,
+          });
+          const llmRes = await callLmStudioForLore(cfg, msgs, { modelName, jsonMode: true });
+          const parsedJson = extractJsonObjectFromText(llmRes.text);
+          const rawArr = Array.isArray(parsedJson?.entries) ? parsedJson.entries : (parsedJson?.entries && typeof parsedJson.entries === 'object' ? Object.values(parsedJson.entries) : []);
+          if (rawArr.length > 0) {
+            partEntries = rawArr.filter((e) => e && String(e.content || '').trim().length > 0).map((e, idx) => normalizeSillyTavernEntry({ ...e, uid: nextUid + idx, displayIndex: nextUid + idx }, nextUid + idx));
+          }
+        } catch (compileErr) {
+          console.warn('[Sidecar Lore Compile Fallback]', compileErr?.message || compileErr);
+        }
+      }
+      if (partEntries.length === 0) {
+        partEntries = fallbackCompilePartDeterministic({
+          partTitle: p.title || `Kısım ${i + 1}`, partContent: p.content, startUid: nextUid,
+          suggestedConstant: secMeta.suggestedConstant, defaultPosition: secMeta.defaultPosition, defaultOrder: secMeta.defaultOrder, defaultSticky: secMeta.defaultSticky,
+        });
+      }
+      for (const entry of partEntries) {
+        entry.uid = nextUid;
+        entry.displayIndex = nextUid;
+        compiledEntries.push(entry);
+        nextUid++;
+      }
+    }
+
+    const freshDb = readLoreDb();
+    const now = new Date().toISOString();
+    const stats = computeLorebookStats(compiledEntries);
+    const bookId = String(b.bookId || `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const existingIdx = freshDb.library.findIndex((x) => x.id === bookId || sanitizeBookFilename(x.bookName).toLowerCase() === worldTitle.toLowerCase());
+    const record = {
+      id: existingIdx >= 0 ? freshDb.library[existingIdx].id : bookId,
+      bookName: worldTitle,
+      description: String(b.description || `${parts.length} kısımlı Omnibus Lore Bible`).trim(),
+      seedPrompt: String(b.seedPrompt || proj?.seedPrompt || '').trim(),
+      sourceProjectId: b.projectId || null,
+      sourceOrigin: 'forge',
+      entries: compiledEntries,
+      ...stats,
+      createdAt: existingIdx >= 0 ? freshDb.library[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+    if (existingIdx >= 0) freshDb.library[existingIdx] = record;
+    else freshDb.library.unshift(record);
+    if (proj) {
+      const pIdx = freshDb.projects.findIndex((x) => x.id === proj.id);
+      if (pIdx >= 0) {
+        freshDb.projects[pIdx].compiledBookId = record.id;
+        freshDb.projects[pIdx].status = 'compiled';
+        freshDb.projects[pIdx].updatedAt = now;
+      }
+    }
+    writeLoreDbAtomic(freshDb);
+    if (b.writeToST !== false) {
+      try { writeLorebookToSillyTavern(__dirname, worldTitle, compiledEntries); } catch {}
+    }
+    setLoreBgJob({ running: false, kind: 'compiled', message: `Lorebook derlendi (${compiledEntries.length} girdi).`, lastBookId: record.id, entryCount: compiledEntries.length });
+  } catch (err) {
+    setLoreBgJob({ running: false, kind: 'failed', error: String(err?.message || err), message: 'Derleme hatası: ' + String(err?.message || err) });
+  } finally {
+    updateJobStatus('idle', '', 0, 0);
+  }
+}
+
+// ============================================================================
 // HTTP Server
 // ============================================================================
 const corsHeaders = (extra = {}) => ({
@@ -2014,14 +2478,31 @@ const server = http.createServer(async (req, res) => {
       const caps = await detectComfyCapabilities(db.config);
       let lmOk = false;
       try { lmOk = (await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 2500)).ok; } catch {}
+      const store = readJobsStore();
+      const pendingAckCount = store.jobs.filter((j) => j.status === 'completed' && !j.appliedToChat).length;
+      const activeJobCount = store.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
       sendJson(res, 200, {
         ok: true, version: readPackageVersion(), engine: 'krea2', port: PORT, lmStudioReachable: lmOk,
         comfyReachable: caps.comfyReachable, comfyKrea2RefInstalled: Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder),
         comfyKrea2Ready: Boolean(caps.comfyReachable && caps.unetMatched && caps.clipMatched && caps.vaeMatched && caps.hasKrea2ClipType),
         comfyKrea2RefLoraMatched: caps.refLoraMatched, clipIsFp8Warning: caps.clipIsFp8Warning,
+        networkInfo: getSidecarNetworkInfo(), activeJobCount, pendingAckCount,
       }); return;
     }
-    if (reqUrl.pathname === '/v1/status' && req.method === 'GET') { sendJson(res, 200, jobStatus); return; }
+    if (reqUrl.pathname === '/v1/status' && req.method === 'GET') {
+      const store = readJobsStore();
+      const activeJobCount = store.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
+      const pendingAckCount = store.jobs.filter((j) => j.status === 'completed' && !j.appliedToChat).length;
+      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, loreJob: loreBgJob }); return;
+    }
+    if (reqUrl.pathname === '/v1/events' && req.method === 'GET') {
+      res.writeHead(200, corsHeaders({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive' }));
+      res.write(`event: status\ndata: ${JSON.stringify(jobStatus)}\n\n`);
+      sseClients.add(res);
+      const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 15000);
+      req.on('close', () => { clearInterval(hb); sseClients.delete(res); });
+      return;
+    }
     if (reqUrl.pathname === '/v1/loras' && req.method === 'GET') {
       const caps = await detectComfyCapabilities(db.config, { forceRefresh: reqUrl.searchParams.get('refresh') === '1' });
       sendJson(res, 200, { ok: true, comfyReachable: caps.comfyReachable, hasLoraLoader: caps.hasLoraLoader, hasLoraLoaderModelOnly: caps.hasLoraLoaderModelOnly, loras: caps.availableLoras, activeLoras: normalizeActiveLoras(db.config.activeLoras) }); return;
@@ -2039,7 +2520,7 @@ const server = http.createServer(async (req, res) => {
           lmLoadedModels = list.filter((m) => m.state === 'loaded').map((m) => m.id).filter(Boolean);
         }
       } catch {}
-      sendJson(res, 200, { ...caps, lmStudioReachable, lmModelsCount, lmVlmModels, lmLoadedModels, lmVisionReady: lmVlmModels.length > 0 }); return;
+      sendJson(res, 200, { ...caps, lmStudioReachable, lmModelsCount, lmVlmModels, lmLoadedModels, lmVisionReady: lmVlmModels.length > 0, networkInfo: getSidecarNetworkInfo() }); return;
     }
     if (reqUrl.pathname === '/v1/config' && req.method === 'GET') { sendJson(res, 200, { config: db.config }); return; }
     if (reqUrl.pathname === '/v1/config' && req.method === 'PUT') {
@@ -2088,28 +2569,98 @@ const server = http.createServer(async (req, res) => {
       }
       sendJson(res, 200, { ok: true }); return;
     }
-    if (reqUrl.pathname === '/v1/turn/process' && req.method === 'POST') {
+    if (reqUrl.pathname === '/v1/jobs' && req.method === 'GET') {
+      const chatIdFilter = reqUrl.searchParams.get('chatId') || '';
+      const pendingOnly = reqUrl.searchParams.get('pendingOnly') === '1';
+      let list = readJobsStore().jobs;
+      if (chatIdFilter) list = list.filter((j) => j.chatId === chatIdFilter);
+      if (pendingOnly) {
+        list = list.filter((j) => j.status === 'queued' || j.status === 'running' || (j.status === 'completed' && !j.appliedToChat));
+      }
+      sendJson(res, 200, { ok: true, jobs: list }); return;
+    }
+    if (reqUrl.pathname.startsWith('/v1/jobs/image/') && req.method === 'GET') {
+      const safeFile = path.basename(decodeURIComponent(reqUrl.pathname.slice('/v1/jobs/image/'.length)));
+      const p = path.join(JOB_OUTPUTS_DIR, safeFile);
+      if (!safeFile || !fs.existsSync(p)) { sendJson(res, 404, { error: 'Job image not found' }); return; }
+      res.writeHead(200, corsHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }));
+      fs.createReadStream(p).pipe(res); return;
+    }
+    const jobAckMatch = reqUrl.pathname.match(/^\/v1\/jobs\/([^/]+)\/ack$/);
+    if (jobAckMatch && req.method === 'POST') {
+      const jobId = decodeURIComponent(jobAckMatch[1]);
+      const updated = updateJobRecord(jobId, { appliedToChat: true });
+      if (!updated) { sendJson(res, 404, { error: 'Job not found' }); return; }
+      sendJson(res, 200, { ok: true, job: updated }); return;
+    }
+    const jobGetMatch = reqUrl.pathname.match(/^\/v1\/jobs\/([^/]+)$/);
+    if (jobGetMatch && req.method === 'GET') {
+      const jobId = decodeURIComponent(jobGetMatch[1]);
+      const job = readJobsStore().jobs.find((j) => j.id === jobId);
+      if (!job) { sendJson(res, 404, { error: 'Job not found' }); return; }
+      sendJson(res, 200, { ok: true, job }); return;
+    }
+    if (reqUrl.pathname === '/v1/jobs/turn-process' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const cid = String(b.chatId || 'default');
-      const baseReg = b.prevSnapshot && typeof b.prevSnapshot === 'object'
-        ? normalizeRegistry(b.prevSnapshot, cid)
-        : getOrCreateChatRegistry(db, cid);
-      const aiStoryText = String(b.assistantMessage || b.aiStory || '');
-      const userMsgText = String(b.userMessage || '');
-      updateJobStatus('pass2', 'Pass 2 durum & sahne çıkarımı yapılıyor...', 0, 1);
-      const delta = await runPass2Extraction(db.config, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona);
-      const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
-      synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
-      saveChatState(cid, nextReg);
-      const imgRes = b.generateImages !== false && nextReg.scenes?.length
-        ? await generateTurnImages(db.config, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600))
-        : (updateJobStatus('idle', '', 0, 0), { images: [], hasRefEncoder: false });
-      const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
-      sendJson(res, 200, { ok: true, snapshot: nextReg, registry: nextReg, delta, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock }); return;
+      const msgId = b.messageId !== undefined && b.messageId !== null ? Number(b.messageId) : null;
+      const msgHash = String(b.messageHash || '');
+      const dedupeKey = msgId !== null ? `turn::${cid}::${msgId}::${msgHash}` : '';
+      const job = enqueueBackgroundJob({ type: 'turn_process', chatId: cid, messageId: msgId, messageHash: msgHash, dedupeKey }, (onProg) =>
+        executeTurnProcessPipeline(readDb().config, b, onProg)
+      );
+      sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
+    }
+    if (reqUrl.pathname === '/v1/jobs/turn-redraw' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const cid = String(b.chatId || 'default');
+      const msgId = b.messageId !== undefined && b.messageId !== null ? Number(b.messageId) : null;
+      const job = enqueueBackgroundJob({ type: 'turn_redraw', chatId: cid, messageId: msgId, messageHash: String(b.messageHash || '') }, async () => {
+        const curDb = readDb();
+        const reg = b.snapshot && typeof b.snapshot === 'object' ? normalizeRegistry(b.snapshot, cid) : getOrCreateChatRegistry(curDb, cid);
+        if (!reg.scenes?.length) throw new Error('Aktif sahne bulunamadı');
+        const imgRes = await generateTurnImages(curDb.config, cid, reg, reg.scenes, String(b.storyContext || ''));
+        return { ok: true, snapshot: reg, images: imgRes.images };
+      });
+      sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
+    }
+    if (reqUrl.pathname === '/v1/jobs/director-start' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const cid = String(b.chatId || 'default');
+      const job = enqueueBackgroundJob({ type: 'director_start', chatId: cid }, (onProg) =>
+        executeDirectorStartPipeline(readDb().config, b, onProg)
+      );
+      sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
+    }
+    if (reqUrl.pathname === '/v1/turn/process' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      if (b.async === true) {
+        const cid = String(b.chatId || 'default');
+        const msgId = b.messageId !== undefined && b.messageId !== null ? Number(b.messageId) : null;
+        const msgHash = String(b.messageHash || '');
+        const dedupeKey = msgId !== null ? `turn::${cid}::${msgId}::${msgHash}` : '';
+        const job = enqueueBackgroundJob({ type: 'turn_process', chatId: cid, messageId: msgId, messageHash: msgHash, dedupeKey }, (onProg) =>
+          executeTurnProcessPipeline(readDb().config, b, onProg)
+        );
+        sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
+      }
+      const result = await executeTurnProcessPipeline(db.config, b, updateJobStatus);
+      sendJson(res, 200, result); return;
     }
     if (reqUrl.pathname === '/v1/turn/redraw' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const cid = String(b.chatId || 'default');
+      if (b.async === true) {
+        const msgId = b.messageId !== undefined && b.messageId !== null ? Number(b.messageId) : null;
+        const job = enqueueBackgroundJob({ type: 'turn_redraw', chatId: cid, messageId: msgId, messageHash: String(b.messageHash || '') }, async () => {
+          const curDb = readDb();
+          const reg = b.snapshot && typeof b.snapshot === 'object' ? normalizeRegistry(b.snapshot, cid) : getOrCreateChatRegistry(curDb, cid);
+          if (!reg.scenes?.length) throw new Error('Aktif sahne bulunamadı');
+          const imgRes = await generateTurnImages(curDb.config, cid, reg, reg.scenes, String(b.storyContext || ''));
+          return { ok: true, snapshot: reg, images: imgRes.images };
+        });
+        sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
+      }
       const reg = b.snapshot && typeof b.snapshot === 'object'
         ? normalizeRegistry(b.snapshot, cid)
         : getOrCreateChatRegistry(db, cid);
@@ -2119,43 +2670,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (reqUrl.pathname === '/v1/director/start' && req.method === 'POST') {
       const b = await readJsonBody(req);
-      const cid = String(b.chatId || 'default');
-      const ideaText = String(b.idea || b.theme || 'karanlık fantezi').trim() || 'karanlık fantezi';
-      updateJobStatus('director', 'Yeni evren ve kadro hazırlanıyor...', 0, 1);
-      const r = await fetch(`${db.config.lmStudioUrl}/v1/chat/completions`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          temperature: 0.75, max_tokens: 8192,
-          messages: [
-            { role: 'system', content: 'Uncensored Webtoon RPG World Director for Krea 2. Return ONLY valid JSON matching schema. Visual descriptions in crisp natural English; opening.scene in vivid Turkish.' },
-            { role: 'user', content: `Tema: ${ideaText}\nOyuncu: ${b.userName || 'Player'}` },
-          ],
-          response_format: { type: 'json_schema', json_schema: { name: 'director_krea2_v7', strict: true, schema: DIRECTOR_SCHEMA } },
-        }),
-      });
-      if (!r.ok) throw new Error(`Director LLM hatası (${r.status})`);
-      const dir = JSON.parse(extractBalancedJson((await r.json())?.choices?.[0]?.message?.content || '{}'));
-      const reg = createEmptyRegistry(cid);
-      reg.lore_initialized = true; reg.world = dir.world || reg.world; reg.loc = normTxt(dir.opening?.loc || 'Başlangıç');
-      reg.scenes = dir.opening?.scene_visual ? [dir.opening.scene_visual] : [];
-      for (const c of dir.cast || []) {
-        const sn = String(c.name || '').trim().replace(/\s+/g, '_');
-        if (!sn) continue;
-        const wear = ensureFootwear(c.wear || [], c, dir.world?.lore || '');
-        const now = new Date().toISOString();
-        reg.characters[sn] = normalizeCharRecord({
-          name: sn, species: 'human', gender_tag: inferGenderTag(c.base_tags, c.gender_tag), base_tags: normTxt(c.base_tags),
-          personality: c.personality, secret: c.secret, wear, accessories: c.accessories || [],
-          body_sheet: { ...createEmptyBodySheet(c.body_details || c.base_tags), needs_regen: true },
-          wardrobe: { outfit_1: { id: 'outfit_1', label: c.outfit_label || 'Başlangıç Kıyafeti', pieces: wear, accessories: c.accessories || [], condition_tags: [], base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0, needs_regen: true, skip_prev_ref: false, created_at: now, updated_at: now } },
-          active_outfit_id: 'outfit_1', is_nude: false, last_loc: reg.loc, status: 'present',
-        }, sn);
+      if (b.async === true) {
+        const cid = String(b.chatId || 'default');
+        const job = enqueueBackgroundJob({ type: 'director_start', chatId: cid }, (onProg) =>
+          executeDirectorStartPipeline(readDb().config, b, onProg)
+        );
+        sendJson(res, 202, { ok: true, jobId: job.id, job }); return;
       }
-      synthesizeUserCharacterIfNeeded(reg, { is_world_setup: true }, b.userName, b.userPersona, dir.opening?.scene || '', ideaText);
-      saveChatState(cid, reg);
-      const imgRes = b.generateImages !== false && reg.scenes.length ? await generateTurnImages(db.config, cid, reg, reg.scenes, dir.opening?.scene || '') : (updateJobStatus('idle', '', 0, 0), { images: [] });
-      const ctxBlock = buildCurrentStateInjection(reg, b.userName, b.userPersona);
-      sendJson(res, 200, { ok: true, director: dir, openingText: dir.opening?.scene || '', snapshot: reg, registry: reg, images: imgRes.images, injection: ctxBlock, contextBlock: ctxBlock }); return;
+      const result = await executeDirectorStartPipeline(db.config, b, updateJobStatus);
+      sendJson(res, 200, result); return;
     }
     if (reqUrl.pathname === '/v1/character/regen-body' && req.method === 'POST') {
       const b = await readJsonBody(req);
@@ -2278,13 +2801,56 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === '/v1/lore/active-meta' && req.method === 'GET') {
       const stInfo = readSillyTavernActiveWorlds(__dirname);
+      const activeList = stInfo.globalSelect || [];
       sendJson(res, 200, {
         ok: true,
         activationRev: loreActivationRev,
         lastActivatedLorebookName,
-        globalSelect: stInfo.globalSelect || [],
+        lastActivatedBookName: lastActivatedLorebookName,
+        globalSelect: activeList,
+        activeGlobalWorlds: activeList,
         found: stInfo.found,
       });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/jobs/status' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true, loreJob: loreBgJob });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/jobs/run-all' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const projectId = String(b.projectId || '').trim();
+      if (!projectId) { sendJson(res, 400, { error: 'Proje kimliği (projectId) gerekli.' }); return; }
+      if (loreBgJob.running) {
+        sendJson(res, 202, { ok: true, alreadyRunning: true, loreJob: loreBgJob });
+        return;
+      }
+      void runLoreAllPartsBackground(readDb().config, {
+        projectId,
+        modelName: String(b.modelName || b.model || '').trim(),
+      });
+      sendJson(res, 202, { ok: true, started: true, loreJob: loreBgJob });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/jobs/pause' && req.method === 'POST') {
+      if (loreBgJob.running) {
+        setLoreBgJob({ stopRequested: true, message: 'Mevcut bölüm tamamlandıktan sonra duraklatılacak...' });
+      }
+      sendJson(res, 200, { ok: true, loreJob: loreBgJob });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/jobs/compile' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      if (loreBgJob.running) {
+        sendJson(res, 202, { ok: true, alreadyRunning: true, loreJob: loreBgJob });
+        return;
+      }
+      void runLoreCompileBackground(readDb().config, b);
+      sendJson(res, 202, { ok: true, started: true, loreJob: loreBgJob });
       return;
     }
 
@@ -2303,7 +2869,7 @@ const server = http.createServer(async (req, res) => {
       }
       const id = String(b.id || `guide_${Date.now()}`).trim();
       const name = String(b.name || 'Özel Lore Rehberi').trim().slice(0, 120);
-      const systemPrompt = String(b.systemPrompt || '').trim();
+      const systemPrompt = String(b.systemPrompt ?? b.content ?? '').trim();
       if (!systemPrompt) { sendJson(res, 400, { error: 'Sistem rehberi metni boş olamaz.' }); return; }
       const existingIdx = loreDb.guides.findIndex((g) => g.id === id);
       const record = {
@@ -2392,15 +2958,28 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/v1/lore/generate-outline' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const loreDb = readLoreDb();
-      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+      const guideId = b.guideId || proj?.guideId;
+      const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
       const guideText = String(b.guideText || guide.systemPrompt);
-      const seedPrompt = String(b.seedPrompt || '').trim();
+      const seedPrompt = String(b.seedPrompt || proj?.seedPrompt || '').trim();
       if (!seedPrompt) { sendJson(res, 400, { error: 'Başlangıç cümlesi (seed prompt) gerekli.' }); return; }
-      const worldTitle = String(b.worldTitle || '').trim();
+      const worldTitle = String(b.worldTitle || b.title || proj?.title || '').trim();
+      const modelName = String(b.modelName || b.model || proj?.modelName || '').trim();
       updateJobStatus('lore_outline', 'Lore Forge: Evren iskeleti ve süreklilik çıpası hazırlanıyor...', 0, 1);
       try {
-        const msgs = buildOutlineMessages({ worldTitle, seedPrompt, guideText, language: b.language || 'Türkçe' });
-        const result = await callLmStudioForLore(db.config, msgs, { modelName: b.modelName, temperature: 0.72 });
+        const msgs = buildOutlineMessages({ worldTitle, seedPrompt, guideText, language: b.language || proj?.language || 'Türkçe' });
+        const result = await callLmStudioForLore(db.config, msgs, { modelName, temperature: 0.72 });
+        if (proj) {
+          const freshDb = readLoreDb();
+          const pIdx = freshDb.projects.findIndex((p) => p.id === proj.id);
+          if (pIdx >= 0) {
+            freshDb.projects[pIdx].outline = result.text;
+            freshDb.projects[pIdx].continuityAnchor = result.text;
+            freshDb.projects[pIdx].updatedAt = new Date().toISOString();
+            writeLoreDbAtomic(freshDb);
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           outline: result.text,
@@ -2417,26 +2996,40 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/v1/lore/generate-part' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const loreDb = readLoreDb();
-      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+      const guideId = b.guideId || proj?.guideId;
+      const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
       const guideText = String(b.guideText || guide.systemPrompt);
       const parsed = parseGuideStructure(guideText);
       const partIndex = Math.max(0, Math.min(parsed.sections.length - 1, Number(b.partIndex || 0)));
       const sec = parsed.sections[partIndex];
+      const worldTitle = String(b.worldTitle || b.title || proj?.title || 'Yeni Evren');
+      const seedPrompt = String(b.seedPrompt || proj?.seedPrompt || '');
+      const continuityAnchor = String(b.continuityAnchor ?? proj?.continuityAnchor ?? '');
+      const previousSummaries = Array.isArray(b.previousSummaries)
+        ? b.previousSummaries
+        : (proj?.parts || [])
+            .slice(0, partIndex)
+            .filter((p) => p?.summary || p?.content)
+            .map((p) => ({ title: p.title, summary: p.summary || String(p.content || '').slice(0, 700) }));
+      const existingContent = String(b.existingContent ?? proj?.parts?.[partIndex]?.content ?? '');
+      const expandMode = Boolean(b.expandMode || b.expand);
+      const modelName = String(b.modelName || b.model || proj?.modelName || '').trim();
       updateJobStatus('lore_part', `Lore Forge: ${sec.title} yazılıyor...`, partIndex + 1, parsed.sections.length);
       try {
         const msgs = buildPartGenerationMessages({
-          worldTitle: String(b.worldTitle || 'Yeni Evren'),
-          seedPrompt: String(b.seedPrompt || ''),
+          worldTitle,
+          seedPrompt,
           guideText,
           partIndex,
-          continuityAnchor: String(b.continuityAnchor || ''),
-          previousSummaries: Array.isArray(b.previousSummaries) ? b.previousSummaries : [],
-          existingContent: String(b.existingContent || ''),
-          expandMode: Boolean(b.expandMode),
+          continuityAnchor,
+          previousSummaries,
+          existingContent,
+          expandMode,
           customInstruction: String(b.customInstruction || ''),
-          language: String(b.language || 'Türkçe'),
+          language: String(b.language || proj?.language || 'Türkçe'),
         });
-        const result = await callLmStudioForLore(db.config, msgs, { modelName: b.modelName, temperature: 0.75 });
+        const result = await callLmStudioForLore(db.config, msgs, { modelName, temperature: 0.75 });
         let summary = '';
         let anchorDelta = '';
         if (b.skipSummary !== true) {
@@ -2445,22 +3038,44 @@ const server = http.createServer(async (req, res) => {
             const sumMsgs = buildSummaryAndAnchorUpdateMessages({
               partTitle: sec.title,
               partContent: result.text,
-              currentAnchor: String(b.continuityAnchor || ''),
+              currentAnchor: continuityAnchor,
             });
-            const sumRes = await callLmStudioForLore(db.config, sumMsgs, { modelName: b.modelName, temperature: 0.35 });
+            const sumRes = await callLmStudioForLore(db.config, sumMsgs, { modelName, temperature: 0.35 });
             summary = sumRes.text;
             const deltaMatch = sumRes.text.match(/YENİ KANON EKLERİ:?([\s\S]*)$/i);
             if (deltaMatch) anchorDelta = deltaMatch[1].trim();
           } catch {}
+        }
+        const finalSummary = summary || result.text.slice(0, 700);
+        const wc = countWords(result.text);
+        if (proj) {
+          const freshDb = readLoreDb();
+          const pIdx = freshDb.projects.findIndex((p) => p.id === proj.id);
+          if (pIdx >= 0 && Array.isArray(freshDb.projects[pIdx].parts) && freshDb.projects[pIdx].parts[partIndex]) {
+            freshDb.projects[pIdx].parts[partIndex] = {
+              ...freshDb.projects[pIdx].parts[partIndex],
+              content: result.text,
+              summary: finalSummary,
+              wordCount: wc,
+              charCount: result.text.length,
+              status: 'awaiting_approval',
+              updatedAt: new Date().toISOString(),
+            };
+            if (anchorDelta) {
+              freshDb.projects[pIdx].continuityAnchor = `${freshDb.projects[pIdx].continuityAnchor || ''}\n\n[${sec.title}]\n${anchorDelta}`.trim();
+            }
+            freshDb.projects[pIdx].updatedAt = new Date().toISOString();
+            writeLoreDbAtomic(freshDb);
+          }
         }
         sendJson(res, 200, {
           ok: true,
           partIndex,
           title: sec.title,
           content: result.text,
-          summary: summary || result.text.slice(0, 700),
+          summary: finalSummary,
           anchorDelta,
-          wordCount: countWords(result.text),
+          wordCount: wc,
           charCount: result.text.length,
           model: result.model,
         });
@@ -2473,11 +3088,16 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/v1/lore/compile' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const loreDb = readLoreDb();
-      const parts = Array.isArray(b.parts) ? b.parts.filter((p) => String(p?.content || '').trim().length > 0) : [];
+      const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+      const rawParts = Array.isArray(b.parts) && b.parts.length ? b.parts : (proj?.parts || []);
+      const parts = rawParts.filter((p) => String(p?.content || '').trim().length > 0);
       if (!parts.length) { sendJson(res, 400, { error: 'Derlenecek en az bir dolu lore bölümü gerekli.' }); return; }
-      const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || 'Yeni_Lorebook');
-      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || proj?.title || 'Yeni_Lorebook');
+      const guideId = b.guideId || proj?.guideId;
+      const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
       const parsedGuide = parseGuideStructure(b.guideText || guide.systemPrompt);
+      const deterministicOnly = b.deterministicOnly === true || b.useLlm === false;
+      const modelName = String(b.modelName || b.model || proj?.modelName || '').trim();
       const compiledEntries = [];
       let nextUid = 0;
 
@@ -2487,7 +3107,7 @@ const server = http.createServer(async (req, res) => {
           const secMeta = parsedGuide.sections[p.index ?? i] || {};
           updateJobStatus('lore_compile', `SillyTavern World Info derleniyor (${i + 1}/${parts.length}): ${p.title || `Kısım ${i + 1}`}...`, i + 1, parts.length);
           let partEntries = [];
-          if (b.deterministicOnly !== true) {
+          if (!deterministicOnly) {
             try {
               const msgs = buildCompilePartToWorldInfoMessages({
                 worldTitle,
@@ -2500,7 +3120,7 @@ const server = http.createServer(async (req, res) => {
                 defaultOrder: secMeta.defaultOrder,
                 defaultSticky: secMeta.defaultSticky,
               });
-              const llmRes = await callLmStudioForLore(db.config, msgs, { modelName: b.modelName, jsonMode: true });
+              const llmRes = await callLmStudioForLore(db.config, msgs, { modelName, jsonMode: true });
               const parsedJson = extractJsonObjectFromText(llmRes.text);
               const rawArr = Array.isArray(parsedJson?.entries)
                 ? parsedJson.entries
@@ -2541,7 +3161,7 @@ const server = http.createServer(async (req, res) => {
           id: existingIdx >= 0 ? loreDb.library[existingIdx].id : bookId,
           bookName: worldTitle,
           description: String(b.description || `${parts.length} kısımlı Omnibus Lore Bible`).trim(),
-          seedPrompt: String(b.seedPrompt || '').trim(),
+          seedPrompt: String(b.seedPrompt || proj?.seedPrompt || '').trim(),
           sourceProjectId: b.projectId || null,
           sourceOrigin: 'forge',
           entries: compiledEntries,
@@ -2551,6 +3171,14 @@ const server = http.createServer(async (req, res) => {
         };
         if (existingIdx >= 0) loreDb.library[existingIdx] = record;
         else loreDb.library.unshift(record);
+        if (proj) {
+          const pIdx = loreDb.projects.findIndex((x) => x.id === proj.id);
+          if (pIdx >= 0) {
+            loreDb.projects[pIdx].compiledBookId = record.id;
+            loreDb.projects[pIdx].status = 'compiled';
+            loreDb.projects[pIdx].updatedAt = now;
+          }
+        }
         writeLoreDbAtomic(loreDb);
 
         let stWriteInfo = null;
@@ -2561,6 +3189,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, {
           ok: true,
           book: record,
+          entryCount: compiledEntries.length,
           stJson: buildSillyTavernWorldInfoFile(compiledEntries),
           stFilePath: stWriteInfo?.filePath || null,
         });
@@ -2574,10 +3203,10 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       const loreDb = readLoreDb();
       const now = new Date().toISOString();
-      const bookName = sanitizeBookFilename(b.bookName || 'Yeni_Lorebook');
+      const bookName = sanitizeBookFilename(b.bookName || b.name || 'Yeni_Lorebook');
       const entries = Array.isArray(b.entries)
         ? b.entries.map((e, idx) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
-        : parseSillyTavernWorldInfoFile(b.stJson || b);
+        : parseSillyTavernWorldInfoFile(b.stJson || b.worldInfo || b);
       const stats = computeLorebookStats(entries);
       const id = String(b.id || `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
       const existingIdx = loreDb.library.findIndex((x) => x.id === id);

@@ -933,7 +933,7 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.1.0 (Krea 2 + Lore Forge & SillyTavern World Info) — Hizli Baslangic',
+      'Webtoon RPG Orkestrator v7.2.0 (Krea 2 + Lore Forge & SillyTavern World Info) — Hizli Baslangic',
       '==================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
@@ -951,7 +951,9 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI — Lore Forge & SillyTavern World Info Kutuphanesi (v7.1.0):',
+      '4) YENI — Mobil, Arka Plan Kurtarma & Tailscale Uzaktan Erisim (v7.2.0):',
+      '   - Telefonda ust-orta canli bildirimler, arka planda yarim kalmayan Sidecar is kuyrugu',
+      '   - Launcher icinde tek tikla Tailscale (100.x.y.z) & Windows Guvenlik Duvari (3847/3848/8000 Any) acma!',
       '   - http://127.0.0.1:3847 adresinde "Lore Stüdyo & Kütüphane" sekmesinden tek cumleyle cikti limitsiz',
       '     10 kisimli Master Omnibus Lore Bible uretin, rehberi dilediginiz gibi duzenleyin, SillyTavern World Info',
       '     JSON\'a derleyin ve tek tikla SillyTavern Global World Info\'da aktif edin!',
@@ -965,7 +967,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.1.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.2.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -992,14 +994,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.1.0';
+      let pkgVersion = '7.2.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.1.0
+        // default 7.2.0
       }
 
       const defaultSummary = pkgNotes
@@ -1332,26 +1334,39 @@ async function startServer() {
       const b = req.body || {};
       const loreDb = readServerLoreDb();
       const db = ensureDb();
-      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+      const guideId = b.guideId || proj?.guideId;
+      const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
       const guideText = String(b.guideText || guide.systemPrompt);
-      const seedPrompt = String(b.seedPrompt || '').trim();
+      const seedPrompt = String(b.seedPrompt || proj?.seedPrompt || '').trim();
       if (!seedPrompt) {
         res.status(400).json({ error: 'Başlangıç cümlesi (seed prompt) gerekli.' });
         return;
       }
-      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+      const engine = b.engine === 'gemini' ? 'gemini' : (proj?.engine || 'lmstudio');
+      const modelName = String(b.modelName || b.model || proj?.modelName || '').trim();
       const msgs = buildOutlineMessages({
-        worldTitle: String(b.worldTitle || ''),
+        worldTitle: String(b.worldTitle || b.title || proj?.title || ''),
         seedPrompt,
         guideText,
-        language: String(b.language || 'Türkçe'),
+        language: String(b.language || proj?.language || 'Türkçe'),
       });
       const result = await runLoreLlm({
         engine,
-        modelName: b.modelName,
+        modelName,
         lmStudioUrl: db.config.lmStudioUrl,
         messages: msgs,
       });
+      if (proj) {
+        const freshDb = readServerLoreDb();
+        const pIdx = freshDb.projects.findIndex((p) => p.id === proj.id);
+        if (pIdx >= 0) {
+          freshDb.projects[pIdx].outline = result.text;
+          freshDb.projects[pIdx].continuityAnchor = result.text;
+          freshDb.projects[pIdx].updatedAt = new Date().toISOString();
+          saveServerLoreDb(freshDb);
+        }
+      }
       res.json({
         ok: true,
         outline: result.text,
@@ -1442,17 +1457,18 @@ async function startServer() {
       const b = req.body || {};
       const loreDb = readServerLoreDb();
       const db = ensureDb();
-      const parts = Array.isArray(b.parts)
-        ? b.parts.filter((p: { content?: string }) => String(p?.content || '').trim().length > 0)
-        : [];
+      const proj = b.projectId ? loreDb.projects.find((p) => p.id === b.projectId) : null;
+      const rawParts = Array.isArray(b.parts) && b.parts.length ? b.parts : (proj?.parts || []);
+      const parts = rawParts.filter((p: { content?: string }) => String(p?.content || '').trim().length > 0);
       if (!parts.length) {
         res.status(400).json({ error: 'Derlenecek en az bir dolu lore bölümü gerekli.' });
         return;
       }
-      const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || 'Yeni_Lorebook');
-      const guide = loreDb.guides.find((g) => g.id === b.guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
+      const worldTitle = sanitizeBookFilename(b.bookName || b.worldTitle || proj?.title || 'Yeni_Lorebook');
+      const guideId = b.guideId || proj?.guideId;
+      const guide = loreDb.guides.find((g) => g.id === guideId) || loreDb.guides[0] || createDefaultGuideTemplate();
       const parsedGuide = parseGuideStructure(b.guideText || guide.systemPrompt);
-      const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
+      const engine = b.engine === 'gemini' ? 'gemini' : (proj?.engine || 'lmstudio');
       const compiledEntries: SillyTavernWorldInfoEntry[] = [];
       let nextUid = 0;
 
@@ -1542,6 +1558,7 @@ async function startServer() {
       res.json({
         ok: true,
         book: record,
+        entryCount: compiledEntries.length,
         stJson: buildSillyTavernWorldInfoFile(compiledEntries),
       });
     } catch (err) {
@@ -1554,10 +1571,10 @@ async function startServer() {
     const loreDb = readServerLoreDb();
     const b = req.body || {};
     const now = new Date().toISOString();
-    const bookName = sanitizeBookFilename(b.bookName || 'Yeni_Lorebook');
+    const bookName = sanitizeBookFilename(b.bookName || b.name || 'Yeni_Lorebook');
     const entries = Array.isArray(b.entries)
       ? b.entries.map((e: Record<string, unknown>, idx: number) => normalizeSillyTavernEntry({ ...e, uid: idx, displayIndex: idx }, idx))
-      : parseSillyTavernWorldInfoFile(b.stJson || b);
+      : parseSillyTavernWorldInfoFile(b.stJson || b.worldInfo || b);
     const stats = computeLorebookStats(entries);
     const id = String(b.id || `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
     const existingIdx = loreDb.library.findIndex((x) => x.id === id);
