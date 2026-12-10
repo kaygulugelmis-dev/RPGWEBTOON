@@ -39,6 +39,7 @@ import {
   createDefaultGuideTemplate,
   extractJsonObjectFromText,
   fallbackCompilePartDeterministic,
+  normalizeCardMode,
   normalizeSillyTavernEntry,
   parseCharacterCardLlmJson,
   parseGuideStructure,
@@ -820,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.2',
+      'Pass 2 v7.5.3',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -995,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.2 (Krea 2 + Saf Evren Lore + ST Karakter Rol Karti) — Hizli Baslangic',
-      '=======================================================================================================',
+      'Webtoon RPG Orkestrator v7.5.3 (Krea 2 Giyinik Kart Referansi + Oyuncu Persona + Saf Evren Lore) — Hizli Baslangic',
+      '================================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1013,12 +1014,12 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.2) — Saf Evren Lore + Evren-Ici Karakter Rol Karti & LM Studio Taslak Onarimi:',
-      '   - Lore Uretici artik kahraman/olay dayatmadan yalnizca Evreni (cografya, devletler, ekonomi, buyu yasalari,',
-      '     gerilim odaklari, RPG hakem kurallari) uretir.',
-      '   - ST Karakter Karti sekmesinde istege bagli "Karakter Konsepti / Bu Evrendeki Rolu" alanina fikrinizi yazarak',
-      '     secili evrenin icine uygun karakter ve rol tasiyan V2 .PNG karti uretebilirsiniz (extensions.world ile baglanir).',
-      '   - LM Studio ile kart taslagi uretirken ortaya cikan baglanti/ayristirma hatalari tamamen giderildi.',
+      '4) YENI (v7.5.3) — Krea 2 Giyinik Kart Referansi + Oyuncu (Persona / {{user}}) Modu:',
+      '   - Kart stüdyosunda Krea 2 görseli bitene kadar beklenir, boş kart kaydedilmez.',
+      '   - Oluşturulan 640x1152 tam boy giyinik referans hikâyenin 1. turunda yeniden çizilmeden doğrudan sahneye bağlanır',
+      '     (anlatıcı/NPC kartlarında veya 1. turda soyunma/kıyafet değişiminde ise sıfırdan üretim normal devam eder).',
+      '   - Kart tipinde artık "Oyuncu Kartı / Ana Karakterim ({{user}})" seçeneği mevcuttur; kaydedildiğinde',
+      '     SillyTavern/data/default-user/User Avatars/ altına yazılıp doğrudan aktif {{user}} yapılır.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1029,7 +1030,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.2-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.3-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1056,14 +1057,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.2';
+      let pkgVersion = '7.5.3';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.2
+        // default 7.5.3
       }
 
       const defaultSummary = pkgNotes
@@ -1687,7 +1688,7 @@ async function startServer() {
       const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProj?.seedPrompt || '').trim();
       const continuityAnchor = String(b.continuityAnchor || linkedProj?.continuityAnchor || '').trim();
       const characterConcept = String(b.characterConcept || '').trim();
-      const cardMode: CharacterCardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
+      const cardMode: CharacterCardMode = normalizeCardMode(b.cardMode);
       const language = String(b.language || linkedProj?.language || 'Türkçe').trim();
       const engine = b.engine === 'gemini' ? 'gemini' : 'lmstudio';
       const modelName = String(b.modelName || b.model || '').trim();

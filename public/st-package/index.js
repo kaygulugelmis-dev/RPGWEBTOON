@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.5.2';
+let sidecarVersion = '7.5.3';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -226,6 +226,7 @@ function getCharacterCardContext(ctx) {
       description: ch?.description || ch?.data?.description || '',
       personality: ch?.personality || ch?.data?.personality || '',
       scenario: ch?.scenario || ch?.data?.scenario || '',
+      forgeMeta: ch?.data?.extensions?.webtoon_rpg_lore_forge || ch?.extensions?.webtoon_rpg_lore_forge || null,
     };
   } catch {
     return null;
@@ -246,12 +247,22 @@ function getUserPersonaContext(ctx) {
       ctx?.chatMetadata?.persona_description ||
       ctx?.persona ||
       '';
+    const storedForge =
+      (defaultPersonaKey && ctx?.extensionSettings?.[EXT_ID]?.playerPersonas?.[defaultPersonaKey]) ||
+      null;
+    const displayName =
+      (defaultPersonaKey && pus.personas && typeof pus.personas[defaultPersonaKey] === 'string' && pus.personas[defaultPersonaKey]) ||
+      ctx?.name1 ||
+      pus?.persona_name ||
+      'Player';
     return {
-      name: ctx?.name1 || pus?.persona_name || 'Player',
+      name: String(displayName || 'Player').trim(),
+      avatarFilename: String(defaultPersonaKey || ''),
       description: typeof rawDesc === 'string' ? rawDesc.trim() : '',
+      forgeMeta: storedForge,
     };
   } catch {
-    return { name: ctx?.name1 || 'Player', description: '' };
+    return { name: ctx?.name1 || 'Player', description: '', forgeMeta: null };
   }
 }
 
@@ -1415,7 +1426,7 @@ function registerSlashCommands() {
   }
 }
 
-function showLoreReloadBanner(bookName) {
+function showLoreReloadBanner(bookName, customTitle = '', customMessage = '') {
   try {
     const id = 'webtoon-rpg-lore-reload-banner';
     let el = document.getElementById(id);
@@ -1425,9 +1436,13 @@ function showLoreReloadBanner(bookName) {
       el.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 52px);right:14px;z-index:2147482500;max-width:min(92vw,360px);background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;padding:12px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;font-size:13px;';
       document.body.appendChild(el);
     }
+    const headerTitle = customTitle || 'Yeni Lorebook Aktif Edildi';
+    const bodyHtml = customMessage
+      ? customMessage
+      : `<b>${escapeHtml(bookName || 'World Info')}</b> SillyTavern ayarlarına işlendi. Değişikliğin sohbete anında yansıması için sayfayı yenileyin.`;
     el.innerHTML =
-      `<div style="font-weight:700;margin-bottom:4px;color:#38bdf8;">Yeni Lorebook Aktif Edildi</div>` +
-      `<div style="color:#cbd5e1;margin-bottom:10px;line-height:1.4;"><b>${escapeHtml(bookName || 'World Info')}</b> SillyTavern ayarlarına işlendi. Değişikliğin sohbete anında yansıması için sayfayı yenileyin.</div>` +
+      `<div style="font-weight:700;margin-bottom:4px;color:#38bdf8;">${escapeHtml(headerTitle)}</div>` +
+      `<div style="color:#cbd5e1;margin-bottom:10px;line-height:1.4;">${bodyHtml}</div>` +
       `<div style="display:flex;gap:8px;justify-content:flex-end;">` +
         `<button type="button" id="${id}-dismiss" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px;">Kapat</button>` +
         `<button type="button" id="${id}-reload" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;border-radius:6px;padding:6px 10px;cursor:pointer;font-weight:600;font-size:12px;">Yenile ve Yükle</button>` +
@@ -1452,8 +1467,63 @@ async function checkSidecarLoreActivation(initial = false) {
     }
     if (rev > lastKnownLoreActivationRev) {
       lastKnownLoreActivationRev = rev;
+      const activatedPlayer = meta?.lastActivatedPlayer && Number(meta.lastActivatedPlayer.rev) === rev ? meta.lastActivatedPlayer : null;
       const createdCard = meta?.lastCreatedCard && Number(meta.lastCreatedCard.rev) === rev ? meta.lastCreatedCard : null;
-      if (createdCard) {
+
+      if (activatedPlayer && activatedPlayer.avatarFilename) {
+        try {
+          const ctx = getContextSafe();
+          if (ctx) {
+            const avatar = String(activatedPlayer.avatarFilename);
+            const playerName = String(activatedPlayer.name || avatar.replace(/\.png$/i, '')).trim();
+            const personaDesc = String(activatedPlayer.personaDescription || '').trim();
+            const linkedWorld = String(activatedPlayer.linkedWorld || '').trim();
+
+            ctx.user_avatar = avatar;
+            ctx.name1 = playerName;
+            if (ctx.powerUserSettings && typeof ctx.powerUserSettings === 'object') {
+              ctx.powerUserSettings.default_persona = avatar;
+              ctx.powerUserSettings.personas = ctx.powerUserSettings.personas || {};
+              ctx.powerUserSettings.personas[avatar] = playerName;
+              ctx.powerUserSettings.persona_descriptions = ctx.powerUserSettings.persona_descriptions || {};
+              ctx.powerUserSettings.persona_descriptions[avatar] = {
+                description: personaDesc,
+                position: 0,
+                depth: 2,
+                role: 0,
+                lorebook: linkedWorld,
+              };
+              ctx.powerUserSettings.persona_description = personaDesc;
+              ctx.powerUserSettings.persona_description_lorebook = linkedWorld;
+            }
+            if (ctx.extensionSettings && activatedPlayer.forgeMeta) {
+              ctx.extensionSettings[EXT_ID] = ctx.extensionSettings[EXT_ID] || {};
+              ctx.extensionSettings[EXT_ID].playerPersonas = ctx.extensionSettings[EXT_ID].playerPersonas || {};
+              ctx.extensionSettings[EXT_ID].playerPersonas[avatar] = activatedPlayer.forgeMeta;
+            }
+            if (typeof ctx.saveSettingsDebounced === 'function') {
+              ctx.saveSettingsDebounced();
+            }
+            lastSyncedContextKey = '';
+          }
+        } catch {}
+
+        showLoreReloadBanner(
+          activatedPlayer.name,
+          'Aktif Oyuncu ({{user}}) Güncellendi',
+          `<b>${escapeHtml(activatedPlayer.name || 'Oyuncu')}</b> SillyTavern'da ana karakter (<code>{{user}}</code> Persona) olarak seçildi` +
+            (activatedPlayer.linkedWorld ? ` · Bağlı Lorebook: <code>${escapeHtml(activatedPlayer.linkedWorld)}</code>.` : '.') +
+            ' Arayüz avatarının tam güncellenmesi için gerekirse sayfayı yenileyin.'
+        );
+        if (typeof window.toastr?.success === 'function') {
+          window.toastr.success(
+            `Aktif Oyuncu ({{user}}): <b>${escapeHtml(activatedPlayer.name || '')}</b>` +
+              (activatedPlayer.linkedWorld ? ` (Lore: <code>${escapeHtml(activatedPlayer.linkedWorld)}</code>)` : ''),
+            'Lore Stüdyo · Oyuncu Kartı',
+            { timeOut: 10000 }
+          );
+        }
+      } else if (createdCard) {
         try {
           const ctx = getContextSafe();
           if (typeof ctx?.getCharacters === 'function') {

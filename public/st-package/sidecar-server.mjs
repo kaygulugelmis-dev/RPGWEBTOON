@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.2)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.3)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
 //        + RTX 5080 Lossless Optimizations (FP8 Fast, SageAttention, Lazy Cards, Smart VRAM, Upload Cache)
-//        + Lore Forge & SillyTavern World Info (Lorebook) Engine + Persistent Background Jobs
+//        + Lore Forge & SillyTavern World Info (Lorebook) + Player Persona + Card-to-Turn1 Clothed Ref Reuse
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import { renderSidecarHtml } from './sidecar-ui.mjs';
 import {
+  activatePlayerPersonaInSillyTavern,
   buildCharacterCardMessages,
   buildCompilePartToWorldInfoMessages,
   buildDeterministicCharacterCard,
@@ -29,6 +30,7 @@ import {
   extractJsonObjectFromText,
   fallbackCompilePartDeterministic,
   getSillyTavernUserPaths,
+  normalizeCardMode,
   normalizeSillyTavernEntry,
   parseCharacterCardLlmJson,
   parseGuideStructure,
@@ -37,10 +39,12 @@ import {
   sanitizeBookFilename,
   sanitizeCardFilename,
   scanSillyTavernCharactersFolder,
+  scanSillyTavernUserPersonas,
   scanSillyTavernWorldsFolder,
   setSillyTavernGlobalActiveLorebook,
   writeCharacterCardToSillyTavern,
   writeLorebookToSillyTavern,
+  writePlayerPersonaToSillyTavern,
 } from './lore-engine.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -175,7 +179,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.2');
+  return (cachedPackageVersion = '7.5.3');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -1672,6 +1676,20 @@ const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || ''
 // Uses currently loaded active RP model by default (zero model swap / zero Lore KV cache eviction).
 async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null) {
   const known = Object.values(prevReg.characters || {}).map((c) => `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${(c.wear || []).join(', ')}], status=${c.status}`).join('\n');
+  let seedHintBlock = '';
+  if (!known && (prevReg.turn_count || 0) === 0) {
+    try {
+      const seeds = resolveCardVisualSeedsForTurn(readLoreDb(), { userName, characterCard: card, userPersona: persona });
+      const hintLines = [];
+      if (seeds.focalSeed && seeds.focalSeed.cardMode !== 'narrator') {
+        hintLines.push(`CARD_INITIAL_VISUAL (${seeds.focalSeed.name}): gender=${seeds.focalSeed.genderTag}, base="${seeds.focalSeed.visualBaseTags}", initial_wear=[${(seeds.focalSeed.initialWearPieces || []).join(', ')}]`);
+      }
+      if (seeds.playerSeed) {
+        hintLines.push(`PLAYER_INITIAL_VISUAL (${seeds.playerSeed.name}): gender=${seeds.playerSeed.genderTag}, base="${seeds.playerSeed.visualBaseTags}", initial_wear=[${(seeds.playerSeed.initialWearPieces || []).join(', ')}]`);
+      }
+      if (hintLines.length) seedHintBlock = `\nPRE_RENDERED_VISUAL_HINTS (unless story describes different outfit/undressing, keep initial wear aligned):\n${hintLines.join('\n')}`;
+    } catch {}
+  }
   const fastNote = cfg.pass2FastReasoning !== false
     ? ' Output the valid JSON immediately without verbose preamble or lengthy deliberation.'
     : '';
@@ -1684,7 +1702,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
         content:
           'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], wear_remove=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (e.g. removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY the removed garment(s) in wear_remove (matching their exact name from KNOWN wear), keep wear_set=[], add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (e.g. undressing to put on a new dress/armor/clothes): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") and list the full new outfit pieces in wear_set. Always include footwear for newly dressed full outfits. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.' + fastNote,
       },
-      { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
+      { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}${seedHintBlock}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
     ],
     response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
   };
@@ -2029,8 +2047,9 @@ async function fetchComfyHistoryImage(comfyUrl, pid) {
   return null;
 }
 
-async function executeComfyWorkflowWithMeta(cfg, graph) {
+async function executeComfyWorkflowWithMeta(cfg, graph, opts = {}) {
   const t0 = Date.now();
+  const timeoutMs = Math.max(30_000, Number(opts.timeoutMs) || 180_000);
   const clientId = `wrpg_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   let ws = null;
   let wsDoneResolve = null;
@@ -2068,7 +2087,7 @@ async function executeComfyWorkflowWithMeta(cfg, graph) {
 
     const start = Date.now();
     let imgInfo = null;
-    while (Date.now() - start < 180_000) {
+    while (Date.now() - start < timeoutMs) {
       if (wsExecutionError) throw wsExecutionError;
       imgInfo = await fetchComfyHistoryImage(cfg.comfyUrl, pid);
       if (imgInfo) break;
@@ -2408,6 +2427,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
 let loreActivationRev = Date.now();
 let lastActivatedLorebookName = '';
 let lastCreatedCardMeta = null;
+let lastActivatedPlayerMeta = null;
 
 function writeLoreDbAtomic(loreDb) {
   const tmp = `${LORE_DB_FILE}.${process.pid}.${Date.now()}.tmp`;
@@ -2418,7 +2438,7 @@ function writeLoreDbAtomic(loreDb) {
 function readLoreDb() {
   const defGuide = createDefaultGuideTemplate();
   if (!fs.existsSync(LORE_DB_FILE)) {
-    const init = { guides: [defGuide], projects: [], library: [] };
+    const init = { guides: [defGuide], projects: [], library: [], cardVisualSeeds: {} };
     writeLoreDbAtomic(init);
     return init;
   }
@@ -2443,14 +2463,344 @@ function readLoreDb() {
       guides,
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       library: Array.isArray(parsed.library) ? parsed.library : [],
+      cardVisualSeeds: (parsed.cardVisualSeeds && typeof parsed.cardVisualSeeds === 'object' && !Array.isArray(parsed.cardVisualSeeds))
+        ? parsed.cardVisualSeeds
+        : {},
     };
     if (upgradedDefault) {
       try { writeLoreDbAtomic(result); } catch {}
     }
     return result;
   } catch {
-    return { guides: [defGuide], projects: [], library: [] };
+    return { guides: [defGuide], projects: [], library: [], cardVisualSeeds: {} };
   }
+}
+
+const normSeedKey = (name) => String(name || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/\s+/g, '_');
+
+function extractVisualSpecFromCardDraft(card = {}) {
+  const mode = normalizeCardMode(card.cardMode || card?.data?.extensions?.webtoon_rpg_lore_forge?.cardMode);
+  const name = String(card.name || card?.data?.name || 'Karakter').trim();
+  const desc = String(card.description || card?.data?.description || '').trim();
+  const portraitPrompt = String(
+    card.visual_portrait_prompt ||
+    card.visualPortraitPrompt ||
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.visualPortraitPrompt ||
+    ''
+  ).trim();
+  const rawBase = normTxt(
+    card.visual_base_tags ||
+    card.visualBaseTags ||
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.visualBaseTags ||
+    ''
+  );
+  const rawBody = normTxt(
+    card.visual_body_details ||
+    card.visualBodyDetails ||
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.visualBodyDetails ||
+    ''
+  );
+  const explicitGender = String(
+    card.gender_tag ||
+    card.genderTag ||
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.genderTag ||
+    ''
+  ).trim();
+  const genderTag = inferGenderTag(`${rawBase} ${portraitPrompt} ${desc}`, explicitGender);
+  const isMale = genderTag === '1boy';
+  const defaultBase = isMale
+    ? 'handsome young adult man, short dark tousled hair, sharp expressive eyes, natural fair skin'
+    : 'striking young adult woman, long dark wavy hair, luminous expressive eyes, natural fair skin';
+  const visualBaseTags = rawBase || (portraitPrompt ? normTxt(portraitPrompt.slice(0, 220)) : defaultBase);
+  const visualBodyDetails = rawBody || (isMale ? '182cm athletic lean male build' : '170cm slender athletic female build');
+
+  const rawWearInput =
+    card.initial_wear_pieces ??
+    card.initialWearPieces ??
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.initialWearPieces ??
+    [];
+  let wearList = Array.isArray(rawWearInput)
+    ? rawWearInput.map(normTxt).filter(Boolean)
+    : typeof rawWearInput === 'string'
+      ? rawWearInput.split(/[\n,;]+/).map(normTxt).filter(Boolean)
+      : [];
+  if (!wearList.length && mode !== 'narrator') {
+    wearList = isMale
+      ? ['dark weathered travel coat over fitted charcoal tunic', 'dark tailored trousers', 'leather utility belt', 'sturdy dark leather boots']
+      : ['fitted dark traveler coat over slate tunic', 'dark fitted trousers', 'leather belt with pouch', 'dark leather ankle boots'];
+  }
+  const initialWearPieces = mode === 'narrator'
+    ? []
+    : ensureFootwear(wearList, { gender_tag: genderTag }, `${portraitPrompt} ${desc}`);
+  const initialOutfitLabel = String(
+    card.initial_outfit_label ||
+    card.initialOutfitLabel ||
+    card?.data?.extensions?.webtoon_rpg_lore_forge?.initialOutfitLabel ||
+    'Başlangıç Takımı'
+  ).trim();
+
+  return {
+    cardMode: mode,
+    name,
+    genderTag,
+    visualBaseTags,
+    visualBodyDetails,
+    initialOutfitLabel,
+    initialWearPieces,
+    visualPortraitPrompt: portraitPrompt,
+  };
+}
+
+function buildCardClothedPortraitSpec(card = {}, cfg = {}) {
+  const spec = extractVisualSpecFromCardDraft(card);
+  const style = stripPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
+  const triggers = collectLoraTriggers(cfg, 'card');
+
+  if (spec.cardMode === 'narrator') {
+    const narratorPrompt = spec.visualPortraitPrompt
+      || `Cinematic dark fantasy scene illustration for ${spec.name}, dramatic atmospheric lighting, rich environmental depth, vertical 2:3 framing`;
+    return {
+      isClothedRef: false,
+      width: 768,
+      height: 1152,
+      prompt: `${style}. ${narratorPrompt}${triggers ? ` ${triggers}.` : ''}`,
+      negativePrompt: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
+      loraScope: 'card',
+      stepsOverride: Math.max(4, Math.min(28, Number(cfg.refSheetSteps) || 6)),
+      spec,
+    };
+  }
+
+  // Shared 640x1152 studio clothed reference format (works identically as ST card cover + Turn-1 outfit_ref)
+  const fakeChar = {
+    name: spec.name,
+    gender_tag: spec.genderTag,
+    base_tags: spec.visualBaseTags,
+    body_sheet: { body_tags: spec.visualBodyDetails },
+  };
+  const fakeOutfit = {
+    id: 'outfit_1',
+    label: spec.initialOutfitLabel,
+    pieces: spec.initialWearPieces,
+    accessories: [],
+    condition_tags: [],
+    partial_undressed: false,
+  };
+  const baseSpec = buildOutfitSheetPrompt(fakeChar, fakeOutfit, cfg, null, 'body_ref');
+  const customTone = spec.visualPortraitPrompt
+    ? ` Character visual cues: ${stripPunct(spec.visualPortraitPrompt)}.`
+    : '';
+  const finalPrompt = `${baseSpec.prompt}${customTone}`.replace(/\s+/g, ' ').trim();
+
+  return {
+    isClothedRef: true,
+    width: 640,
+    height: 1152,
+    prompt: finalPrompt,
+    negativePrompt: baseSpec.negativePrompt,
+    loraScope: 'card',
+    stepsOverride: baseSpec.stepsOverride,
+    spec,
+  };
+}
+
+function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFilename = '') {
+  if (!loreDb) return null;
+  if (!loreDb.cardVisualSeeds || typeof loreDb.cardVisualSeeds !== 'object') loreDb.cardVisualSeeds = {};
+  const data = cardOrV2?.data && typeof cardOrV2.data === 'object' ? cardOrV2.data : cardOrV2;
+  const forgeMeta = data?.extensions?.webtoon_rpg_lore_forge || {};
+  const spec = extractVisualSpecFromCardDraft({ ...data, ...forgeMeta, name: data?.name || cardOrV2?.name });
+  const key = normSeedKey(spec.name);
+  if (!key) return null;
+
+  const cleanAsset = spec.cardMode === 'narrator' ? '' : path.basename(String(assetFilename || forgeMeta?.clothedRefAssetFile || '').trim());
+  const assetExists = Boolean(cleanAsset && fs.existsSync(path.join(REFS_DIR, cleanAsset)));
+
+  if (!assetExists || spec.cardMode === 'narrator') {
+    delete loreDb.cardVisualSeeds[key];
+    return null;
+  }
+
+  const record = {
+    name: spec.name,
+    cardMode: spec.cardMode,
+    linkedBookName: sanitizeBookFilename(bookName || data?.extensions?.world || forgeMeta?.linkedBookName || ''),
+    clothedRefAssetFile: cleanAsset,
+    genderTag: spec.genderTag,
+    visualBaseTags: spec.visualBaseTags,
+    visualBodyDetails: spec.visualBodyDetails,
+    initialOutfitLabel: spec.initialOutfitLabel,
+    initialWearPieces: spec.initialWearPieces,
+    updatedAt: new Date().toISOString(),
+  };
+  loreDb.cardVisualSeeds[key] = record;
+  return record;
+}
+
+function buildSeedObjFromMeta(name, meta, fallbackRecord = null) {
+  if (!meta && !fallbackRecord) return null;
+  const mode = normalizeCardMode(meta?.cardMode || fallbackRecord?.cardMode || 'focal');
+  if (mode === 'narrator') return null;
+  const asset = path.basename(String(meta?.clothedRefAssetFile || fallbackRecord?.clothedRefAssetFile || '').trim());
+  if (!asset || !fs.existsSync(path.join(REFS_DIR, asset))) return null;
+  return {
+    name: String(name || fallbackRecord?.name || '').trim(),
+    cardMode: mode,
+    linkedBookName: String(meta?.linkedBookName || fallbackRecord?.linkedBookName || '').trim(),
+    clothedRefAssetFile: asset,
+    genderTag: String(meta?.genderTag || fallbackRecord?.genderTag || '').trim(),
+    visualBaseTags: String(meta?.visualBaseTags || fallbackRecord?.visualBaseTags || '').trim(),
+    visualBodyDetails: String(meta?.visualBodyDetails || fallbackRecord?.visualBodyDetails || '').trim(),
+    initialOutfitLabel: String(meta?.initialOutfitLabel || fallbackRecord?.initialOutfitLabel || 'Başlangıç Takımı').trim(),
+    initialWearPieces: Array.isArray(meta?.initialWearPieces) && meta.initialWearPieces.length
+      ? meta.initialWearPieces
+      : (Array.isArray(fallbackRecord?.initialWearPieces) ? fallbackRecord.initialWearPieces : []),
+  };
+}
+
+function resolveCardVisualSeedsForTurn(loreDb, b = {}) {
+  const seedsMap = loreDb?.cardVisualSeeds || {};
+  const card = b.characterCard || null;
+  const cardName = String(card?.name || '').trim();
+  const cardFallback = cardName ? seedsMap[normSeedKey(cardName)] : null;
+  const focalSeed = card
+    ? buildSeedObjFromMeta(cardName, card?.forgeMeta || card?.data?.extensions?.webtoon_rpg_lore_forge || null, cardFallback)
+    : null;
+
+  const persona = b.userPersona || null;
+  const pName = String(persona?.name || b.userName || '').trim();
+  const personaFallback = pName ? seedsMap[normSeedKey(pName)] : null;
+  const playerSeed = pName
+    ? buildSeedObjFromMeta(pName, persona?.forgeMeta || null, personaFallback)
+    : null;
+
+  return { focalSeed, playerSeed };
+}
+
+function isSameSeedCharacterName(charName, seedName) {
+  const norm = (s) => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const a = norm(charName);
+  const b = norm(seedName);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const fa = String(charName || '').trim().split(/[\s_]+/)[0]?.toLowerCase() || '';
+  const fb = String(seedName || '').trim().split(/[\s_]+/)[0]?.toLowerCase() || '';
+  return fa.length >= 3 && fa === fb;
+}
+
+function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
+  if (!reg || !charObj || !seed) return false;
+  if ((reg.turn_count || 0) > 1) return false;
+  if (seed.cardMode === 'narrator') return false;
+  const assetFile = path.basename(String(seed.clothedRefAssetFile || '').trim());
+  if (!assetFile || !fs.existsSync(path.join(REFS_DIR, assetFile))) return false;
+  if (!isSameSeedCharacterName(charObj.name, seed.name)) return false;
+
+  // Never override nudity, non-humanoid monsters, or already-rendered outfits
+  if (charObj.is_nude || charObj.species === 'other') return false;
+  const alreadyHasRender = Object.values(charObj.wardrobe || {}).some((o) => Boolean(o?.current_image_file && Number(o?.version || 0) > 0));
+  if (alreadyHasRender) return false;
+
+  const deltaItem = opts.deltaItem || null;
+  const userMsg = String(opts.userMsg || '');
+  const storyContext = String(opts.storyContext || '');
+  const combinedCtx = `${userMsg}\n${storyContext}`;
+
+  // STRICT SAFETY GUARDS: Never skip generation if nudity, partial undressing, damage, or an explicit Turn-1 outfit change is happening!
+  if (deltaItem?.outfit_action === 'undress_nude' || deltaItem?.outfit_action === 'modify') return false;
+  if (SCENE_ALL_NUDE_RE.test(combinedCtx)) return false;
+  if (CHAR_NUDE_RE.test(`${deltaItem?.posture || ''} ${combinedCtx}`)) return false;
+  if (PARTIAL_UNDRESS_RE.test(combinedCtx) || OUTFIT_DAMAGE_RE.test(combinedCtx)) return false;
+  if (OUTFIT_CHANGE_RE.test(userMsg) || PUT_ON_CLOTHES_RE.test(userMsg)) return false;
+  if (OUTFIT_CHANGE_RE.test(storyContext) || PUT_ON_CLOTHES_RE.test(storyContext)) return false;
+
+  // Align base_tags & body details if empty or generic
+  if (seed.visualBaseTags && (!charObj.base_tags || charObj.base_tags.length < 18)) {
+    charObj.base_tags = normTxt(seed.visualBaseTags);
+  }
+  if (seed.visualBodyDetails && (!charObj.body_sheet?.body_tags || charObj.body_sheet.body_tags.length < 12)) {
+    charObj.body_sheet.body_tags = normTxt(seed.visualBodyDetails);
+  }
+  if (seed.genderTag && (!charObj.gender_tag || charObj.gender_tag === '1other')) {
+    charObj.gender_tag = inferGenderTag(charObj.base_tags, seed.genderTag);
+  }
+
+  let actId = charObj.active_outfit_id;
+  if (!actId || !charObj.wardrobe?.[actId]) {
+    const now = new Date().toISOString();
+    const wear = Array.isArray(seed.initialWearPieces) && seed.initialWearPieces.length
+      ? [...seed.initialWearPieces]
+      : ensureFootwear(['fitted dark traveler coat over slate tunic', 'dark fitted trousers', 'dark leather ankle boots'], charObj);
+    actId = 'outfit_1';
+    charObj.wardrobe = charObj.wardrobe || {};
+    charObj.wardrobe[actId] = {
+      id: actId,
+      label: seed.initialOutfitLabel || 'Başlangıç Takımı',
+      pieces: wear,
+      accessories: [...(charObj.accessories || [])],
+      condition_tags: [],
+      base_image_file: null,
+      current_image_file: null,
+      last_rendered_signature: '',
+      version: 0,
+      needs_regen: true,
+      skip_prev_ref: false,
+      created_at: now,
+      updated_at: now,
+    };
+    charObj.active_outfit_id = actId;
+  }
+
+  const act = charObj.wardrobe[actId];
+  if (Array.isArray(seed.initialWearPieces) && seed.initialWearPieces.length) {
+    const curJoined = (act.pieces || []).join(' ').toLowerCase();
+    const isGenericFallback = !act.pieces?.length || /dark fitted tunic.*dark tailored trousers.*sturdy dark leather boots/.test(curJoined);
+    if (isGenericFallback || !deltaItem?.wear_set?.length) {
+      act.pieces = [...seed.initialWearPieces];
+      if (seed.initialOutfitLabel) act.label = seed.initialOutfitLabel;
+    }
+  }
+
+  act.base_image_file = assetFile;
+  act.current_image_file = assetFile;
+  act.version = Math.max(1, Number(act.version) || 0);
+  act.needs_regen = false;
+  act.skip_prev_ref = false;
+  act.last_rendered_signature = computeOutfitSig(act);
+  act.updated_at = new Date().toISOString();
+
+  charObj.is_nude = false;
+  charObj.wear = [...(act.pieces || [])];
+  if (!charObj.ref_image) charObj.ref_image = assetFile;
+  // Keep body_sheet ungenerated (lazy): if character undresses later, ensureAssetsForTurn derives body_sheet cleanly from act.current_image_file!
+  if (charObj.body_sheet && !charObj.body_sheet.image_file) {
+    charObj.body_sheet.needs_regen = true;
+  }
+  return true;
+}
+
+function seedTurnCharactersFromCardSeeds(reg, b = {}, delta = null, aiStoryText = '', userMsgText = '', loreDbOverride = null) {
+  if (!reg || (reg.turn_count || 0) > 1) return false;
+  const loreDb = loreDbOverride || readLoreDb();
+  const { focalSeed, playerSeed } = resolveCardVisualSeedsForTurn(loreDb, b);
+  let seededAny = false;
+  const deltaChars = Array.isArray(delta?.present_characters) ? delta.present_characters : [];
+
+  for (const ch of Object.values(reg.characters || {})) {
+    const deltaItem = deltaChars.find((d) => isSameSeedCharacterName(ch.name, d?.name)) || null;
+    if (focalSeed && isSameSeedCharacterName(ch.name, focalSeed.name)) {
+      if (trySeedCharacterInitialClothedRef(reg, ch, focalSeed, { deltaItem, storyContext: aiStoryText, userMsg: userMsgText })) {
+        seededAny = true;
+        continue;
+      }
+    }
+    if (playerSeed && (isSameSeedCharacterName(ch.name, playerSeed.name) || isSameSeedCharacterName(ch.name, b.userName))) {
+      if (trySeedCharacterInitialClothedRef(reg, ch, playerSeed, { deltaItem, storyContext: aiStoryText, userMsg: userMsgText })) {
+        seededAny = true;
+      }
+    }
+  }
+  return seededAny;
 }
 
 function stripThinkingBlocks(rawText) {
@@ -2519,10 +2869,12 @@ function buildMergedLoreLibrary(loreDb) {
     ...readSillyTavernActiveWorlds(__dirname),
     worldsDir: stPaths.worldsDir,
     charactersDir: stPaths.charactersDir,
+    userAvatarsDir: stPaths.userAvatarsDir,
   };
   const activeSet = new Set((stInfo.globalSelect || []).map((n) => n.toLowerCase()));
   const stScanned = scanSillyTavernWorldsFolder(__dirname);
   const stCharacters = scanSillyTavernCharactersFolder(__dirname);
+  const stPersonaScan = scanSillyTavernUserPersonas(__dirname);
   const cardsByWorld = new Map();
   for (const card of stCharacters) {
     const wk = sanitizeBookFilename(card.linkedWorld || '').toLowerCase();
@@ -2576,7 +2928,13 @@ function buildMergedLoreLibrary(loreDb) {
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 
-  return { library, stWorldsInfo: stInfo, stCharacters };
+  return {
+    library,
+    stWorldsInfo: stInfo,
+    stCharacters,
+    playerPersonas: stPersonaScan.personas,
+    activePlayerAvatar: stPersonaScan.activeAvatar,
+  };
 }
 
 // ============================================================================
@@ -2634,6 +2992,67 @@ function pruneOldJobOutputs(jobs) {
 }
 
 let gpuJobQueuePromise = Promise.resolve();
+
+function runSerializedComfyJob(taskFn) {
+  const run = gpuJobQueuePromise.catch(() => {}).then(() => taskFn());
+  gpuJobQueuePromise = run.catch(() => {});
+  return run;
+}
+
+async function generateCardPortraitWithComfy(cfg, card = {}, onProgress = updateJobStatus) {
+  const portraitSpec = buildCardClothedPortraitSpec(card, cfg);
+  const cardLabel = portraitSpec.spec?.name || card?.name || 'Karakter';
+  return runSerializedComfyJob(async () => {
+    onProgress('assets', `Krea 2 ile kart görseli çiziliyor: ${cardLabel}`, 1, 1);
+    try {
+      await unloadLmStudioModels(cfg);
+      const caps = await detectComfyCapabilities(cfg);
+      if (!caps.comfyReachable) {
+        throw new Error(`ComfyUI (${cfg.comfyUrl}) kapalı veya erişilemiyor.`);
+      }
+      const seed = Math.floor(Math.random() * 2147483000) + 1000;
+      const wf = buildWorkflow(
+        {
+          prompt: portraitSpec.prompt,
+          negativePrompt: portraitSpec.negativePrompt,
+          width: portraitSpec.width,
+          height: portraitSpec.height,
+          characterRefEntries: [],
+          loraScope: portraitSpec.loraScope,
+          stepsOverride: portraitSpec.stepsOverride,
+        },
+        cfg,
+        seed,
+        portraitSpec.stepsOverride,
+        caps
+      );
+      const exec = await executeComfyWorkflowWithMeta(cfg, wf, { timeoutMs: 300_000 });
+      const buf = exec?.buffer || exec?.pngBuffer || null;
+      if (!buf || !Buffer.isBuffer(buf) || buf.length <= 64 || buf[0] !== 137 || buf[1] !== 80) {
+        throw new Error('ComfyUI geçerli bir PNG görsel döndürmedi.');
+      }
+      let assetFilename = '';
+      if (portraitSpec.isClothedRef) {
+        assetFilename = `card_${slugifyId(cardLabel, 'char')}_${Date.now()}.png`;
+        fs.mkdirSync(REFS_DIR, { recursive: true });
+        fs.writeFileSync(path.join(REFS_DIR, assetFilename), buf);
+      }
+      return {
+        buffer: buf,
+        assetFilename,
+        isClothedRef: portraitSpec.isClothedRef,
+        width: portraitSpec.width,
+        height: portraitSpec.height,
+        durationMs: exec.durationMs || 0,
+        comfyFilename: exec.comfyFilename || '',
+        spec: portraitSpec.spec,
+      };
+    } finally {
+      try { await freeComfyVram(cfg); } catch {}
+      onProgress('idle', '', 0, 0);
+    }
+  });
+}
 
 function updateJobRecord(jobId, patch) {
   const store = readJobsStore();
@@ -2755,6 +3174,7 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   await capsWarmPromise;
   const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
+  seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
   saveChatState(cid, nextReg);
   const imgRes = shouldRenderImages && nextReg.scenes?.length
     ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms })
@@ -2808,7 +3228,9 @@ async function executeDirectorStartPipeline(cfg, b, onProgress = updateJobStatus
       active_outfit_id: 'outfit_1', is_nude: false, last_loc: reg.loc, status: 'present',
     }, sn);
   }
+  reg.turn_count = 1;
   synthesizeUserCharacterIfNeeded(reg, { is_world_setup: true }, b.userName, b.userPersona, dir.opening?.scene || '', ideaText);
+  seedTurnCharactersFromCardSeeds(reg, b, { is_world_setup: true }, dir.opening?.scene || '', ideaText);
   saveChatState(cid, reg);
   const shouldRenderImages = cfg.imageGenerationEnabled !== false && b.generateImages !== false;
   const imgRes = shouldRenderImages && reg.scenes.length ? await generateTurnImages(cfg, cid, reg, reg.scenes, dir.opening?.scene || '') : (onProgress('idle', '', 0, 0), { images: [] });
@@ -3377,7 +3799,7 @@ const server = http.createServer(async (req, res) => {
     // ========================================================================
     if (reqUrl.pathname === '/v1/lore/state' && req.method === 'GET') {
       const loreDb = readLoreDb();
-      const { library, stWorldsInfo, stCharacters } = buildMergedLoreLibrary(loreDb);
+      const { library, stWorldsInfo, stCharacters, playerPersonas, activePlayerAvatar } = buildMergedLoreLibrary(loreDb);
       let lmModels = [];
       try {
         const r = await fetchWithTimeout(`${db.config.lmStudioUrl}/api/v0/models`, {}, 2500);
@@ -3393,10 +3815,13 @@ const server = http.createServer(async (req, res) => {
         library,
         stWorldsInfo,
         stCharacters,
+        playerPersonas,
+        activePlayerAvatar,
         lmModels,
         activationRev: loreActivationRev,
         lastActivatedLorebookName,
         lastCreatedCard: lastCreatedCardMeta,
+        lastActivatedPlayer: lastActivatedPlayerMeta,
       });
       return;
     }
@@ -3404,12 +3829,15 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/v1/lore/active-meta' && req.method === 'GET') {
       const stInfo = readSillyTavernActiveWorlds(__dirname);
       const activeList = stInfo.globalSelect || [];
+      const personaScan = scanSillyTavernUserPersonas(__dirname);
       sendJson(res, 200, {
         ok: true,
         activationRev: loreActivationRev,
         lastActivatedLorebookName,
         lastActivatedBookName: lastActivatedLorebookName,
         lastCreatedCard: lastCreatedCardMeta,
+        lastActivatedPlayer: lastActivatedPlayerMeta,
+        activePlayerAvatar: personaScan.activeAvatar,
         globalSelect: activeList,
         activeGlobalWorlds: activeList,
         found: stInfo.found,
@@ -3933,7 +4361,7 @@ const server = http.createServer(async (req, res) => {
       const seedPrompt = String(b.seedPrompt || foundBook?.seedPrompt || linkedProject?.seedPrompt || '').trim();
       const continuityAnchor = String(b.continuityAnchor || linkedProject?.continuityAnchor || '').trim();
       const characterConcept = String(b.characterConcept || '').trim();
-      const cardMode = b.cardMode === 'narrator' ? 'narrator' : 'focal';
+      const cardMode = normalizeCardMode(b.cardMode);
       const language = String(b.language || linkedProject?.language || 'Türkçe').trim();
 
       const fallbackDraft = buildDeterministicCharacterCard({ bookName, entries, seedPrompt, cardMode, characterConcept });
@@ -3970,6 +4398,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (reqUrl.pathname === '/v1/lore/character-card/portrait' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      if (!b.card || typeof b.card !== 'object') {
+        sendJson(res, 400, { error: 'Portre üretmek için karakter kartı taslağı gerekli.' });
+        return;
+      }
+      const cardMode = normalizeCardMode(b.card.cardMode);
+      const cardPayload = { ...b.card, cardMode };
+      const generated = await generateCardPortraitWithComfy(db.config, cardPayload, updateJobStatus);
+      sendJson(res, 200, {
+        ok: true,
+        pngBase64: generated.buffer.toString('base64'),
+        assetFilename: generated.assetFilename,
+        isClothedRef: generated.isClothedRef,
+        width: generated.width,
+        height: generated.height,
+        durationMs: generated.durationMs,
+        spec: generated.spec,
+      });
+      return;
+    }
+
     if (reqUrl.pathname === '/v1/lore/character-card/save' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const loreDb = readLoreDb();
@@ -3991,6 +4441,9 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const cardMode = normalizeCardMode(b.card.cardMode);
+      const cardDraftInput = { ...b.card, cardMode };
+
       // Ensure linked Lorebook file exists inside SillyTavern/data/default-user/worlds/
       let worldWritten = null;
       if (entries.length > 0) {
@@ -4007,65 +4460,115 @@ const server = http.createServer(async (req, res) => {
         } catch {}
       }
 
-      const cardV2 = buildSillyTavernCharacterCardV2(b.card, bookName);
       let portraitBuf = null;
       let portraitGenerated = false;
-      let portraitWarning = '';
+      let clothedRefAssetFile = cardMode === 'narrator'
+        ? ''
+        : path.basename(String(b.pregeneratedAssetFilename || cardDraftInput.clothed_ref_asset_file || '').trim());
 
-      if (typeof b.customPngBase64 === 'string' && b.customPngBase64.trim()) {
+      // 1) Pre-generated Krea 2 clothed asset on disk (from "Krea 2 ile Giyinik Görsel Çiz" preview)
+      if (clothedRefAssetFile) {
+        const assetDisk = path.join(REFS_DIR, clothedRefAssetFile);
+        if (fs.existsSync(assetDisk)) {
+          try {
+            const diskBuf = fs.readFileSync(assetDisk);
+            if (diskBuf.length > 64 && diskBuf[0] === 137 && diskBuf[1] === 80) {
+              portraitBuf = diskBuf;
+              portraitGenerated = true;
+            }
+          } catch {}
+        } else {
+          clothedRefAssetFile = '';
+        }
+      }
+
+      // 2) Or custom PNG base64 from preview
+      if (!portraitBuf && typeof b.customPngBase64 === 'string' && b.customPngBase64.trim()) {
         try {
           const cleanB64 = b.customPngBase64.replace(/^data:image\/png;base64,/i, '').trim();
           const decoded = Buffer.from(cleanB64, 'base64');
           if (decoded.length > 64 && decoded[0] === 137 && decoded[1] === 80) {
             portraitBuf = decoded;
+            if (cardMode !== 'narrator') {
+              portraitGenerated = true;
+              if (!clothedRefAssetFile) {
+                clothedRefAssetFile = `card_${slugifyId(cardDraftInput.name, 'char')}_${Date.now()}.png`;
+                fs.mkdirSync(REFS_DIR, { recursive: true });
+                fs.writeFileSync(path.join(REFS_DIR, clothedRefAssetFile), decoded);
+              }
+            }
           }
         } catch {}
-      } else if (b.generatePortrait === true) {
-        const promptRaw = String(b.card.visual_portrait_prompt || '').trim()
-          || `Cinematic semi-realistic webtoon portrait of ${cardV2.name}, detailed expressive face, atmospheric fantasy lighting, vertical portrait`;
-        try {
-          updateJobStatus('assets', `Kapak portresi çiziliyor: ${cardV2.name}`, 1, 1);
-          await unloadLmStudioModels(db.config);
-          const caps = await detectComfyCapabilities(db.config);
-          const seed = Math.floor(Math.random() * 2147483000) + 1000;
-          const portraitSteps = Math.max(4, Math.min(28, Number(db.config.refSheetSteps) || 6));
-          const wf = buildWorkflow(
-            {
-              prompt: `${db.config.stylePrefix ? `${db.config.stylePrefix}. ` : ''}${promptRaw}`,
-              negativePrompt: db.config.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-              width: 768,
-              height: 1152,
-              characterRefEntries: [],
-              loraScope: 'card',
-              stepsOverride: portraitSteps,
-            },
-            db.config,
-            seed,
-            portraitSteps,
-            caps
-          );
-          const exec = await executeComfyWorkflowWithMeta(db.config, wf);
-          if (exec?.pngBuffer && exec.pngBuffer.length > 64) {
-            portraitBuf = exec.pngBuffer;
-            portraitGenerated = true;
-          }
-          await freeComfyVram(db.config);
-        } catch (err) {
-          portraitWarning = `Krea 2 kapak portresi üretilemedi; varsayılan şık kart kapağı kullanıldı (${err?.message || err}).`;
-        } finally {
-          updateJobStatus('idle', '', 0, 0);
+      }
+
+      // 3) Or generate fresh with Krea 2 synchronously & wait for full completion (do NOT fall back silently to blank card!)
+      if (!portraitBuf && b.generatePortrait === true) {
+        const gen = await generateCardPortraitWithComfy(db.config, cardDraftInput, updateJobStatus);
+        portraitBuf = gen.buffer;
+        portraitGenerated = true;
+        if (gen.isClothedRef && gen.assetFilename) {
+          clothedRefAssetFile = gen.assetFilename;
         }
-      } else if (b.keepExistingPortrait !== false) {
+      }
+
+      // 4) Or preserve existing portrait when updating metadata without redrawing
+      if (!portraitBuf && b.keepExistingPortrait !== false) {
         try {
           const paths = getSillyTavernUserPaths(__dirname);
-          if (paths.found && paths.charactersDir) {
-            const safeCard = sanitizeCardFilename(cardV2.name);
-            const existingPath = path.join(paths.charactersDir, `${safeCard}.png`);
+          const safeCard = sanitizeCardFilename(cardDraftInput.name || bookName);
+          const dirToCheck = cardMode === 'player' ? paths.userAvatarsDir : paths.charactersDir;
+          if (paths.found && dirToCheck) {
+            const existingPath = path.join(dirToCheck, `${safeCard}.png`);
             if (fs.existsSync(existingPath)) {
               portraitBuf = fs.readFileSync(existingPath);
             }
           }
         } catch {}
+      }
+
+      const enrichedCardInput = {
+        ...cardDraftInput,
+        clothed_ref_asset_file: cardMode === 'narrator' ? '' : clothedRefAssetFile,
+      };
+      const cardV2 = buildSillyTavernCharacterCardV2(enrichedCardInput, bookName);
+
+      // Register or clear clothed seed in lore-db.json
+      registerCardVisualSeedInLoreDb(loreDb, cardV2, bookName, clothedRefAssetFile);
+      writeLoreDbAtomic(loreDb);
+
+      if (cardMode === 'player') {
+        const activateNow = b.activateAsPlayer !== false;
+        const saved = writePlayerPersonaToSillyTavern(__dirname, cardV2, portraitBuf, { activate: activateNow });
+        loreActivationRev = Date.now();
+        lastActivatedPlayerMeta = {
+          name: saved.name,
+          avatarFilename: saved.avatarFilename,
+          linkedWorld: saved.linkedWorld,
+          personaDescription: saved.personaDescription,
+          forgeMeta: cardV2.data?.extensions?.webtoon_rpg_lore_forge || null,
+          activatedAt: new Date().toISOString(),
+          rev: loreActivationRev,
+        };
+        const mergedAfter = buildMergedLoreLibrary(loreDb);
+        sendJson(res, 200, {
+          ok: true,
+          isPlayerPersona: true,
+          saved,
+          cardV2,
+          worldFilePath: worldWritten?.filePath || null,
+          globalSelect: globalSelectResult?.globalSelect || mergedAfter.stWorldsInfo.globalSelect || [],
+          portraitGenerated,
+          clothedRefAssetFile,
+          portraitWarning: '',
+          activationRev: loreActivationRev,
+          lastActivatedPlayer: lastActivatedPlayerMeta,
+          library: mergedAfter.library,
+          stWorldsInfo: mergedAfter.stWorldsInfo,
+          stCharacters: mergedAfter.stCharacters,
+          playerPersonas: mergedAfter.playerPersonas,
+          activePlayerAvatar: mergedAfter.activePlayerAvatar,
+        });
+        return;
       }
 
       const saved = writeCharacterCardToSillyTavern(__dirname, cardV2, portraitBuf);
@@ -4074,6 +4577,8 @@ const server = http.createServer(async (req, res) => {
         name: saved.name,
         avatarFilename: saved.avatarFilename,
         linkedWorld: saved.linkedWorld,
+        cardMode,
+        clothedRefAssetFile,
         createdAt: new Date().toISOString(),
         rev: loreActivationRev,
       };
@@ -4081,17 +4586,85 @@ const server = http.createServer(async (req, res) => {
       const mergedAfter = buildMergedLoreLibrary(loreDb);
       sendJson(res, 200, {
         ok: true,
+        isPlayerPersona: false,
         saved,
         cardV2,
         worldFilePath: worldWritten?.filePath || null,
         globalSelect: globalSelectResult?.globalSelect || mergedAfter.stWorldsInfo.globalSelect || [],
         portraitGenerated,
-        portraitWarning,
+        clothedRefAssetFile,
+        portraitWarning: '',
         activationRev: loreActivationRev,
         lastCreatedCard: lastCreatedCardMeta,
         library: mergedAfter.library,
         stWorldsInfo: mergedAfter.stWorldsInfo,
         stCharacters: mergedAfter.stCharacters,
+        playerPersonas: mergedAfter.playerPersonas,
+        activePlayerAvatar: mergedAfter.activePlayerAvatar,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/lore/player-persona/activate' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const avatarFilename = path.basename(String(b.avatarFilename || '').trim());
+      if (!avatarFilename) {
+        sendJson(res, 400, { error: 'Aktif edilecek oyuncu persona dosya adı (avatarFilename) gerekli.' });
+        return;
+      }
+      const scan = scanSillyTavernUserPersonas(__dirname);
+      const found = scan.personas.find((p) => p.avatarFilename.toLowerCase() === avatarFilename.toLowerCase());
+      if (!found) {
+        sendJson(res, 404, { error: `Oyuncu persona dosyası bulunamadı: ${avatarFilename}` });
+        return;
+      }
+      const activated = activatePlayerPersonaInSillyTavern(__dirname, found.avatarFilename, found, {
+        linkedWorld: b.linkedWorld || found.linkedWorld || '',
+      });
+      const loreDb = readLoreDb();
+      if (found.clothedRefAssetFile) {
+        registerCardVisualSeedInLoreDb(loreDb, {
+          name: found.name,
+          cardMode: 'player',
+          genderTag: found.genderTag,
+          visualBaseTags: found.visualBaseTags,
+          visualBodyDetails: found.visualBodyDetails,
+          initialOutfitLabel: found.initialOutfitLabel,
+          initialWearPieces: found.initialWearPieces,
+          clothedRefAssetFile: found.clothedRefAssetFile,
+          world: activated.linkedWorld,
+        }, activated.linkedWorld, found.clothedRefAssetFile);
+        writeLoreDbAtomic(loreDb);
+      }
+      loreActivationRev = Date.now();
+      lastActivatedPlayerMeta = {
+        name: activated.name,
+        avatarFilename: activated.avatarFilename,
+        linkedWorld: activated.linkedWorld,
+        personaDescription: activated.personaDescription,
+        forgeMeta: found.hasForgeMeta
+          ? {
+              linkedBookName: activated.linkedWorld,
+              cardMode: 'player',
+              genderTag: found.genderTag,
+              visualBaseTags: found.visualBaseTags,
+              visualBodyDetails: found.visualBodyDetails,
+              initialOutfitLabel: found.initialOutfitLabel,
+              initialWearPieces: found.initialWearPieces,
+              clothedRefAssetFile: found.clothedRefAssetFile,
+            }
+          : null,
+        activatedAt: new Date().toISOString(),
+        rev: loreActivationRev,
+      };
+      const afterScan = scanSillyTavernUserPersonas(__dirname);
+      sendJson(res, 200, {
+        ok: true,
+        activated,
+        activationRev: loreActivationRev,
+        lastActivatedPlayer: lastActivatedPlayerMeta,
+        playerPersonas: afterScan.personas,
+        activePlayerAvatar: afterScan.activeAvatar,
       });
       return;
     }
@@ -4104,13 +4677,15 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const paths = getSillyTavernUserPaths(__dirname);
-      if (!paths.found || !paths.charactersDir) {
-        sendJson(res, 404, { error: 'SillyTavern characters klasörü bulunamadı.' });
+      const scope = reqUrl.searchParams.get('scope') === 'persona' ? 'persona' : 'character';
+      const targetDir = scope === 'persona' ? paths.userAvatarsDir : paths.charactersDir;
+      if (!paths.found || !targetDir) {
+        sendJson(res, 404, { error: 'SillyTavern klasörü bulunamadı.' });
         return;
       }
-      const fullPath = path.join(paths.charactersDir, base);
+      const fullPath = path.join(targetDir, base);
       if (!fs.existsSync(fullPath)) {
-        sendJson(res, 404, { error: 'Karakter kartı bulunamadı.' });
+        sendJson(res, 404, { error: 'Kart görseli bulunamadı.' });
         return;
       }
       const buf = fs.readFileSync(fullPath);

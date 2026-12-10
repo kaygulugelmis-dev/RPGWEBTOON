@@ -1,8 +1,8 @@
 {
-  "version": "7.5.2",
-  "releasedAt": "2026-12-09",
+  "version": "7.5.3",
+  "releasedAt": "2026-12-10",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.5.2 (Saf Evren Lore Mimarisi + Evren-İçi Karakter Rol Kartı & LM Studio Taslak Onarımı): 1) Lore Üretici (10 Kısım · 50 Madde Master Anayasa) artık kahraman veya açılış hikayesi dayatmadan yalnızca saf evreni (coğrafya, devletler, ekonomi, büyü/teknoloji yasaları, kurumlar ve gerilim odakları) üretir. 2) ST Karakter Kartı sekmesine isteğe bağlı 'Karakter Konsepti / Bu Evrendeki Rolü' alanı eklendi — seçili evrenin içine uygun karakter ve rol tanımlanır. 3) 'LLM ile kart taslağı üret' butonunda 'LM studio erişilemedi' hatasına yol açan Sidecar çağrı/JSON ayrıştırma hataları (callLmStudioForLore & stripThinkingAndFences) tamamen giderildi."
+  "notes": "v7.5.3 (Krea 2 Giyinik Kart Referansı, Beklemeli Çizim & Oyuncu Persona Kartı): 1) Krea 2 kart görseli oluştururken buffer hatası giderildi; sistem ComfyUI çıktısı bitene kadar bekler, boş kart kaydetmez ve canlı önizleme sunar. 2) Kart için çizilen 640x1152 tam boy giyinik referans hikâyenin 1. turunda doğrudan sahneye devredilerek gereksiz tekrar çizimi önler (anlatıcı/NPC kartlarında veya ilk turda soyunma/kıyafet değişiminde sıfırdan üretim korunur). 3) Kart tipine 'Oyuncu Kartı / Ana Karakterim ({{user}})' seçeneği eklendi; kaydedildiğinde SillyTavern'da doğrudan aktif {{user}} yapılır."
 }

@@ -1,8 +1,8 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.2)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.3)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output World-Only Lore Bible generation, SillyTavern worlds/*.json
- * compilation, character role card creation inside the universe, and trigger simulation.
+ * compilation, focal/narrator/player card creation, Krea 2 clothed visual metadata, and ST Persona activation.
  */
 
 import fs from 'node:fs';
@@ -614,12 +614,13 @@ export function resolveSillyTavernRoot(sidecarDir) {
 
 export function getSillyTavernUserPaths(sidecarDir) {
   const stRoot = resolveSillyTavernRoot(sidecarDir);
-  if (!stRoot) return { found: false, stRoot: null, userDir: null, worldsDir: null, charactersDir: null, settingsPath: null };
+  if (!stRoot) return { found: false, stRoot: null, userDir: null, worldsDir: null, charactersDir: null, userAvatarsDir: null, settingsPath: null };
   const userDir = path.join(stRoot, 'data', 'default-user');
   const worldsDir = path.join(userDir, 'worlds');
   const charactersDir = path.join(userDir, 'characters');
+  const userAvatarsDir = path.join(userDir, 'User Avatars');
   const settingsPath = path.join(userDir, 'settings.json');
-  return { found: true, stRoot, userDir, worldsDir, charactersDir, settingsPath };
+  return { found: true, stRoot, userDir, worldsDir, charactersDir, userAvatarsDir, settingsPath };
 }
 
 export function readSillyTavernActiveWorlds(sidecarDir) {
@@ -973,8 +974,36 @@ export function sanitizeCardFilename(name) {
   return cleaned || `Lore_Karakter_${Date.now()}`;
 }
 
+export function normalizeCardMode(rawMode) {
+  if (rawMode === 'narrator') return 'narrator';
+  if (rawMode === 'player') return 'player';
+  return 'focal';
+}
+
+function normalizeGenderTag(rawTag, hintText = '') {
+  const explicit = String(rawTag || '').trim().toLowerCase();
+  if (explicit === '1girl' || explicit === 'female' || explicit === 'woman' || explicit === 'girl') return '1girl';
+  if (explicit === '1boy' || explicit === 'male' || explicit === 'man' || explicit === 'boy') return '1boy';
+  if (explicit === '1other' || explicit === 'other') return '1other';
+  const low = String(hintText || '').toLowerCase();
+  if (/\b(1girl|woman|girl|female|kadın|kız|bayan|hanım|leydi|prenses|kraliçe|cadı|rahibe|she|her|hers)\b/i.test(low)) return '1girl';
+  if (/\b(1boy|man|boy|male|erkek|adam|prens|kral|şövalye|efendi|he|him|his)\b/i.test(low)) return '1boy';
+  return '1girl';
+}
+
+function normalizeWearPiecesList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 14);
+  }
+  if (typeof raw === 'string') {
+    return raw.split(/[\n,;]+/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 14);
+  }
+  return [];
+}
+
 export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
   const safeWorld = sanitizeBookFilename(bookName || fields.world || '');
+  const cardMode = normalizeCardMode(fields.cardMode);
   const name = String(fields.name || safeWorld || 'Yeni Karakter').trim().slice(0, 90);
   const description = String(fields.description || '').trim();
   const personality = String(fields.personality || '').trim();
@@ -990,10 +1019,20 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
   const alternate_greetings = Array.isArray(fields.alternate_greetings)
     ? fields.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean)
     : [];
+  const defaultRoleTag = cardMode === 'narrator' ? 'RPG-GM' : cardMode === 'player' ? 'Player-Persona' : 'Character';
   const tags = Array.isArray(fields.tags)
     ? Array.from(new Set(fields.tags.map((t) => String(t || '').trim()).filter(Boolean)))
-    : ['WebtoonRPG', 'LoreForge'];
+    : ['WebtoonRPG', 'LoreForge', defaultRoleTag];
   if (!tags.some((t) => t.toLowerCase() === 'loreforge')) tags.push('LoreForge');
+
+  const genderTag = normalizeGenderTag(fields.gender_tag || fields.genderTag, `${fields.visual_base_tags || ''} ${description}`);
+  const visualBaseTags = String(fields.visual_base_tags || fields.visualBaseTags || '').trim();
+  const visualBodyDetails = String(fields.visual_body_details || fields.visualBodyDetails || '').trim();
+  const initialOutfitLabel = String(fields.initial_outfit_label || fields.initialOutfitLabel || 'Başlangıç Takımı').trim();
+  const initialWearPieces = normalizeWearPiecesList(fields.initial_wear_pieces ?? fields.initialWearPieces);
+  const clothedRefAssetFile = cardMode === 'narrator'
+    ? ''
+    : path.basename(String(fields.clothed_ref_asset_file || fields.clothedRefAssetFile || '').trim());
 
   const nowIso = new Date().toISOString();
   return {
@@ -1036,8 +1075,14 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
         },
         webtoon_rpg_lore_forge: {
           linkedBookName: safeWorld,
-          cardMode: fields.cardMode || 'focal',
+          cardMode,
           visualPortraitPrompt: String(fields.visual_portrait_prompt || '').trim(),
+          genderTag,
+          visualBaseTags,
+          visualBodyDetails,
+          initialOutfitLabel,
+          initialWearPieces,
+          clothedRefAssetFile,
           generatedAt: nowIso,
         },
       },
@@ -1055,7 +1100,7 @@ export function buildCharacterCardMessages({
   cardMode = 'focal',
   language = 'Türkçe',
 }) {
-  const mode = cardMode === 'narrator' ? 'narrator' : 'focal';
+  const mode = normalizeCardMode(cardMode);
   const concept = String(characterConcept || '').trim();
   const sorted = [...entries]
     .filter((e) => !e.disable && e.content)
@@ -1080,27 +1125,39 @@ export function buildCharacterCardMessages({
       ].join('\n')
     : [
         'KULLANICI ÖZEL BİR KONSEPT BELİRTMEDİ:',
-        '-> Lorebook\'taki şehirler, fraksiyonlar, meslekler, güç yasaları ve bölgesel gerilimler içinden {{user}} ile çarpıcı bir dinamik kurabilecek, klişeden uzak, gri ahlaklı, özgün bir karakter (ve evrende somut bir rol/konum) sıfırdan yarat!',
+        mode === 'player'
+          ? '-> Lorebook\'taki şehirler, fraksiyonlar, meslekler, güç yasaları ve bölgesel gerilimler içine doğrudan atılacak, klişeden uzak, somut geçmişe ve başlangıç ekipmanına sahip özgün bir OYUNCU ANA KARAKTERİ ({{user}} Persona) sıfırdan yarat!'
+          : '-> Lorebook\'taki şehirler, fraksiyonlar, meslekler, güç yasaları ve bölgesel gerilimler içinden {{user}} ile çarpıcı bir dinamik kurabilecek, klişeden uzak, gri ahlaklı, özgün bir karakter (ve evrende somut bir rol/konum) sıfırdan yarat!',
       ].join('\n');
 
   const modeInstruction = mode === 'narrator'
     ? [
         'KART TİPİ: EVREN ANLATICISI / HARDCORE RPG GAME MASTER KARTI.',
         '- "name": Evren adına yakışan çarpıcı bir RPG Anlatıcı başlığı (ör. "Caerith Vael Syr — RPG Anlatıcı").',
-        '- "description": Evrenin güncel açılış durumu, {{user}}\'ın veya sahnenin merkezindeki karakterin bu evrendeki rolü/konumu, başlangıç mekânı, bölgedeki 3-5 kritik yerel NPC (isim + makam/fraksiyon + çıkar) ve sahne atmosferi.',
+        '- "description": Evrenin güncel açılış durumu, sahnenin mekânı, bölgedeki 3-5 kritik yerel NPC (isim + makam/fraksiyon + çıkar) ve sahne atmosferi.',
         '- "personality": Tavizsiz, edebi, duyusal yoğunluğu yüksek, oyuncu özerkliğine ve sonuç odaklı gerçekçiliğe sadık Oyun Yöneticisi üslubu.',
-        '- "scenario": Hikâyenin başlangıç zamanı, somut mekânı (Lorebook\'tan), bölgedeki acil gerilim ve başlangıç konseptine göre {{user}}\'ın sahneye giriş durumu.',
-        '- "first_mes": {{user}}\'ı doğrudan bu evrenin içine ve seçilen role/duruma bırakan 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
+        '- "scenario": Hikâyenin başlangıç zamanı, somut mekânı (Lorebook\'tan), bölgedeki acil gerilim ve {{user}}\'ın sahneye giriş durumu.',
+        '- "first_mes": {{user}}\'ı doğrudan bu evrenin içine bırakan 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
       ].join('\n')
-    : [
-        'KART TİPİ: EVRENDEKİ ODAK KARAKTER & ROL KARTI (SillyTavern Ana Karakter Kartı).',
-        '- ÖNEMLİ MİMARİ İLKE: Verilen Lorebook yalnızca EVRENİ/DÜNYAYI tanımlar (içinde hazır kahraman olmayabilir). Senin görevin bu evrenin kurallarına, ırklarına, isimlendirme kültürüne, giyim kodlarına ve fraksiyonlarına uygun canlı bir KARAKTER yaratmak ve ona bu evrende somut bir ROL tanımlamaktır. (NOT: {{user}} yani oyuncu değil, oyuncunun etkileşime gireceği odak karakter!)',
-        '- "name": Evrenin isimlendirme geleneklerine uygun (veya konseptte belirtilmiş) tam kanonik ad.',
-        '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Klinik psikolojisi, travma/savunma mekanizmaları, konuşma tarzı ve kırmızı çizgileri; (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
-        '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
-        '- "scenario": Evrenin adı, başlangıç mekânı (Lorebook\'tan somut bölge/mekân), mevcut bölgesel gerilim ve karakterin {{user}} ile ilk karşılaşma/ortaklık/çatışma koşulu.',
-        '- "first_mes": Karakterin seçtiği rolü ve evren dokusunu ilk anda hissettiren, {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
-      ].join('\n');
+    : mode === 'player'
+      ? [
+          'KART TİPİ: OYUNCU KARTI / ANA KARAKTERİM (SillyTavern Persona — {{user}}).',
+          '- ÖNEMLİ MİMARİ İLKE: Bu kart AI karakteri değil, KULLANICININ KENDİSİ ({{user}}) yani hikâyenin ana kahramanı / oyuncusudur! SillyTavern bu kartı doğrudan oyuncunun aktif Persona\'sı olarak kullanacaktır.',
+          '- "name": Oyuncu karakterinin bu evrenin isimlendirme kültürüne uygun (veya konseptte belirtilmiş) tam adı.',
+          '- "description": SillyTavern Persona promptunda doğrudan "{{user}}\'s Persona" olarak enjekte edilecek özlü ve somut karakter dosyası: (1) Yaş, ırk, fiziksel görünüm, boy, saç, göz, ten ve belirgin izler; (2) Evrendeki rolü, geçmişi, yetenekleri, sınırları ve zaafları; (3) Evrenin iklimine ve statüsüne uygun başlangıç kıyafeti, ayakkabısı, silahı ve üzerindeki eşyalar; (4) Kişiliği, konuşma üslubu ve gizli hedefi.',
+          '- "personality": Oyuncu karakterinin temel mizacı, refleksleri, kırmızı çizgileri ve dünyaya bakışı.',
+          '- "scenario": Oyuncu karakterinin bu evrendeki başlangıç konumu, güncel amacı ve içinde bulunduğu gerilim.',
+          '- "first_mes": Bu karakteri ilk sahneye hazırlayan kısa bir iç monolog veya sahneye giriş notu (opsiyonel önizleme için).',
+        ].join('\n')
+      : [
+          'KART TİPİ: EVRENDEKİ ODAK KARAKTER & ROL KARTI (SillyTavern Ana Karakter Kartı).',
+          '- ÖNEMLİ MİMARİ İLKE: Verilen Lorebook yalnızca EVRENİ/DÜNYAYI tanımlar (içinde hazır kahraman olmayabilir). Senin görevin bu evrenin kurallarına, ırklarına, isimlendirme kültürüne, giyim kodlarına ve fraksiyonlarına uygun canlı bir KARAKTER yaratmak ve ona bu evrende somut bir ROL tanımlamaktır. (NOT: {{user}} yani oyuncu değil, oyuncunun etkileşime gireceği odak karakter!)',
+          '- "name": Evrenin isimlendirme geleneklerine uygun (veya konseptte belirtilmiş) tam kanonik ad.',
+          '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Klinik psikolojisi, travma/savunma mekanizmaları, konuşma tarzı ve kırmızı çizgileri; (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
+          '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
+          '- "scenario": Evrenin adı, başlangıç mekânı (Lorebook\'tan somut bölge/mekân), mevcut bölgesel gerilim ve karakterin {{user}} ile ilk karşılaşma/ortaklık/çatışma koşulu.',
+          '- "first_mes": Karakterin seçtiği rolü ve evren dokusunu ilk anda hissettiren, {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
+        ].join('\n');
 
   return [
     {
@@ -1108,17 +1165,23 @@ export function buildCharacterCardMessages({
       content: [
         'Sen SillyTavern Character Card V2 mimarı, evren içi karakter tasarımcısı ve ödüllü interaktif kurgu yazarısın.',
         'GÖREVİN: Verilen Saf Evren Lorebook girdilerini okuyup o evrenin içine kusursuz oturan bir Character Card V2 JSON taslağı yaratmak.',
-        `DİL: "visual_portrait_prompt" hariç TÜM alanlar akıcı, edebi ${language} olmalıdır. "visual_portrait_prompt" ise ComfyUI Krea 2 için net doğal İngilizce olmalıdır.`,
+        `DİL: Görsel İngilizce alanlar ("visual_portrait_prompt", "gender_tag", "visual_base_tags", "visual_body_details", "initial_wear_pieces") hariç TÜM hikâye alanları akıcı, edebi ${language} olmalıdır.`,
         conceptDirective,
         '',
         modeInstruction,
         '',
         'ZORUNLU KURALLAR:',
         '1. Yalnızca geçerli tek bir JSON nesnesi döndür (Markdown çiti veya açıklama yazma).',
-        '2. Tüm dünya tarihi, büyü yasaları ve ekonomi zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı ansiklopediyle şişirme; odak noktan karakterin evrendeki rolü, görünümü/gardırobu, psikolojisi, yerel bağlantıları ve açılış sahnesi olsun.',
-        '3. "alternate_greetings" dizisinde birbirinden tamamen farklı 2 atmosferik alternatif açılış sahnesi (her biri 150-250 kelime) yaz.',
+        '2. Tüm dünya tarihi, büyü yasaları ve ekonomi zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı ansiklopediyle şişirme; odak noktan karakterin evrendeki rolü, görünümü/gardırobu, psikolojisi ve sahneye oturan dokusu olsun.',
+        '3. "alternate_greetings" dizisinde birbirinden tamamen farklı 2 atmosferik alternatif açılış sahnesi (150-250 kelime) yaz.',
         '4. "first_mes" ve "alternate_greetings" içinde oyuncudan bahsederken {{user}} yer tutucusunu kullan; asla {{user}} yerine eylem/diyalog yazma.',
-        '5. "visual_portrait_prompt": Karakterin 2:3 dikey kapak portresi için İngilizce tek paragraf (yüz hatları, ırk/yaş, saç, göz, ten, ifade, bu evrene uygun başlangıç kıyafeti, atmosferik ışıklandırma, cinematic semi-realistic webtoon illustration).',
+        '5. KREA 2 GİYİNİK BAŞLANGIÇ GÖRSELİ ALANLARI (BU ALANLAR AYNI ZAMANDA HİKÂYENİN İLK SAHNE REFERANSI OLACAKTIR):',
+        '   - "gender_tag": Yalnızca "1girl", "1boy" veya "1other".',
+        '   - "visual_base_tags": Doğal İngilizce tek satır: yaş, tür/demi-human özellikleri (varsa kulak/kuyruk/boynuz), saç rengi/modeli, göz rengi, yüz hatları, ten tonu ve kalıcı izler.',
+        '   - "visual_body_details": Doğal İngilizce boy (cm) ve vücut yapısı (ör. "174cm athletic slender female build").',
+        '   - "initial_outfit_label": Kısa Türkçe kıyafet adı (ör. "Başlangıç Takımı").',
+        '   - "initial_wear_pieces": Evrene uygun başlangıç kıyafeti parçalarını ve AYAKKABISINI içeren 3-6 öğelik doğal İngilizce dizi (ör. ["dark weathered leather trench coat", "charcoal linen shirt", "fitted dark trousers", "worn dark leather boots"]).',
+        '   - "visual_portrait_prompt": Karakterin Krea 2 ile tepeden tırnağa giyinik tam boy dikey portresi için İngilizce tek paragraf (yüz hatları, ırk/yaş, saç, göz, ten, "initial_wear_pieces" içindeki kıyafetler ve ayakkabılar birebir aynı olmalı, sade nötr stüdyo arka planı).',
         '',
         'JSON ŞEMASI:',
         '{',
@@ -1133,6 +1196,11 @@ export function buildCharacterCardMessages({
         '  "post_history_instructions": "string",',
         '  "creator_notes": "string",',
         '  "tags": ["string"],',
+        '  "gender_tag": "1girl | 1boy | 1other",',
+        '  "visual_base_tags": "string",',
+        '  "visual_body_details": "string",',
+        '  "initial_outfit_label": "string",',
+        '  "initial_wear_pieces": ["string"],',
         '  "visual_portrait_prompt": "string"',
         '}',
       ].join('\n'),
@@ -1157,6 +1225,7 @@ export function buildDeterministicCharacterCard({
   characterConcept = '',
   cardMode = 'focal',
 }) {
+  const mode = normalizeCardMode(cardMode);
   const safeBook = sanitizeBookFilename(bookName || 'Yeni_Evren');
   const cleanTitle = safeBook.replace(/_/g, ' ');
   const concept = String(characterConcept || '').trim();
@@ -1174,28 +1243,45 @@ export function buildDeterministicCharacterCard({
     .slice(0, 5);
 
   let inferredName = cleanTitle;
-  if (cardMode === 'narrator') {
+  if (mode === 'narrator') {
     inferredName = `${cleanTitle} — RPG Anlatıcı`;
   } else if (concept) {
-    // Extract an explicit capitalized name at the start if provided, else use a clean role-aware fallback
     const explicitMatch = concept.match(/^(?:Adı[:\s]+)?([A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,18}(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,18})?)(?=\s*[,;:\-()]|\s+(?:adında|isimli|olarak))/);
     if (explicitMatch && explicitMatch[1]) {
       inferredName = explicitMatch[1].trim();
     } else {
-      inferredName = `Vaelen — ${cleanTitle}`;
+      inferredName = mode === 'player' ? `Kaelen Vane` : `Vaelen — ${cleanTitle}`;
     }
+  } else if (mode === 'player') {
+    inferredName = `Kaelen`;
   } else if (legacyCharEntry) {
     const firstKey = (legacyCharEntry.key || []).find((k) => /^[A-ZÇĞİÖŞÜ][a-zçğıöşüA-ZÇĞİÖŞÜ\s'-]{2,36}$/.test(String(k || '').trim()));
     if (firstKey) inferredName = String(firstKey).trim();
   } else {
-    inferredName = `Kaelen — ${cleanTitle}`;
+    inferredName = `Seraphina — ${cleanTitle}`;
   }
+
+  const genderTag = mode === 'player'
+    ? normalizeGenderTag('', `${concept} ${inferredName}`)
+    : normalizeGenderTag('', `${concept} ${inferredName} ${legacyCharEntry?.content || ''}`);
+  const isMale = genderTag === '1boy';
+  const visualBaseTags = isMale
+    ? 'handsome young adult man, short dark tousled hair, sharp amber eyes, light battle scar on cheekbone, fair weathered skin'
+    : 'striking young adult woman, long dark wavy hair, luminous amber eyes, expressive features, natural fair skin';
+  const visualBodyDetails = isMale ? '182cm athletic lean male build' : '170cm slender athletic female build';
+  const initialOutfitLabel = 'Başlangıç Takımı';
+  const initialWearPieces = isMale
+    ? ['dark weathered travel coat over fitted charcoal tunic', 'dark tailored trousers', 'leather utility belt', 'sturdy dark leather boots']
+    : ['fitted dark traveler coat over slate tunic', 'dark fitted trousers', 'leather belt with pouch', 'dark leather ankle boots'];
 
   const descParts = [];
   if (concept) {
     descParts.push(`### Evrendeki Rolü & Konsept\n${concept}`);
   }
-  if (legacyCharEntry?.content) {
+  if (mode === 'player') {
+    descParts.push(`### Fiziksel Görünüm & Başlangıç Gardırobu\n${inferredName}, ${cleanTitle} evreninin sert koşullarına uyum sağlamış bir gezgin/ajan olarak görünür. Üzerinde evrenin dokusuna uygun koyu tonlarda pratik kıyafetler ve sağlam deri çizmeler bulunur.`);
+  }
+  if (legacyCharEntry?.content && mode !== 'player') {
     descParts.push(String(legacyCharEntry.content).slice(0, 1400));
   } else if (socialEntry?.content) {
     descParts.push(`### Evren Sosyal & Giyim Bağlamı\n${String(socialEntry.content).slice(0, 900)}`);
@@ -1214,28 +1300,44 @@ export function buildDeterministicCharacterCard({
     `Bu kart "${safeBook}" Lorebook'u ile bağlıdır; coğrafya, fraksiyonlar, ekonomi, büyü yasaları ve hard-realism RP kuralları World Info girdilerinden otomatik beslenir.`,
   ].filter(Boolean).join('\n\n');
 
-  const firstMes = cardMode === 'narrator'
+  const firstMes = mode === 'narrator'
     ? `*${cleanTitle} dünyasının havası ağırdı; uzaklarda seçilen siluetler ve yakındaki en ufak ses bile bu diyarın kendi acımasız yasalarıyla nefes aldığını hissettiriyordu.*\n\n${concept ? `*Başlangıç Durumu: ${concept}*\n\n` : (seedPrompt ? `*${seedPrompt}*\n\n` : '')}*Gözlerin çevreni tararken zaman senin için durmuyor. {{user}}, ilk hamlen ne olacak?*`
-    : `*${inferredName}, bakışlarını kısa bir an çevredeki gölgelerde gezdirdikten sonra {{user}}'a döndü; duruşunda bu sert dünyanın öğrettiği temkin vardı.*\n\n"${concept ? 'Buradaki işim tesadüf değil.' : 'Buraya kadar gelebildiğine göre sıradan biri değilsin.'} Önce şunu netleştirelim {{user}} — tam olarak ne arıyorsun ve bunun bedelini ödemeye hazır mısın?"`;
+    : mode === 'player'
+      ? `*${inferredName}, ${cleanTitle} topraklarının serin havasını içine çekip paltosunun yakasını düzeltti. Önündeki yol hem fırsatlarla hem de bedellerle doluydu.*`
+      : `*${inferredName}, bakışlarını kısa bir an çevredeki gölgelerde gezdirdikten sonra {{user}}'a döndü; duruşunda bu sert dünyanın öğrettiği temkin vardı.*\n\n"${concept ? 'Buradaki işim tesadüf değil.' : 'Buraya kadar gelebildiğine göre sıradan biri değilsin.'} Önce şunu netleştirelim {{user}} — tam olarak ne arıyorsun ve bunun bedelini ödemeye hazır mısın?"`;
 
   return {
     name: inferredName,
-    cardMode,
-    description: descParts.join('\n\n') || `${cleanTitle} evreninde kendi çıkarları ve rolü olan odak karakter.`,
-    personality: 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, evrenin yasalarına göre davranan, gerçekçi ve tutarlı.',
+    cardMode: mode,
+    description: descParts.join('\n\n') || `${cleanTitle} evreninde kendi çıkarları ve rolü olan ${mode === 'player' ? 'oyuncu karakteri' : 'odak karakter'}.`,
+    personality: mode === 'player'
+      ? 'Kararlı, soğukkanlı, gözlemci, kendi ilkelerine ve hayatta kalma içgüdüsüne göre hareket eden bağımsız karakter.'
+      : 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, evrenin yasalarına göre davranan, gerçekçi ve tutarlı.',
     scenario,
     first_mes: firstMes,
-    alternate_greetings: [
-      `*Gece çökerken ${cleanTitle} sınırlarında beklenmedik bir hareketlilik baş gösterdi. ${inferredName} sesini alçalttı.* "Dinle {{user}}, vakit daralıyor. Ya şimdi konuşursun ya da herkes kendi yoluna gider."`,
-    ],
-    mes_example: `<START>\n{{user}}: Bana her şeyi anlat.\n{{char}}: *Soğuk bir sessizlik çöker; gözleri kısılır.* "Güven bedava dağıttığım bir şey değil {{user}}. Önce kimin tarafında durduğunu göster."`,
+    alternate_greetings: mode === 'player'
+      ? []
+      : [
+          `*Gece çökerken ${cleanTitle} sınırlarında beklenmedik bir hareketlilik baş gösterdi. ${inferredName} sesini alçalttı.* "Dinle {{user}}, vakit daralıyor. Ya şimdi konuşursun ya da herkes kendi yoluna gider."`,
+        ],
+    mes_example: mode === 'player'
+      ? ''
+      : `<START>\n{{user}}: Bana her şeyi anlat.\n{{char}}: *Soğuk bir sessizlik çöker; gözleri kısılır.* "Güven bedava dağıttığım bir şey değil {{user}}. Önce kimin tarafında durduğunu göster."`,
     system_prompt: rulesEntry?.content
       ? String(rulesEntry.content).slice(0, 1000)
       : 'Bağlı World Info (Lorebook) evrenin mutlak kanonudur. Karakterler tamamen özerktir; {{user}} adına asla konuşma veya eylem yazma.',
     post_history_instructions: 'Karakter özerkliğini, evrendeki rolünü, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
     creator_notes: `Lore Stüdyo tarafından oluşturuldu. Bağlı SillyTavern Lorebook: ${safeBook}`,
-    tags: ['WebtoonRPG', 'LoreForge', cardMode === 'narrator' ? 'RPG-GM' : 'Character'],
-    visual_portrait_prompt: `Cinematic semi-realistic webtoon portrait of ${inferredName}${concept ? `, ${concept.slice(0, 120)}` : ''}, detailed expressive face, atmospheric lighting, rich fantasy fabric textures, vertical 2:3 framing`,
+    tags: ['WebtoonRPG', 'LoreForge', mode === 'narrator' ? 'RPG-GM' : mode === 'player' ? 'Player-Persona' : 'Character'],
+    gender_tag: genderTag,
+    visual_base_tags: visualBaseTags,
+    visual_body_details: visualBodyDetails,
+    initial_outfit_label: initialOutfitLabel,
+    initial_wear_pieces: initialWearPieces,
+    clothed_ref_asset_file: '',
+    visual_portrait_prompt: mode === 'narrator'
+      ? `Cinematic dark fantasy scene illustration of ${cleanTitle}${concept ? `, ${concept.slice(0, 120)}` : ''}, dramatic atmospheric lighting, architectural landmarks, vertical 2:3 framing`
+      : `Solo full-body vertical portrait of one solitary person (${visualBodyDetails}, ${visualBaseTags}) dressed completely head-to-toe in ${initialWearPieces.join(', ')}, standing centered facing forward against an empty plain solid light-grey studio wall, detailed expressive face, cinematic semi-realistic webtoon illustration`,
   };
 }
 
@@ -1266,6 +1368,9 @@ export function parseCharacterCardLlmJson(rawText, fallbackFields) {
   const alt = Array.isArray(parsed.alternate_greetings)
     ? parsed.alternate_greetings.map((s) => String(s || '').trim()).filter(Boolean)
     : fallbackFields.alternate_greetings || [];
+  const parsedWear = normalizeWearPiecesList(parsed.initial_wear_pieces);
+  const parsedBase = String(parsed.visual_base_tags || fallbackFields.visual_base_tags || '').trim();
+  const parsedGender = normalizeGenderTag(parsed.gender_tag || fallbackFields.gender_tag, `${parsedBase} ${parsed.description || ''}`);
   return {
     ...fallbackFields,
     name: String(parsed.name || fallbackFields.name || '').trim() || fallbackFields.name,
@@ -1281,6 +1386,11 @@ export function parseCharacterCardLlmJson(rawText, fallbackFields) {
     tags: Array.isArray(parsed.tags) && parsed.tags.length
       ? parsed.tags.map((t) => String(t || '').trim()).filter(Boolean)
       : fallbackFields.tags || ['WebtoonRPG', 'LoreForge'],
+    gender_tag: parsedGender,
+    visual_base_tags: parsedBase,
+    visual_body_details: String(parsed.visual_body_details || fallbackFields.visual_body_details || '').trim(),
+    initial_outfit_label: String(parsed.initial_outfit_label || fallbackFields.initial_outfit_label || 'Başlangıç Takımı').trim(),
+    initial_wear_pieces: parsedWear.length ? parsedWear : (fallbackFields.initial_wear_pieces || []),
     visual_portrait_prompt: String(parsed.visual_portrait_prompt || fallbackFields.visual_portrait_prompt || '').trim(),
   };
 }
@@ -1315,6 +1425,190 @@ export function writeCharacterCardToSillyTavern(sidecarDir, cardObj, pngBuffer =
   };
 }
 
+export function buildPersonaDescriptionFromCard(cardObj = {}) {
+  const data = cardObj?.data && typeof cardObj.data === 'object' ? cardObj.data : cardObj;
+  const parts = [];
+  const desc = String(data?.description || '').trim();
+  const pers = String(data?.personality || '').trim();
+  const scen = String(data?.scenario || '').trim();
+  if (desc) parts.push(desc);
+  if (pers) parts.push(`Kişilik: ${pers}`);
+  if (scen) parts.push(`Başlangıç Konumu: ${scen}`);
+  return parts.join('\n\n').trim();
+}
+
+export function activatePlayerPersonaInSillyTavern(sidecarDir, avatarFilename, cardOrMeta = {}, { linkedWorld = '' } = {}) {
+  const paths = getSillyTavernUserPaths(sidecarDir);
+  if (!paths.found || !paths.settingsPath || !fs.existsSync(paths.settingsPath)) {
+    throw new Error('SillyTavern settings.json dosyası bulunamadı.');
+  }
+  const cleanAvatar = path.basename(String(avatarFilename || '').trim());
+  if (!cleanAvatar) throw new Error('Aktif edilecek oyuncu avatar dosya adı gerekli.');
+
+  const settings = JSON.parse(fs.readFileSync(paths.settingsPath, 'utf8'));
+  const backupPath = path.join(paths.userDir, 'settings.lore_backup.json');
+  if (!fs.existsSync(backupPath)) {
+    try { fs.copyFileSync(paths.settingsPath, backupPath); } catch {}
+  }
+
+  const data = cardOrMeta?.data && typeof cardOrMeta.data === 'object' ? cardOrMeta.data : cardOrMeta;
+  const displayName = String(data?.name || cleanAvatar.replace(/\.png$/i, '')).trim();
+  const worldName = sanitizeBookFilename(linkedWorld || data?.extensions?.world || data?.linkedWorld || '');
+  const personaDescText = String(cardOrMeta?.personaDescription || buildPersonaDescriptionFromCard(cardOrMeta)).trim();
+
+  settings.user_avatar = cleanAvatar;
+  settings.power_user = settings.power_user && typeof settings.power_user === 'object' ? settings.power_user : {};
+  settings.power_user.personas = settings.power_user.personas && typeof settings.power_user.personas === 'object'
+    ? settings.power_user.personas
+    : {};
+  settings.power_user.persona_descriptions = settings.power_user.persona_descriptions && typeof settings.power_user.persona_descriptions === 'object'
+    ? settings.power_user.persona_descriptions
+    : {};
+
+  settings.power_user.default_persona = cleanAvatar;
+  settings.power_user.personas[cleanAvatar] = displayName;
+  const existingEntry = settings.power_user.persona_descriptions[cleanAvatar];
+  const resolvedDesc = personaDescText || String(existingEntry?.description || '').trim();
+  const resolvedWorld = worldName || String(existingEntry?.lorebook || '').trim();
+
+  settings.power_user.persona_descriptions[cleanAvatar] = {
+    ...(existingEntry && typeof existingEntry === 'object' ? existingEntry : {}),
+    description: resolvedDesc,
+    position: Number.isFinite(Number(existingEntry?.position)) ? Number(existingEntry.position) : 0,
+    depth: Number.isFinite(Number(existingEntry?.depth)) ? Number(existingEntry.depth) : 2,
+    role: Number.isFinite(Number(existingEntry?.role)) ? Number(existingEntry.role) : 0,
+    lorebook: resolvedWorld,
+  };
+  settings.power_user.persona_description = resolvedDesc;
+  settings.power_user.persona_description_lorebook = resolvedWorld;
+
+  const tmp = `${paths.settingsPath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 4), 'utf8');
+  fs.renameSync(tmp, paths.settingsPath);
+
+  return {
+    name: displayName,
+    avatarFilename: cleanAvatar,
+    linkedWorld: resolvedWorld,
+    personaDescription: resolvedDesc,
+    settingsPath: paths.settingsPath,
+  };
+}
+
+export function writePlayerPersonaToSillyTavern(sidecarDir, cardObj, pngBuffer = null, { activate = true } = {}) {
+  const paths = getSillyTavernUserPaths(sidecarDir);
+  if (!paths.found || !paths.userAvatarsDir) {
+    throw new Error('SillyTavern data/default-user/User Avatars klasörü bulunamadı. Sidecar SillyTavern/sidecar klasöründen çalışmalıdır.');
+  }
+  fs.mkdirSync(paths.userAvatarsDir, { recursive: true });
+  const data = cardObj?.data && typeof cardObj.data === 'object' ? cardObj.data : cardObj;
+  const cardName = String(data?.name || cardObj?.name || 'Oyuncu').trim();
+  const safeName = sanitizeCardFilename(cardName);
+  const avatarFilename = `${safeName}.png`;
+  const filePath = path.join(paths.userAvatarsDir, avatarFilename);
+  const linkedWorld = sanitizeBookFilename(data?.extensions?.world || '');
+
+  const basePng = pngBuffer && Buffer.isBuffer(pngBuffer) && pngBuffer.length > 64
+    ? pngBuffer
+    : createDefaultCharacterCardPng(`${safeName}:${linkedWorld}`);
+
+  const finalPng = embedCharaChunkIntoPng(basePng, cardObj);
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, finalPng);
+  fs.renameSync(tmpPath, filePath);
+
+  let activation = null;
+  if (activate !== false) {
+    activation = activatePlayerPersonaInSillyTavern(sidecarDir, avatarFilename, cardObj, { linkedWorld });
+  }
+
+  return {
+    name: cardName,
+    safeName,
+    avatarFilename,
+    filePath,
+    linkedWorld,
+    byteLength: finalPng.length,
+    activated: Boolean(activation),
+    settingsPath: activation?.settingsPath || paths.settingsPath,
+    personaDescription: activation?.personaDescription || buildPersonaDescriptionFromCard(cardObj),
+  };
+}
+
+export function scanSillyTavernUserPersonas(sidecarDir) {
+  const paths = getSillyTavernUserPaths(sidecarDir);
+  if (!paths.found) return { activeAvatar: '', personas: [] };
+
+  let activeAvatar = '';
+  let personasMap = {};
+  let descMap = {};
+  try {
+    if (paths.settingsPath && fs.existsSync(paths.settingsPath)) {
+      const settings = JSON.parse(fs.readFileSync(paths.settingsPath, 'utf8'));
+      activeAvatar = String(settings?.power_user?.default_persona || settings?.user_avatar || '').trim();
+      if (settings?.power_user?.personas && typeof settings.power_user.personas === 'object') {
+        personasMap = settings.power_user.personas;
+      }
+      if (settings?.power_user?.persona_descriptions && typeof settings.power_user.persona_descriptions === 'object') {
+        descMap = settings.power_user.persona_descriptions;
+      }
+    }
+  } catch {}
+
+  const results = [];
+  try {
+    if (paths.userAvatarsDir && fs.existsSync(paths.userAvatarsDir)) {
+      const files = fs.readdirSync(paths.userAvatarsDir).filter((f) => f.toLowerCase().endsWith('.png'));
+      for (const file of files) {
+        const full = path.join(paths.userAvatarsDir, file);
+        try {
+          const buf = fs.readFileSync(full);
+          const stat = fs.statSync(full);
+          const card = readCharaChunkFromPng(buf);
+          const data = card?.data && typeof card.data === 'object' ? card.data : (card || {});
+          const forgeMeta = data?.extensions?.webtoon_rpg_lore_forge || null;
+          const descEntry = descMap[file] && typeof descMap[file] === 'object' ? descMap[file] : {};
+          const displayName = String(personasMap[file] || data?.name || file.replace(/\.png$/i, '')).trim();
+          const linkedWorld = String(data?.extensions?.world || descEntry?.lorebook || '').replace(/\.json$/i, '').trim();
+          results.push({
+            avatarFilename: file,
+            name: displayName,
+            isActive: activeAvatar.toLowerCase() === file.toLowerCase(),
+            linkedWorld,
+            cardMode: 'player',
+            personaDescription: String(descEntry?.description || buildPersonaDescriptionFromCard(card) || '').trim(),
+            description: String(data?.description || descEntry?.description || ''),
+            personality: String(data?.personality || ''),
+            scenario: String(data?.scenario || ''),
+            first_mes: String(data?.first_mes || ''),
+            alternate_greetings: Array.isArray(data?.alternate_greetings) ? data.alternate_greetings : [],
+            mes_example: String(data?.mes_example || ''),
+            system_prompt: String(data?.system_prompt || ''),
+            post_history_instructions: String(data?.post_history_instructions || ''),
+            creator_notes: String(data?.creator_notes || ''),
+            tags: Array.isArray(data?.tags) ? data.tags : ['WebtoonRPG', 'LoreForge', 'Player-Persona'],
+            visualPortraitPrompt: forgeMeta?.visualPortraitPrompt || '',
+            genderTag: forgeMeta?.genderTag || '',
+            visualBaseTags: forgeMeta?.visualBaseTags || '',
+            visualBodyDetails: forgeMeta?.visualBodyDetails || '',
+            initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
+            initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
+            clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
+            hasForgeMeta: Boolean(forgeMeta),
+            updatedAt: stat.mtime.toISOString(),
+          });
+        } catch {}
+      }
+    }
+  } catch {}
+
+  results.sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+  return { activeAvatar, personas: results };
+}
+
 export function scanSillyTavernCharactersFolder(sidecarDir) {
   const paths = getSillyTavernUserPaths(sidecarDir);
   if (!paths.found || !paths.charactersDir || !fs.existsSync(paths.charactersDir)) return [];
@@ -1336,8 +1630,14 @@ export function scanSillyTavernCharactersFolder(sidecarDir) {
           avatarFilename: file,
           name: String(data.name || file.replace(/\.png$/i, '')),
           linkedWorld,
-          cardMode: forgeMeta?.cardMode || 'focal',
+          cardMode: normalizeCardMode(forgeMeta?.cardMode || 'focal'),
           visualPortraitPrompt: forgeMeta?.visualPortraitPrompt || '',
+          genderTag: forgeMeta?.genderTag || '',
+          visualBaseTags: forgeMeta?.visualBaseTags || '',
+          visualBodyDetails: forgeMeta?.visualBodyDetails || '',
+          initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
+          initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
+          clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
           description: String(data.description || ''),
           personality: String(data.personality || ''),
           scenario: String(data.scenario || ''),

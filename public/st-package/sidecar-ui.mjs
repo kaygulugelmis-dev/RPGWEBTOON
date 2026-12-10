@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.2 — Saf Evren Lore Mimarisi + Evren-İçi Karakter Rol Kartı (.png V2) + 16 GB VRAM/RAM Korumalı Krea 2 Motoru
+ * v7.5.3 — Krea 2 Giyinik Kart Referansı, Oyuncu (Persona / {{user}}) Kartı & 16 GB VRAM/RAM Korumalı Motor
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.2</span>
+    <span class="tag ok" id="hdrVersion">v7.5.3</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -132,8 +132,10 @@ const state = {
   cardConcept: '',
   cardDraft: null,
   cardBusy: false,
+  cardPortraitBusy: false,
+  cardPortraitPreview: null,
   cardStatus: '',
-  cardGenPortrait: false,
+  cardGenPortrait: true,
   cardAlsoGlobal: false,
   cardLastSaved: null,
   networkInfo: null,
@@ -244,7 +246,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.5.2' })),
+    api('/health').catch(() => ({ version: '7.5.3' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -661,7 +663,7 @@ function renderSettings() {
     html += '<div class="panel">' +
       '<strong>6000–8000 Kelimelik Lore Hafızası, VRAM &amp; Pass 2 Güvenli Optimizasyonu</strong>' +
       '<div class="alert info" style="margin-top:8px;">' +
-        '<strong>Lore &amp; VRAM Güvencesi (v7.5.2):</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Her görsel turu sonunda ComfyUI VRAM + CUDA/RAM önbelleği (<span class="mono">unload_models + free_memory</span>) tamamen boşaltılıp doğrulandığı için paylaşılan GPU belleği (Shared Memory) şişmez.' +
+        '<strong>Lore &amp; VRAM Güvencesi (v7.5.3):</strong> Ana RP modelinizin SillyTavern World Info (Lorebook) girdileri, sohbet geçmişi ve Pass 2&#39;ye giden karakter kartı / persona bilgileri <strong>hiçbir şekilde kırpılmaz</strong>. Her görsel turu sonunda ComfyUI VRAM + CUDA/RAM önbelleği (<span class="mono">unload_models + free_memory</span>) tamamen boşaltılıp doğrulandığı için paylaşılan GPU belleği (Shared Memory) şişmez.' +
       '</div>' +
       '<div class="grid2">' +
         '<div><label>VRAM &amp; RAM Boşaltma Stratejisi</label><select id="cfgVramStrategy">' +
@@ -1064,14 +1066,17 @@ function renderLore() {
   const projects = data.projects || [];
   const library = data.library || [];
   const stCharacters = data.stCharacters || [];
+  const playerPersonas = data.playerPersonas || [];
+  const activePlayerAvatar = data.activePlayerAvatar || '';
   const lmModels = (data.lmModels || []).map((m) => (typeof m === 'string' ? { id: m, state: '' } : m)).filter((m) => m && m.id);
 
   let html = '<div class="panel"><div class="row" style="justify-content:space-between;">' +
-    '<div><strong>Sınırsız Omnibus Lore Stüdyo, World Info V3 &amp; ST Karakter Kartı</strong>' +
-    '<div class="muted">Evren ansiklopedisi üretin, SillyTavern World Info JSON&#39;a derleyin ve tek tıkla bağlı <span class="mono">SillyTavern Karakter Kartı (.png)</span> oluşturup yeni sohbette doğrudan başlatın.</div></div>' +
+    '<div><strong>Sınırsız Omnibus Lore Stüdyo, World Info V3 &amp; ST Karakter/Oyuncu Kartı</strong>' +
+    '<div class="muted">Evren ansiklopedisi üretin, SillyTavern World Info JSON&#39;a derleyin ve Krea 2 giyinik referanslı <span class="mono">SillyTavern Karakter / Oyuncu Kartı (.png)</span> oluşturup yeni sohbette doğrudan başlatın.</div></div>' +
     '<div class="row">' +
       '<span class="tag ' + (activeBooks.length ? 'ok' : 'warn') + '">ST Aktif: ' + (activeBooks.length ? esc(activeBooks.join(', ')) : 'Yok') + '</span>' +
-      '<span class="tag ' + (stCharacters.length ? 'ok' : '') + '">Bağlı Kart: ' + stCharacters.length + '</span>' +
+      '<span class="tag ' + (stCharacters.length ? 'ok' : '') + '">Karakter: ' + stCharacters.length + '</span>' +
+      '<span class="tag ' + (playerPersonas.length ? 'ok' : '') + '">Oyuncu: ' + playerPersonas.length + '</span>' +
       '<button type="button" id="btnRefreshLore">Lore Verisini Yenile</button>' +
     '</div>' +
   '</div></div>';
@@ -1338,11 +1343,13 @@ function renderLore() {
       ? stCharacters.filter((c) => String(c.linkedWorld || '').toLowerCase() === String(cardBookName).toLowerCase())
       : [];
     const draft = state.cardDraft;
+    const curMode = state.cardMode === 'narrator' ? 'narrator' : (state.cardMode === 'player' ? 'player' : 'focal');
+    const isCardActionBusy = Boolean(state.cardBusy || state.cardPortraitBusy);
 
     html += '<div class="panel">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
-        '<div><strong>SillyTavern Karakter &amp; Rol Kartı Oluşturucu (.png · V2 + Otomatik Lorebook Bağlantısı)</strong>' +
-        '<div class="muted">Lorebook yalnızca evreni kurar; burada seçtiğiniz evrenin içine karakterinizi ve rolünü tanımlayıp doğrudan <span class="mono">' + esc(stInfo.charactersDir || 'SillyTavern/data/default-user/characters/') + '</span> klasörüne yazarsınız (<span class="mono">extensions.world</span> ile bağlanır).</div></div>' +
+        '<div><strong>SillyTavern Karakter, Oyuncu (Persona) &amp; Rol Kartı Oluşturucu (.png · Krea 2 Paylaşımlı Referans)</strong>' +
+        '<div class="muted">Karakter veya <strong>Oyuncu ({{user}})</strong> kartları Krea 2 ile 640×1152 tam boy giyinik referans olarak çizilir; hikâyenin 1. turunda kıyafet sabit kalıyorsa aynı görsel doğrudan sahneye referans verilir. Oyuncu kartları kaydedildiğinde SillyTavern&#39;da otomatik aktif <span class="mono">{{user}}</span> yapılır.</div></div>' +
       '</div>' +
       (!cardBook ? '<div class="muted">Önce bir Lorebook derleyin veya Kütüphaneye içe aktarın.</div>' : (
         '<div class="grid2" style="margin-bottom:10px;">' +
@@ -1350,8 +1357,9 @@ function renderLore() {
             library.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === cardBook.id ? ' selected' : '') + '>' + esc(getBookName(b)) + ' (' + getBookEntries(b).length + ' girdi)</option>').join('') +
           '</select></div>' +
           '<div><label>Kart Tipi</label><select id="selCardMode">' +
-            '<option value="focal"' + (state.cardMode !== 'narrator' ? ' selected' : '') + '>Evrende Karakter &amp; Rol Oluştur (Önerilen)</option>' +
-            '<option value="narrator"' + (state.cardMode === 'narrator' ? ' selected' : '') + '>Evren Anlatıcısı / Hardcore RPG GM</option>' +
+            '<option value="focal"' + (curMode === 'focal' ? ' selected' : '') + '>Evrende Karakter &amp; Rol Oluştur (AI Karakter · Önerilen)</option>' +
+            '<option value="player"' + (curMode === 'player' ? ' selected' : '') + '>Oyuncu Kartı / Ana Karakterim (ST Persona — {{user}})</option>' +
+            '<option value="narrator"' + (curMode === 'narrator' ? ' selected' : '') + '>Evren Anlatıcısı / Hardcore RPG GM</option>' +
           '</select></div>' +
           '<div><label>LM Studio Modeli (Taslak için)</label><select id="selCardModel">' +
             '<option value="">Aktif / Varsayılan LM Studio Modeli</option>' +
@@ -1359,72 +1367,145 @@ function renderLore() {
           '</select></div>' +
         '</div>' +
         '<div style="margin-bottom:10px;">' +
-          '<label>Karakter Konsepti / Bu Evrendeki Rolü (İsteğe Bağlı)</label>' +
+          '<label>Karakter / Oyuncu Konsepti &amp; Bu Evrendeki Rolü (İsteğe Bağlı)</label>' +
           '<textarea id="cfConcept" style="min-height:60px;" placeholder="Örn: Başkentteki Demir Loncası&#39;na borçlu, yasak mühür kırabilen yarı-elf sürgün bir simyacı... (Boş bırakırsanız LLM seçili evrene organik bir rol ve başlangıç karakteri türetir)">' + esc(state.cardConcept || '') + '</textarea>' +
         '</div>' +
         '<div class="row">' +
-          '<button type="button" class="primary" id="btnCardGenLlm"' + (state.cardBusy ? ' disabled' : '') + '>LLM ile Kart Taslağı Üret (Açılış Sahnesi + 2 Alt. Giriş)</button>' +
-          '<button type="button" id="btnCardGenFast"' + (state.cardBusy ? ' disabled' : '') + '>Anında Hızlı Çıkar (LLM&#39;siz)</button>' +
-          (linkedForBook.length ? '<button type="button" id="btnCardLoadExisting">Mevcut ST Kartını Yükle (' + esc(linkedForBook[0].name) + ')</button>' : '') +
+          '<button type="button" class="primary" id="btnCardGenLlm"' + (isCardActionBusy ? ' disabled' : '') + '>LLM ile Kart Taslağı Üret</button>' +
+          '<button type="button" id="btnCardGenFast"' + (isCardActionBusy ? ' disabled' : '') + '>Anında Hızlı Çıkar (LLM&#39;siz)</button>' +
+          (linkedForBook.length && curMode !== 'player' ? '<button type="button" id="btnCardLoadExisting">Mevcut ST Kartını Yükle (' + esc(linkedForBook[0].name) + ')</button>' : '') +
         '</div>'
       )) +
       (state.cardStatus ? '<div class="alert info" style="margin-top:8px;">' + esc(state.cardStatus) + '</div>' : '') +
       (state.cardLastSaved ? (
         '<div class="alert ok" style="margin-top:8px;">' +
-          '<strong>SillyTavern&#39;a kaydedildi: ' + esc(state.cardLastSaved.name) + '</strong> (' + esc(state.cardLastSaved.avatarFilename) + ') · Bağlı Lorebook: <span class="mono">' + esc(state.cardLastSaved.linkedWorld) + '</span><br>' +
-          'Yeni hikâyeyi başlatmak için SillyTavern&#39;de sayfayı yenileyin (veya karakter listesini açın) ve <strong>' + esc(state.cardLastSaved.name) + '</strong> kartına tıklayın!' +
+          (state.cardLastSaved.cardMode === 'player'
+            ? '<strong>Oyuncu Persona kaydedildi ve ST ana karakteri ({{user}}) yapıldı: ' + esc(state.cardLastSaved.name) + '</strong> (' + esc(state.cardLastSaved.avatarFilename) + ')<br>' +
+              'SillyTavern&#39;da bu karakter artık aktif <span class="mono">{{user}}</span> olarak seçilidir; dilediğiniz evren/GM kartıyla sohbete başladığınızda görsel referansınız doğrudan aktarılır!'
+            : '<strong>SillyTavern&#39;a kaydedildi: ' + esc(state.cardLastSaved.name) + '</strong> (' + esc(state.cardLastSaved.avatarFilename) + ') · Bağlı Lorebook: <span class="mono">' + esc(state.cardLastSaved.linkedWorld) + '</span><br>' +
+              'Yeni hikâyeyi başlatmak için SillyTavern&#39;de sayfayı yenileyin ve <strong>' + esc(state.cardLastSaved.name) + '</strong> kartına tıklayın!'
+          ) +
         '</div>'
       ) : '') +
     '</div>';
 
     if (draft) {
-      const existingAvatar = state.cardLastSaved?.avatarFilename || linkedForBook[0]?.avatarFilename || '';
+      const savedMode = state.cardLastSaved?.cardMode || curMode;
+      const existingAvatar = state.cardLastSaved?.avatarFilename || (curMode !== 'player' ? linkedForBook[0]?.avatarFilename : '') || '';
+      const scopeQuery = savedMode === 'player' ? '?scope=persona&t=' : '?t=';
+      const previewDataUrl = state.cardPortraitPreview?.pngBase64
+        ? ('data:image/png;base64,' + state.cardPortraitPreview.pngBase64)
+        : '';
       const altList = Array.isArray(draft.alternate_greetings) ? draft.alternate_greetings : [];
+      const wearCsv = Array.isArray(draft.initial_wear_pieces) ? draft.initial_wear_pieces.join(', ') : String(draft.initial_wear_pieces || '');
+
       html += '<div class="lore-split">' +
         '<div class="panel" style="display:flex;flex-direction:column;gap:10px;">' +
           '<strong>Kart Kapağı &amp; ST Kayıt Seçenekleri</strong>' +
-          (existingAvatar
-            ? '<img src="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + '?t=' + Date.now() + '" alt="' + esc(draft.name) + '" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />'
-            : '<div style="width:100%;aspect-ratio:2/3;border-radius:8px;border:1px dashed var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;background:#0b0e14;">' +
-                '<div style="font-size:15px;font-weight:700;color:#fbbf24;margin-bottom:6px;">' + esc(draft.name || 'Karakter Kartı') + '</div>' +
-                '<div class="muted" style="font-size:11px;">Kaydedildiğinde otomatik şık kart kapağı (.png) veya seçerseniz Krea 2 kapak portresi üretilir.</div>' +
-              '</div>') +
+          (previewDataUrl
+            ? '<img src="' + previewDataUrl + '" alt="' + esc(draft.name) + '" style="width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:8px;border:1px solid var(--ok);" />' +
+              '<div class="tag ok" style="text-align:center;">Krea 2 Görseli Hazır' + (state.cardPortraitPreview?.isClothedRef ? ' · İlk Tur Paylaşımlı Referans' : '') + ' (' + Math.round((state.cardPortraitPreview?.durationMs || 0) / 1000) + 's)</div>'
+            : existingAvatar
+              ? '<img src="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + scopeQuery + Date.now() + '" alt="' + esc(draft.name) + '" style="width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />'
+              : '<div style="width:100%;aspect-ratio:2/3;border-radius:8px;border:1px dashed var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;background:#0b0e14;">' +
+                  '<div style="font-size:15px;font-weight:700;color:#fbbf24;margin-bottom:6px;">' + esc(draft.name || 'Karakter Kartı') + '</div>' +
+                  '<div class="muted" style="font-size:11px;">' + (state.cardPortraitBusy ? 'Krea 2 görseli çiziyor... Lütfen bekleyin.' : 'Krea 2 ile giyinik tam boy referans çizin veya kaydederken otomatik üretmesini bekleyin.') + '</div>' +
+                '</div>') +
+          '<button type="button" class="primary" id="btnCardGenPortrait"' + (isCardActionBusy ? ' disabled' : '') + ' style="background:#7c3aed;border-color:#a78bfa;">' +
+            (state.cardPortraitBusy
+              ? 'Krea 2 Çiziyor (Tamamlanana Kadar Bekleniyor)...'
+              : (curMode === 'narrator' ? 'Krea 2 ile Kapak Çiz &amp; Önizle' : 'Krea 2 ile Giyinik Görsel Çiz &amp; Önizle')) +
+          '</button>' +
           '<div class="muted" style="font-size:11px;">Bağlı Lorebook: <span class="mono" style="color:#34d399;">' + esc(cardBookName) + '</span></div>' +
           '<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12px;">' +
             '<input type="checkbox" id="chkCardGenPortrait" ' + (state.cardGenPortrait ? 'checked' : '') + ' style="width:auto;margin-top:2px;" />' +
-            '<span><strong>Krea 2 ile Kapak Portresi Çiz</strong><br><span class="muted" style="font-size:11px;">ComfyUI açıksa alttaki İngilizce portre promptuyla 2:3 kapak resmi üretir.</span></span>' +
+            '<span><strong>Önizleme Yoksa Kaydederken Krea 2 Üret &amp; Bekle</strong><br><span class="muted" style="font-size:11px;">Krea 2 bitene kadar kart kaydedilmez; görsel hazır olduğunda ilk turda doğrudan sahneye bağlanır.</span></span>' +
           '</label>' +
-          '<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12px;">' +
-            '<input type="checkbox" id="chkCardAlsoGlobal" ' + (state.cardAlsoGlobal ? 'checked' : '') + ' style="width:auto;margin-top:2px;" />' +
-            '<span><strong>Lorebook&#39;u Ayrıca Global Aktif Et</strong><br><span class="muted" style="font-size:11px;">Kapalı olsa bile kart Lorebook&#39;u <span class="mono">extensions.world</span> ile kendi sohbetinde otomatik açar.</span></span>' +
-          '</label>' +
-          '<button type="button" class="primary" id="btnCardSaveST"' + (state.cardBusy ? ' disabled' : '') + ' style="padding:10px;font-size:13px;">SillyTavern&#39;a Kartı Kaydet &amp; Bağla (.png)</button>' +
+          (curMode !== 'player' ? (
+            '<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12px;">' +
+              '<input type="checkbox" id="chkCardAlsoGlobal" ' + (state.cardAlsoGlobal ? 'checked' : '') + ' style="width:auto;margin-top:2px;" />' +
+              '<span><strong>Lorebook&#39;u Ayrıca Global Aktif Et</strong><br><span class="muted" style="font-size:11px;">Kapalı olsa bile kart kendi sohbetinde Lorebook&#39;u <span class="mono">extensions.world</span> ile otomatik açar.</span></span>' +
+            '</label>'
+          ) : '') +
+          '<button type="button" class="primary" id="btnCardSaveST"' + (isCardActionBusy ? ' disabled' : '') + ' style="padding:10px;font-size:13px;">' +
+            (state.cardBusy
+              ? 'Kaydediliyor (Krea 2 bekleniyor)...'
+              : (curMode === 'player'
+                  ? 'Oyuncu Kartını Kaydet &amp; ST Ana Karakteri ({{user}}) Yap'
+                  : 'SillyTavern&#39;a Kartı Kaydet &amp; Bağla (.png)')) +
+          '</button>' +
           (existingAvatar
-            ? '<a class="btn" href="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + '?download=1" style="text-align:center;text-decoration:none;padding:7px;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;">Kaydedilen .PNG Kartı İndir</a>'
+            ? '<a class="btn" href="/v1/lore/character-card/png/' + encodeURIComponent(existingAvatar) + (savedMode === 'player' ? '?scope=persona&download=1' : '?download=1') + '" style="text-align:center;text-decoration:none;padding:7px;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;">Kaydedilen .PNG Kartı İndir</a>'
             : '') +
           '<button type="button" id="btnCardExportJson">V2 JSON İndir</button>' +
         '</div>' +
         '<div class="panel" style="display:flex;flex-direction:column;gap:10px;">' +
           '<div class="grid2">' +
-            '<div><label>Karakter / Kart Adı (SillyTavern listesinde görünür)</label><input type="text" id="cfName" value="' + esc(draft.name || '') + '" /></div>' +
+            '<div><label>Karakter / Oyuncu Adı (SillyTavern listesinde görünür)</label><input type="text" id="cfName" value="' + esc(draft.name || '') + '" /></div>' +
             '<div><label>Etiketler (virgülle)</label><input type="text" id="cfTags" value="' + esc((draft.tags || []).join(', ')) + '" /></div>' +
           '</div>' +
+          (curMode !== 'narrator' ? (
+            '<div style="border:1px solid #1e3a5f;background:rgba(14,165,233,0.06);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">' +
+              '<strong style="color:#7dd3fc;font-size:12px;">Krea 2 Görsel Kimlik &amp; Başlangıç Giyinik Gardırop (İngilizce · Tur 1 İle Paylaşımlı)</strong>' +
+              '<div class="grid2">' +
+                '<div><label>Cinsiyet / Booru Etiketi</label><select id="cfGenderTag">' +
+                  '<option value="1girl"' + ((draft.gender_tag || '1girl') === '1girl' ? ' selected' : '') + '>1girl (Kadın)</option>' +
+                  '<option value="1boy"' + (draft.gender_tag === '1boy' ? ' selected' : '') + '>1boy (Erkek)</option>' +
+                  '<option value="1other"' + (draft.gender_tag === '1other' ? ' selected' : '') + '>1other (Diğer)</option>' +
+                '</select></div>' +
+                '<div><label>Başlangıç Kıyafet Seti Adı (Türkçe)</label><input type="text" id="cfInitialOutfitLabel" value="' + esc(draft.initial_outfit_label || 'Başlangıç Takımı') + '" /></div>' +
+              '</div>' +
+              '<div><label>Fiziksel Görünüm Etiketleri (İngilizce — saç, göz, yüz, vücut yapısı)</label><input type="text" id="cfVisualBaseTags" value="' + esc(draft.visual_base_tags || '') + '" placeholder="e.g. young woman, silver shoulder-length hair, amber eyes, athletic slender build" /></div>' +
+              '<div><label>Detaylar / Yara / Çil / Dövme (İngilizce)</label><input type="text" id="cfVisualBodyDetails" value="' + esc(draft.visual_body_details || '') + '" placeholder="e.g. subtle collarbone scar, pale skin" /></div>' +
+              '<div><label>Başlangıç Giyilen Parçalar (İngilizce, virgülle — Krea 2 bu kıyafetle çizer ve ilk turda kullanır)</label><input type="text" id="cfInitialWearPieces" value="' + esc(wearCsv) + '" placeholder="e.g. dark weathered leather trench coat, fitted linen shirt, strapped trousers, worn boots" /></div>' +
+            '</div>'
+          ) : '') +
           '<div><label>Kişilik Özeti (personality)</label><textarea id="cfPersonality" style="min-height:64px;">' + esc(draft.personality || '') + '</textarea></div>' +
-          '<div><label>Görünüm, Biyografi &amp; Yan Karakter Rehberi (description)</label><textarea id="cfDescription" style="min-height:150px;line-height:1.45;">' + esc(draft.description || '') + '</textarea></div>' +
-          '<div><label>Başlangıç Senaryosu (scenario)</label><textarea id="cfScenario" style="min-height:90px;line-height:1.45;">' + esc(draft.scenario || '') + '</textarea></div>' +
-          '<div><label>İlk Açılış Mesajı (first_mes · Yeni sohbette gelen ilk mesaj)</label><textarea id="cfFirstMes" style="min-height:160px;line-height:1.5;">' + esc(draft.first_mes || '') + '</textarea></div>' +
-          '<div class="grid2">' +
-            '<div><label>Alternatif Giriş #1</label><textarea id="cfAlt1" style="min-height:95px;line-height:1.45;">' + esc(altList[0] || '') + '</textarea></div>' +
-            '<div><label>Alternatif Giriş #2</label><textarea id="cfAlt2" style="min-height:95px;line-height:1.45;">' + esc(altList[1] || '') + '</textarea></div>' +
-          '</div>' +
-          '<details><summary>Gelişmiş Alanlar (Örnek Diyalog, System Prompt &amp; Krea 2 Portre Promptu)</summary>' +
+          '<div><label>Görünüm, Biyografi &amp; Rol Rehberi (description)</label><textarea id="cfDescription" style="min-height:140px;line-height:1.45;">' + esc(draft.description || '') + '</textarea></div>' +
+          '<div><label>Başlangıç Senaryosu (scenario)</label><textarea id="cfScenario" style="min-height:80px;line-height:1.45;">' + esc(draft.scenario || '') + '</textarea></div>' +
+          (curMode !== 'player' ? (
+            '<div><label>İlk Açılış Mesajı (first_mes · Yeni sohbette gelen ilk mesaj)</label><textarea id="cfFirstMes" style="min-height:150px;line-height:1.5;">' + esc(draft.first_mes || '') + '</textarea></div>' +
+            '<div class="grid2">' +
+              '<div><label>Alternatif Giriş #1</label><textarea id="cfAlt1" style="min-height:90px;line-height:1.45;">' + esc(altList[0] || '') + '</textarea></div>' +
+              '<div><label>Alternatif Giriş #2</label><textarea id="cfAlt2" style="min-height:90px;line-height:1.45;">' + esc(altList[1] || '') + '</textarea></div>' +
+            '</div>'
+          ) : '') +
+          '<details><summary>Gelişmiş Alanlar (Krea 2 Tam Promptu, Örnek Diyalog, System Prompt)</summary>' +
             '<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">' +
-              '<div><label>Krea 2 Kapak Portresi Promptu (İngilizce)</label><textarea id="cfPortraitPrompt" style="min-height:66px;">' + esc(draft.visual_portrait_prompt || '') + '</textarea></div>' +
-              '<div><label>Örnek Diyalog (mes_example)</label><textarea id="cfMesExample" style="min-height:80px;">' + esc(draft.mes_example || '') + '</textarea></div>' +
-              '<div><label>System Prompt / Özerklik Kuralı</label><textarea id="cfSystemPrompt" style="min-height:70px;">' + esc(draft.system_prompt || '') + '</textarea></div>' +
-              '<div><label>Post-History Hatırlatması</label><textarea id="cfPostHistory" style="min-height:56px;">' + esc(draft.post_history_instructions || '') + '</textarea></div>' +
+              '<div><label>Krea 2 Görsel Promptu (İngilizce)</label><textarea id="cfPortraitPrompt" style="min-height:66px;">' + esc(draft.visual_portrait_prompt || '') + '</textarea></div>' +
+              '<div><label>Örnek Diyalog (mes_example)</label><textarea id="cfMesExample" style="min-height:70px;">' + esc(draft.mes_example || '') + '</textarea></div>' +
+              '<div><label>System Prompt / Özerklik Kuralı</label><textarea id="cfSystemPrompt" style="min-height:64px;">' + esc(draft.system_prompt || '') + '</textarea></div>' +
+              '<div><label>Post-History Hatırlatması</label><textarea id="cfPostHistory" style="min-height:52px;">' + esc(draft.post_history_instructions || '') + '</textarea></div>' +
             '</div>' +
           '</details>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (playerPersonas.length) {
+      html += '<div class="panel" style="margin-top:12px;">' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+          '<strong>SillyTavern Oyuncu (Persona) Kartları ({{user}} · ' + playerPersonas.length + ')</strong>' +
+          (activePlayerAvatar ? '<span class="tag ok">Aktif {{user}}: ' + esc(activePlayerAvatar) + '</span>' : '') +
+        '</div>' +
+        '<div class="grid">' +
+          playerPersonas.map((p) => (
+            '<div class="card" style="display:flex;flex-direction:row;gap:10px;align-items:center;' + (p.isActive ? 'border-color:var(--ok);' : '') + '">' +
+              '<img src="/v1/lore/character-card/png/' + encodeURIComponent(p.avatarFilename) + '?scope=persona&t=' + Date.now() + '" alt="' + esc(p.name) + '" style="width:58px;height:86px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0;" />' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div class="row" style="gap:6px;">' +
+                  '<strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(p.name) + '</strong>' +
+                  (p.isActive ? '<span class="tag ok">Aktif ({{user}})</span>' : '') +
+                '</div>' +
+                '<div class="muted" style="font-size:11px;">Bağlı Lore: <span class="mono">' + esc(p.linkedWorld || '-') + '</span></div>' +
+                '<div class="row" style="margin-top:6px;">' +
+                  (!p.isActive ? '<button type="button" class="primary btnActivatePersona" data-avatar="' + esc(p.avatarFilename) + '" data-world="' + esc(p.linkedWorld || '') + '">Aktif Oyuncu Yap</button>' : '') +
+                  '<button type="button" class="btnEditPersona" data-avatar="' + esc(p.avatarFilename) + '">Düzenle</button>' +
+                  '<a href="/v1/lore/character-card/png/' + encodeURIComponent(p.avatarFilename) + '?scope=persona&download=1" style="font-size:11px;color:#38bdf8;text-decoration:none;padding:4px 6px;">.PNG İndir</a>' +
+                '</div>' +
+              '</div>' +
+            '</div>'
+          )).join('') +
         '</div>' +
       '</div>';
     }
@@ -1437,7 +1518,10 @@ function renderLore() {
             '<div class="card" style="display:flex;flex-direction:row;gap:10px;align-items:center;">' +
               '<img src="/v1/lore/character-card/png/' + encodeURIComponent(c.avatarFilename) + '?t=' + Date.now() + '" alt="' + esc(c.name) + '" style="width:58px;height:86px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0;" />' +
               '<div style="min-width:0;flex:1;">' +
-                '<strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(c.name) + '</strong>' +
+                '<div class="row" style="gap:6px;">' +
+                  '<strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(c.name) + '</strong>' +
+                  '<span class="tag">' + (c.cardMode === 'narrator' ? 'GM' : 'Karakter') + '</span>' +
+                '</div>' +
                 '<div class="muted" style="font-size:11px;">Bağlı Lore: <span class="mono">' + esc(c.linkedWorld || '-') + '</span></div>' +
                 '<div class="row" style="margin-top:6px;">' +
                   '<button type="button" class="btnEditStCard" data-avatar="' + esc(c.avatarFilename) + '">Düzenle</button>' +
@@ -1847,6 +1931,7 @@ function bindLoreEvents() {
     if (!target) return;
     state.cardBookId = target.id;
     state.cardLastSaved = null;
+    state.cardPortraitPreview = null;
     state.cardStatus = '';
     const stChars = data.stCharacters || [];
     const existing = stChars.find((c) => String(c.linkedWorld || '').toLowerCase() === String(getBookName(target)).toLowerCase());
@@ -1865,6 +1950,12 @@ function bindLoreEvents() {
         post_history_instructions: existing.post_history_instructions || '',
         creator_notes: existing.creator_notes || '',
         tags: existing.tags || ['WebtoonRPG', 'LoreForge'],
+        gender_tag: existing.genderTag || '1girl',
+        visual_base_tags: existing.visualBaseTags || '',
+        visual_body_details: existing.visualBodyDetails || '',
+        initial_outfit_label: existing.initialOutfitLabel || 'Başlangıç Takımı',
+        initial_wear_pieces: existing.initialWearPieces || [],
+        clothed_ref_asset_file: existing.clothedRefAssetFile || '',
         visual_portrait_prompt: existing.visualPortraitPrompt || '',
       };
     } else {
@@ -1883,13 +1974,22 @@ function bindLoreEvents() {
   const readCardFormDraft = () => {
     const base = state.cardDraft || {};
     const splitTags = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const splitPieces = (v) => String(v || '').split(/[\\n,;]+/).map((s) => s.trim()).filter(Boolean);
     const alt1 = (document.getElementById('cfAlt1')?.value || '').trim();
     const alt2 = (document.getElementById('cfAlt2')?.value || '').trim();
+    const wearRaw = document.getElementById('cfInitialWearPieces')?.value;
+    const modeVal = state.cardMode === 'narrator' ? 'narrator' : (state.cardMode === 'player' ? 'player' : 'focal');
     return {
       ...base,
-      cardMode: state.cardMode || 'focal',
+      cardMode: modeVal,
       name: (document.getElementById('cfName')?.value || base.name || '').trim(),
       tags: splitTags(document.getElementById('cfTags')?.value || (base.tags || []).join(', ')),
+      gender_tag: document.getElementById('cfGenderTag')?.value || base.gender_tag || '1girl',
+      visual_base_tags: document.getElementById('cfVisualBaseTags')?.value ?? base.visual_base_tags ?? '',
+      visual_body_details: document.getElementById('cfVisualBodyDetails')?.value ?? base.visual_body_details ?? '',
+      initial_outfit_label: document.getElementById('cfInitialOutfitLabel')?.value ?? base.initial_outfit_label ?? 'Başlangıç Takımı',
+      initial_wear_pieces: typeof wearRaw === 'string' ? splitPieces(wearRaw) : (base.initial_wear_pieces || []),
+      clothed_ref_asset_file: state.cardPortraitPreview?.assetFilename || base.clothed_ref_asset_file || '',
       personality: document.getElementById('cfPersonality')?.value ?? base.personality ?? '',
       description: document.getElementById('cfDescription')?.value ?? base.description ?? '',
       scenario: document.getElementById('cfScenario')?.value ?? base.scenario ?? '',
@@ -1906,11 +2006,18 @@ function bindLoreEvents() {
     state.cardBookId = e.target.value;
     state.cardDraft = null;
     state.cardLastSaved = null;
+    state.cardPortraitPreview = null;
     state.cardStatus = '';
     renderLore();
   });
   document.getElementById('selCardMode')?.addEventListener('change', (e) => {
-    state.cardMode = e.target.value === 'narrator' ? 'narrator' : 'focal';
+    const val = e.target.value;
+    state.cardMode = val === 'narrator' ? 'narrator' : (val === 'player' ? 'player' : 'focal');
+    if (state.cardDraft) {
+      state.cardDraft = { ...state.cardDraft, cardMode: state.cardMode };
+    }
+    state.cardPortraitPreview = null;
+    renderLore();
   });
   document.getElementById('selCardModel')?.addEventListener('change', (e) => {
     state.loreLmModel = e.target.value;
@@ -1932,9 +2039,10 @@ function bindLoreEvents() {
     state.cardConcept = conceptVal;
     state.cardBusy = true;
     state.cardLastSaved = null;
+    state.cardPortraitPreview = null;
     state.cardStatus = deterministic
-      ? 'Evren girdilerinden anında karakter/rol kartı çıkarılıyor...'
-      : 'LM Studio ile bu evrene özel karakter rolü, açılış sahnesi ve alternatif girişler yazılıyor...';
+      ? 'Evren girdilerinden anında kart çıkarılıyor...'
+      : 'LM Studio ile bu evrene özel rol, görsel kimlik, başlangıç kıyafeti ve açılış sahnesi yazılıyor...';
     renderLore();
     try {
       const res = await api('/v1/lore/character-card/generate', {
@@ -1949,8 +2057,8 @@ function bindLoreEvents() {
         }),
       });
       state.cardDraft = res.draft;
-      state.cardStatus = res.warning || (res.usedLlm ? 'LLM taslağı hazır! İsterseniz alanları düzenleyip SillyTavern’a kaydedebilirsiniz.' : 'Hızlı kart taslağı hazır!');
-      toast('Karakter kartı taslağı oluşturuldu.');
+      state.cardStatus = res.warning || (res.usedLlm ? 'LLM taslağı hazır! Krea 2 ile giyinik görsel çizip SillyTavern’a kaydedebilirsiniz.' : 'Hızlı kart taslağı hazır!');
+      toast('Kart taslağı oluşturuldu.');
     } catch (err) {
       state.cardStatus = 'Taslak hatası: ' + err.message;
       toast('Taslak hatası: ' + err.message, 5000);
@@ -1964,16 +2072,54 @@ function bindLoreEvents() {
   document.getElementById('btnCardLoadExisting')?.addEventListener('click', () => {
     if (state.cardBookId) openCardStudioForBook(state.cardBookId);
   });
-  document.querySelectorAll('.btnEditStCard').forEach((btn) => btn.addEventListener('click', () => {
-    const stChars = data.stCharacters || [];
-    const found = stChars.find((c) => c.avatarFilename === btn.dataset.avatar);
-    if (!found) return;
+
+  document.getElementById('btnCardGenPortrait')?.addEventListener('click', async () => {
+    const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
+    if (!targetBook) return;
+    const edited = readCardFormDraft();
+    state.cardDraft = edited;
+    state.cardPortraitBusy = true;
+    state.cardStatus = 'Krea 2 görseli çiziyor (tamamlanana kadar kart kaydedilmez, lütfen bekleyin)...';
+    renderLore();
+    try {
+      const res = await api('/v1/lore/character-card/portrait', {
+        method: 'POST',
+        body: JSON.stringify({
+          bookName: getBookName(targetBook),
+          card: edited,
+        }),
+      });
+      state.cardPortraitPreview = {
+        pngBase64: res.pngBase64,
+        assetFilename: res.assetFilename || '',
+        isClothedRef: Boolean(res.isClothedRef),
+        width: res.width,
+        height: res.height,
+        durationMs: res.durationMs || 0,
+      };
+      if (res.assetFilename) {
+        state.cardDraft = { ...edited, clothed_ref_asset_file: res.assetFilename };
+      }
+      state.cardStatus = 'Krea 2 görseli hazır! (' + Math.round((res.durationMs || 0) / 1000) + ' sn) Artık karta kaydedebilirsiniz.';
+      toast('Krea 2 kart görseli tamamlandı!');
+    } catch (err) {
+      state.cardStatus = 'Krea 2 görseli üretilemedi: ' + err.message;
+      toast('Krea 2 görsel hatası: ' + err.message, 6000);
+    } finally {
+      state.cardPortraitBusy = false;
+      renderLore();
+    }
+  });
+
+  const loadExistingCardToEditor = (found, forceMode) => {
     const matchBook = library.find((b) => String(getBookName(b)).toLowerCase() === String(found.linkedWorld || '').toLowerCase());
     if (matchBook) state.cardBookId = matchBook.id;
-    state.cardMode = found.cardMode || 'focal';
+    const nextMode = forceMode || found.cardMode || 'focal';
+    state.cardMode = nextMode;
+    state.cardPortraitPreview = null;
     state.cardDraft = {
       name: found.name,
-      cardMode: found.cardMode || 'focal',
+      cardMode: nextMode,
       description: found.description || '',
       personality: found.personality || '',
       scenario: found.scenario || '',
@@ -1984,20 +2130,54 @@ function bindLoreEvents() {
       post_history_instructions: found.post_history_instructions || '',
       creator_notes: found.creator_notes || '',
       tags: found.tags || ['WebtoonRPG', 'LoreForge'],
+      gender_tag: found.genderTag || '1girl',
+      visual_base_tags: found.visualBaseTags || '',
+      visual_body_details: found.visualBodyDetails || '',
+      initial_outfit_label: found.initialOutfitLabel || 'Başlangıç Takımı',
+      initial_wear_pieces: found.initialWearPieces || [],
+      clothed_ref_asset_file: found.clothedRefAssetFile || '',
       visual_portrait_prompt: found.visualPortraitPrompt || '',
     };
-    state.cardLastSaved = { name: found.name, avatarFilename: found.avatarFilename, linkedWorld: found.linkedWorld };
+    state.cardLastSaved = { name: found.name, avatarFilename: found.avatarFilename, linkedWorld: found.linkedWorld, cardMode: nextMode };
     renderLore();
+  };
+
+  document.querySelectorAll('.btnEditStCard').forEach((btn) => btn.addEventListener('click', () => {
+    const found = (data.stCharacters || []).find((c) => c.avatarFilename === btn.dataset.avatar);
+    if (found) loadExistingCardToEditor(found);
   }));
+  document.querySelectorAll('.btnEditPersona').forEach((btn) => btn.addEventListener('click', () => {
+    const found = (data.playerPersonas || []).find((p) => p.avatarFilename === btn.dataset.avatar);
+    if (found) loadExistingCardToEditor(found, 'player');
+  }));
+  document.querySelectorAll('.btnActivatePersona').forEach((btn) => btn.addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/lore/player-persona/activate', {
+        method: 'POST',
+        body: JSON.stringify({
+          avatarFilename: btn.dataset.avatar,
+          linkedWorld: btn.dataset.world || '',
+        }),
+      });
+      await loadLoreData();
+      toast('ST Aktif Oyuncu ({{user}}) ayarlandı: ' + (res.activated?.name || btn.dataset.avatar));
+      renderLore();
+    } catch (err) {
+      toast('Oyuncu aktivasyon hatası: ' + err.message, 5000);
+    }
+  }));
+
   document.getElementById('btnCardSaveST')?.addEventListener('click', async () => {
     const targetBook = library.find((x) => x.id === state.cardBookId) || library[0];
     if (!targetBook) return;
     const edited = readCardFormDraft();
     state.cardDraft = edited;
+    const hasPreview = Boolean(state.cardPortraitPreview?.pngBase64);
+    const shouldGeneratePortrait = !hasPreview && Boolean(state.cardGenPortrait);
     state.cardBusy = true;
-    state.cardStatus = state.cardGenPortrait
-      ? 'Krea 2 ile kapak portresi çiziliyor ve SillyTavern karakter kartı (.png) kaydediliyor...'
-      : 'SillyTavern karakter kartı (.png) oluşturulup Lorebook’a bağlanıyor...';
+    state.cardStatus = shouldGeneratePortrait
+      ? 'Krea 2 görseli çiziyor (tamamlanana kadar kart kaydedilmez, lütfen bekleyin)...'
+      : 'SillyTavern kartı (.png) oluşturulup kaydediliyor...';
     renderLore();
     try {
       const res = await api('/v1/lore/character-card/save', {
@@ -2006,20 +2186,25 @@ function bindLoreEvents() {
           bookId: targetBook.id,
           bookName: getBookName(targetBook),
           card: edited,
-          generatePortrait: Boolean(state.cardGenPortrait),
+          pregeneratedAssetFilename: state.cardPortraitPreview?.assetFilename || '',
+          customPngBase64: state.cardPortraitPreview?.pngBase64 || '',
+          generatePortrait: shouldGeneratePortrait,
           alsoActivateGlobal: Boolean(state.cardAlsoGlobal),
           globalMode: 'exclusive',
+          activateAsPlayer: true,
         }),
       });
       await loadLoreData();
       state.cardLastSaved = res.saved;
-      state.cardStatus = res.portraitWarning || (res.portraitGenerated
-        ? 'Krea 2 kapak portresiyle SillyTavern karakter kartı kaydedildi ve Lorebook bağlandı!'
-        : 'SillyTavern karakter kartı kaydedildi ve Lorebook bağlandı!');
-      toast('ST Karakter Kartı hazır: ' + (res.saved?.name || ''));
+      state.cardStatus = edited.cardMode === 'player'
+        ? ('Oyuncu kartı kaydedildi ve SillyTavern aktif {{user}} yapıldı!' + (res.clothedRefAssetFile ? ' (Paylaşımlı Krea 2 referansı bağlandı)' : ''))
+        : (res.portraitGenerated
+            ? 'Krea 2 giyinik görseliyle SillyTavern kartı kaydedildi (ilk turda tekrar çizilmeyecek)!'
+            : 'SillyTavern karakter kartı kaydedildi ve Lorebook bağlandı!');
+      toast(edited.cardMode === 'player' ? ('Aktif Oyuncu ({{user}}): ' + (res.saved?.name || '')) : ('ST Karakter Kartı hazır: ' + (res.saved?.name || '')));
     } catch (err) {
       state.cardStatus = 'Kaydetme hatası: ' + err.message;
-      toast('Kaydetme hatası: ' + err.message, 5000);
+      toast('Kaydetme hatası: ' + err.message, 6000);
     } finally {
       state.cardBusy = false;
       renderLore();

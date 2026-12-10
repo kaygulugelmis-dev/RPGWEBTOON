@@ -28,6 +28,7 @@ import {
   countWords,
   createDefaultGuideTemplate,
   estimateTokens,
+  normalizeCardMode,
   normalizeSillyTavernEntry,
   parseGuideStructure,
   parseSillyTavernWorldInfoFile,
@@ -82,6 +83,8 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
   const [projects, setProjects] = useState<LoreProject[]>([]);
   const [library, setLibrary] = useState<LorebookRecord[]>([]);
   const [stCharacters, setStCharacters] = useState<LinkedStCharacterCard[]>([]);
+  const [playerPersonas, setPlayerPersonas] = useState<LinkedStCharacterCard[]>([]);
+  const [activePlayerAvatar, setActivePlayerAvatar] = useState('');
   const [stWorldsInfo, setStWorldsInfo] = useState<StWorldsMeta>({ found: false, stRoot: null, globalSelect: [] });
   const [lmModels, setLmModels] = useState<LmModelOption[]>([]);
   const [geminiAvailable, setGeminiAvailable] = useState(false);
@@ -94,9 +97,21 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
   const [cardConcept, setCardConcept] = useState('');
   const [cardDraft, setCardDraft] = useState<CharacterCardDraft | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
-  const [cardGenPortrait, setCardGenPortrait] = useState(false);
+  const [cardPortraitBusy, setCardPortraitBusy] = useState(false);
+  const [cardPortraitPreview, setCardPortraitPreview] = useState<{
+    pngBase64: string;
+    assetFilename: string;
+    isClothedRef: boolean;
+    durationMs: number;
+  } | null>(null);
+  const [cardGenPortrait, setCardGenPortrait] = useState(true);
   const [cardAlsoGlobal, setCardAlsoGlobal] = useState(false);
-  const [cardLastSaved, setCardLastSaved] = useState<{ name: string; avatarFilename: string; linkedWorld: string } | null>(null);
+  const [cardLastSaved, setCardLastSaved] = useState<{
+    name: string;
+    avatarFilename: string;
+    linkedWorld: string;
+    cardMode?: CharacterCardMode;
+  } | null>(null);
 
   // Active Forge Project state
   const [activeProject, setActiveProject] = useState<LoreProject>(() => {
@@ -184,6 +199,8 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         library?: LorebookRecord[];
         stWorldsInfo?: StWorldsMeta;
         stCharacters?: LinkedStCharacterCard[];
+        playerPersonas?: LinkedStCharacterCard[];
+        activePlayerAvatar?: string;
         lmModels?: LmModelOption[];
       } | null = null;
       let srvData: {
@@ -215,6 +232,8 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         setProjects(scData.projects || []);
         setLibrary(scData.library || []);
         setStCharacters(scData.stCharacters || []);
+        setPlayerPersonas(scData.playerPersonas || []);
+        setActivePlayerAvatar(scData.activePlayerAvatar || '');
         setStWorldsInfo(scData.stWorldsInfo || { found: false, stRoot: null, globalSelect: [] });
         setLmModels(scData.lmModels || []);
 
@@ -998,32 +1017,56 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
     [library, cardBookId, selectedBookId]
   );
 
+  const loadExistingCardToEditor = (existing: LinkedStCharacterCard, forceMode?: CharacterCardMode) => {
+    const matchBook = library.find(
+      (b) => sanitizeBookFilename(b.bookName).toLowerCase() === sanitizeBookFilename(existing.linkedWorld || '').toLowerCase()
+    );
+    if (matchBook) setCardBookId(matchBook.id);
+    const resolvedMode = normalizeCardMode(forceMode || existing.cardMode || 'focal');
+    setCardMode(resolvedMode);
+    setCardPortraitPreview(null);
+    setCardDraft({
+      name: existing.name,
+      cardMode: resolvedMode,
+      description: existing.description || '',
+      personality: existing.personality || '',
+      scenario: existing.scenario || '',
+      first_mes: existing.first_mes || '',
+      alternate_greetings: existing.alternate_greetings || [],
+      mes_example: existing.mes_example || '',
+      system_prompt: existing.system_prompt || '',
+      post_history_instructions: existing.post_history_instructions || '',
+      creator_notes: existing.creator_notes || '',
+      tags: existing.tags || ['WebtoonRPG', 'LoreForge'],
+      gender_tag: existing.genderTag || existing.gender_tag || '1girl',
+      visual_base_tags: existing.visualBaseTags || existing.visual_base_tags || '',
+      visual_body_details: existing.visualBodyDetails || existing.visual_body_details || '',
+      initial_outfit_label: existing.initialOutfitLabel || existing.initial_outfit_label || 'Başlangıç Takımı',
+      initial_wear_pieces: existing.initialWearPieces || existing.initial_wear_pieces || [],
+      clothed_ref_asset_file: existing.clothedRefAssetFile || existing.clothed_ref_asset_file || '',
+      visual_portrait_prompt: existing.visualPortraitPrompt || existing.visual_portrait_prompt || '',
+    });
+    setCardLastSaved({
+      name: existing.name,
+      avatarFilename: existing.avatarFilename,
+      linkedWorld: existing.linkedWorld,
+      cardMode: resolvedMode,
+    });
+    setSubTab('card');
+  };
+
   const openBookInCardStudio = (book: LorebookRecord) => {
     setCardBookId(book.id);
     setCardLastSaved(null);
+    setCardPortraitPreview(null);
     const existing = stCharacters.find(
       (c) => sanitizeBookFilename(c.linkedWorld || '').toLowerCase() === sanitizeBookFilename(book.bookName).toLowerCase()
     );
     if (existing) {
-      setCardMode(existing.cardMode || 'focal');
-      setCardDraft({
-        name: existing.name,
-        cardMode: existing.cardMode || 'focal',
-        description: existing.description || '',
-        personality: existing.personality || '',
-        scenario: existing.scenario || '',
-        first_mes: existing.first_mes || '',
-        alternate_greetings: existing.alternate_greetings || [],
-        mes_example: existing.mes_example || '',
-        system_prompt: existing.system_prompt || '',
-        post_history_instructions: existing.post_history_instructions || '',
-        creator_notes: existing.creator_notes || '',
-        tags: existing.tags || ['WebtoonRPG', 'LoreForge'],
-        visual_portrait_prompt: existing.visual_portrait_prompt || '',
-      });
-    } else {
-      setCardDraft(null);
+      loadExistingCardToEditor(existing);
+      return;
     }
+    setCardDraft(null);
     setSubTab('card');
   };
 
@@ -1033,6 +1076,8 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
       flash('err', 'Önce bir Lorebook seçin veya derleyin.');
       return;
     }
+    setCardPortraitPreview(null);
+    setCardLastSaved(null);
     if (deterministic) {
       const fast = buildDeterministicCharacterCard({
         bookName: book.bookName,
@@ -1042,7 +1087,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
         characterConcept: cardConcept,
       });
       setCardDraft(fast);
-      flash('ok', 'Hızlı karakter kartı taslağı hazır — dilediğiniz alanı düzenleyip kaydedebilirsiniz.');
+      flash('ok', 'Hızlı kart taslağı hazır — dilediğiniz alanı düzenleyip Krea 2 görselini çizebilirsiniz.');
       return;
     }
     setCardBusy(true);
@@ -1067,11 +1112,48 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
       const data = await r.json();
       if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
       setCardDraft(data.draft);
-      flash(data.warning ? 'info' : 'ok', data.warning || 'LLM karakter rol kartı taslağı oluşturuldu!');
+      flash(data.warning ? 'info' : 'ok', data.warning || 'LLM rol kartı taslağı oluşturuldu! Krea 2 ile giyinik görsel çizip kaydedebilirsiniz.');
     } catch (err) {
       flash('err', `Taslak oluşturulamadı: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setCardBusy(false);
+    }
+  };
+
+  const handleGenerateCardPortrait = async () => {
+    const book = activeCardBook;
+    if (!book || !cardDraft) return;
+    if (!sidecarAliveRef.current) {
+      flash('err', 'Krea 2 ile kart görseli üretmek için yerel Sidecar (:3847) ve ComfyUI açık olmalıdır.');
+      return;
+    }
+    setCardPortraitBusy(true);
+    flash('info', 'Krea 2 görseli çiziyor (tamamlanana kadar kart kaydedilmez, lütfen bekleyin)...');
+    try {
+      const r = await fetch(`${sidecarBase}/v1/lore/character-card/portrait`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bookName: book.bookName,
+          card: { ...cardDraft, cardMode },
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      setCardPortraitPreview({
+        pngBase64: data.pngBase64,
+        assetFilename: data.assetFilename || '',
+        isClothedRef: Boolean(data.isClothedRef),
+        durationMs: Number(data.durationMs || 0),
+      });
+      if (data.assetFilename) {
+        setCardDraft((prev) => (prev ? { ...prev, clothed_ref_asset_file: data.assetFilename } : prev));
+      }
+      flash('ok', `Krea 2 görseli hazır! (${Math.round((data.durationMs || 0) / 1000)} sn) Şimdi SillyTavern’a kaydedebilirsiniz.`);
+    } catch (err) {
+      flash('err', `Krea 2 görsel hatası: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCardPortraitBusy(false);
     }
   };
 
@@ -1083,8 +1165,18 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
       flash('info', 'Yerel Sidecar çevrimdışı olduğu için kart .PNG olarak indirildi; SillyTavern’de Karakter İçe Aktar ile yükleyebilirsiniz.');
       return;
     }
+    const hasPreview = Boolean(cardPortraitPreview?.pngBase64);
+    const shouldGeneratePortrait = !hasPreview && cardGenPortrait;
     setCardBusy(true);
+    if (shouldGeneratePortrait) {
+      flash('info', 'Krea 2 görseli çiziyor ve tamamlandığında kartı kaydedecek — lütfen bekleyin...');
+    }
     try {
+      const payloadCard: CharacterCardDraft = {
+        ...cardDraft,
+        cardMode,
+        clothed_ref_asset_file: cardPortraitPreview?.assetFilename || cardDraft.clothed_ref_asset_file || '',
+      };
       const r = await fetch(`${sidecarBase}/v1/lore/character-card/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1092,22 +1184,51 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
           bookId: book.id,
           bookName: book.bookName,
           entries: book.entries,
-          card: cardDraft,
-          generatePortrait: cardGenPortrait,
+          card: payloadCard,
+          pregeneratedAssetFilename: cardPortraitPreview?.assetFilename || '',
+          customPngBase64: cardPortraitPreview?.pngBase64 || '',
+          generatePortrait: shouldGeneratePortrait,
           alsoActivateGlobal: cardAlsoGlobal,
           globalMode: 'exclusive',
+          activateAsPlayer: true,
         }),
       });
       const data = await r.json();
       if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
       setCardLastSaved(data.saved);
       await loadLoreState();
-      flash(
-        data.portraitWarning ? 'info' : 'ok',
-        data.portraitWarning || `SillyTavern karakter kartı kaydedildi ve "${book.bookName}" Lorebook'una bağlandı: ${data.saved.name}`
-      );
+      if (cardMode === 'player') {
+        flash('ok', `Oyuncu kartı kaydedildi ve SillyTavern aktif {{user}} yapıldı: ${data.saved.name}`);
+      } else {
+        flash(
+          'ok',
+          data.portraitGenerated
+            ? `Krea 2 giyinik görseliyle kart kaydedildi (${data.saved.name}) — hikâyenin 1. turunda tekrar çizilmeyecek!`
+            : `SillyTavern karakter kartı kaydedildi ve "${book.bookName}" Lorebook'una bağlandı: ${data.saved.name}`
+        );
+      }
     } catch (err) {
       flash('err', `ST kayıt hatası: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleActivatePlayerPersona = async (avatarFilename: string, linkedWorld?: string) => {
+    if (!sidecarAliveRef.current) return;
+    setCardBusy(true);
+    try {
+      const r = await fetch(`${sidecarBase}/v1/lore/player-persona/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ avatarFilename, linkedWorld: linkedWorld || '' }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      await loadLoreState();
+      flash('ok', `SillyTavern aktif oyuncu ({{user}}) ayarlandı: ${data.activated?.name || avatarFilename}`);
+    } catch (err) {
+      flash('err', `Oyuncu aktivasyon hatası: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setCardBusy(false);
     }
@@ -2473,6 +2594,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                         setCardBookId(e.target.value);
                         setCardDraft(null);
                         setCardLastSaved(null);
+                        setCardPortraitPreview(null);
                       }}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
                     >
@@ -2487,10 +2609,16 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                     <label className="block text-xs text-slate-400 mb-1">Kart Tipi</label>
                     <select
                       value={cardMode}
-                      onChange={(e) => setCardMode(e.target.value === 'narrator' ? 'narrator' : 'focal')}
+                      onChange={(e) => {
+                        const nextMode = normalizeCardMode(e.target.value);
+                        setCardMode(nextMode);
+                        setCardPortraitPreview(null);
+                        setCardDraft((prev) => (prev ? { ...prev, cardMode: nextMode } : prev));
+                      }}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
                     >
-                      <option value="focal">Evrende Karakter &amp; Rol Oluştur (Önerilen)</option>
+                      <option value="focal">Evrende Karakter &amp; Rol Oluştur (AI Karakter · Önerilen)</option>
+                      <option value="player">Oyuncu Kartı / Ana Karakterim (ST Persona — &#123;&#123;user&#125;&#125;)</option>
                       <option value="narrator">Evren Anlatıcısı / Hardcore RPG GM</option>
                     </select>
                   </div>
@@ -2529,7 +2657,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
 
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    Karakter Konsepti / Bu Evrendeki Rolü (İsteğe Bağlı)
+                    Karakter / Oyuncu Konsepti &amp; Bu Evrendeki Rolü (İsteğe Bağlı)
                   </label>
                   <textarea
                     rows={2}
@@ -2543,16 +2671,16 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={cardBusy}
+                    disabled={cardBusy || cardPortraitBusy}
                     onClick={() => handleGenerateCharacterCard(false)}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    {cardBusy ? 'Üretiliyor...' : 'LLM ile Kart Taslağı Üret (Açılış Sahnesi + 2 Alt. Giriş)'}
+                    {cardBusy ? 'Üretiliyor...' : 'LLM ile Kart Taslağı Üret'}
                   </button>
                   <button
                     type="button"
-                    disabled={cardBusy}
+                    disabled={cardBusy || cardPortraitBusy}
                     onClick={() => handleGenerateCharacterCard(true)}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c28] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
                   >
@@ -2563,8 +2691,17 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
 
                 {cardLastSaved && (
                   <div className="rounded-lg border border-emerald-800 bg-emerald-950/35 px-4 py-3 text-xs text-emerald-200">
-                    <strong>SillyTavern’a eklendi: {cardLastSaved.name}</strong> ({cardLastSaved.avatarFilename}) · Bağlı Lorebook:{' '}
-                    <code className="text-emerald-300">{cardLastSaved.linkedWorld}</code>. SillyTavern’de sayfayı yenileyip bu karaktere tıklayarak doğrudan yeni sohbet başlatabilirsiniz.
+                    {cardLastSaved.cardMode === 'player' ? (
+                      <>
+                        <strong>Oyuncu Persona kaydedildi ve ST ana karakteri (&#123;&#123;user&#125;&#125;) yapıldı: {cardLastSaved.name}</strong> ({cardLastSaved.avatarFilename}) · Bağlı Lorebook:{' '}
+                        <code className="text-emerald-300">{cardLastSaved.linkedWorld}</code>. Dilediğiniz evren/karakterle yeni sohbet açtığınızda doğrudan oyuncu görseliniz ve kimliğiniz kullanılır.
+                      </>
+                    ) : (
+                      <>
+                        <strong>SillyTavern’a eklendi: {cardLastSaved.name}</strong> ({cardLastSaved.avatarFilename}) · Bağlı Lorebook:{' '}
+                        <code className="text-emerald-300">{cardLastSaved.linkedWorld}</code>. SillyTavern’de sayfayı yenileyip bu karaktere tıklayarak doğrudan yeni sohbet başlatabilirsiniz.
+                      </>
+                    )}
                   </div>
                 )}
               </>
@@ -2575,11 +2712,22 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="lg:col-span-4 rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-4">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Kart Kapağı &amp; Kayıt</h3>
-                {cardLastSaved && sidecarReachable ? (
+                {cardPortraitPreview?.pngBase64 ? (
+                  <div className="space-y-1.5">
+                    <img
+                      src={`data:image/png;base64,${cardPortraitPreview.pngBase64}`}
+                      alt={cardDraft.name}
+                      className="w-full aspect-[9/16] object-cover rounded-lg border border-emerald-500/70"
+                    />
+                    <div className="rounded border border-emerald-700/60 bg-emerald-950/40 px-2.5 py-1 text-center text-[11px] font-medium text-emerald-300">
+                      Krea 2 Görseli Hazır{cardPortraitPreview.isClothedRef ? ' · Tur 1 Paylaşımlı Referans' : ''} ({Math.round(cardPortraitPreview.durationMs / 1000)} sn)
+                    </div>
+                  </div>
+                ) : cardLastSaved && sidecarReachable ? (
                   <img
-                    src={`${sidecarBase}/v1/lore/character-card/png/${encodeURIComponent(cardLastSaved.avatarFilename)}?t=${Date.now()}`}
+                    src={`${sidecarBase}/v1/lore/character-card/png/${encodeURIComponent(cardLastSaved.avatarFilename)}?${cardLastSaved.cardMode === 'player' ? 'scope=persona&' : ''}t=${Date.now()}`}
                     alt={cardDraft.name}
-                    className="w-full aspect-[2/3] object-cover rounded-lg border border-slate-700"
+                    className="w-full aspect-[9/16] object-cover rounded-lg border border-slate-700"
                   />
                 ) : (
                   <div className="w-full aspect-[2/3] rounded-lg border border-dashed border-slate-700 bg-[#0b0e14] flex flex-col items-center justify-center p-5 text-center space-y-2">
@@ -2588,53 +2736,79 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                       Bağlı Lorebook: <code className="text-teal-300">{activeCardBook.bookName}</code>
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      Kaydettiğinizde şık varsayılan kapak (.png) veya seçerseniz Krea 2 kapak portresi üretilir.
+                      {cardPortraitBusy
+                        ? 'Krea 2 tam boy giyinik referansı çiziyor... Tamamlanana kadar bekleniyor.'
+                        : 'Önizleme çizdirebilir veya kaydederken Krea 2 görselinin tamamlanmasını bekleyebilirsiniz.'}
                     </span>
                   </div>
                 )}
 
                 {sidecarReachable && (
-                  <div className="space-y-2.5 text-xs">
-                    <label className="flex items-start gap-2 cursor-pointer text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={cardGenPortrait}
-                        onChange={(e) => setCardGenPortrait(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong className="text-white">Krea 2 ile Kapak Portresi Çiz</strong>
-                        <span className="block text-[11px] text-slate-400">
-                          ComfyUI açıksa alttaki İngilizce portre promptuyla 2:3 kapak portresi üretir.
+                  <>
+                    <button
+                      type="button"
+                      disabled={cardBusy || cardPortraitBusy}
+                      onClick={handleGenerateCardPortrait}
+                      className="w-full inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {cardPortraitBusy
+                        ? 'Krea 2 Çiziyor (Bekleniyor)...'
+                        : cardMode === 'narrator'
+                          ? 'Krea 2 ile Kapak Çiz & Önizle'
+                          : 'Krea 2 ile Giyinik Görsel Çiz & Önizle'}
+                    </button>
+
+                    <div className="space-y-2.5 text-xs">
+                      <label className="flex items-start gap-2 cursor-pointer text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={cardGenPortrait}
+                          onChange={(e) => setCardGenPortrait(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <strong className="text-white">Önizleme Yoksa Kaydederken Krea 2 Üret &amp; Bekle</strong>
+                          <span className="block text-[11px] text-slate-400">
+                            Görsel bitene kadar boş kart kaydedilmez; oluşan giyinik görsel ilk turda doğrudan sahneye bağlanır.
+                          </span>
                         </span>
-                      </span>
-                    </label>
-                    <label className="flex items-start gap-2 cursor-pointer text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={cardAlsoGlobal}
-                        onChange={(e) => setCardAlsoGlobal(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong className="text-white">Ayrıca Global World Info Aktif Et</strong>
-                        <span className="block text-[11px] text-slate-400">
-                          Kapalı olsa bile kart kendi sohbetinde Lorebook’u <code className="text-slate-300">extensions.world</code> ile otomatik açar.
-                        </span>
-                      </span>
-                    </label>
-                  </div>
+                      </label>
+                      {cardMode !== 'player' && (
+                        <label className="flex items-start gap-2 cursor-pointer text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={cardAlsoGlobal}
+                            onChange={(e) => setCardAlsoGlobal(e.target.checked)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            <strong className="text-white">Ayrıca Global World Info Aktif Et</strong>
+                            <span className="block text-[11px] text-slate-400">
+                              Kapalı olsa bile kart kendi sohbetinde Lorebook’u <code className="text-slate-300">extensions.world</code> ile otomatik açar.
+                            </span>
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  </>
                 )}
 
                 <div className="flex flex-col gap-2">
                   <button
                     type="button"
-                    disabled={cardBusy}
+                    disabled={cardBusy || cardPortraitBusy}
                     onClick={handleSaveCharacterCardToST}
                     className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-40"
                   >
                     <Save className="h-3.5 w-3.5" />
-                    {sidecarReachable ? 'SillyTavern’a Kaydet & Bağla (.png)' : 'SillyTavern .PNG Kartını İndir'}
+                    {cardBusy
+                      ? 'Kaydediliyor (Krea 2 bekleniyor)...'
+                      : !sidecarReachable
+                        ? 'SillyTavern .PNG Kartını İndir'
+                        : cardMode === 'player'
+                          ? 'Oyuncu Kartını Kaydet & ST Ana Karakteri ({{user}}) Yap'
+                          : 'SillyTavern’a Kaydet & Bağla (.png)'}
                   </button>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -2660,7 +2834,7 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
               <div className="lg:col-span-8 rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-3">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">Karakter / Kart Adı</label>
+                    <label className="block text-xs text-slate-400 mb-1">Karakter / Oyuncu Adı</label>
                     <input
                       type="text"
                       value={cardDraft.name}
@@ -2684,6 +2858,72 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                   </div>
                 </div>
 
+                {cardMode !== 'narrator' && (
+                  <div className="rounded-lg border border-sky-900/60 bg-sky-950/20 p-3.5 space-y-2.5">
+                    <div className="text-xs font-semibold text-sky-300">
+                      Krea 2 Görsel Kimlik &amp; Başlangıç Giyinik Gardırop (İngilizce · Tur 1 İle Paylaşımlı)
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Cinsiyet Etiketi</label>
+                        <select
+                          value={cardDraft.gender_tag || '1girl'}
+                          onChange={(e) => setCardDraft({ ...cardDraft, gender_tag: e.target.value })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 text-xs text-white"
+                        >
+                          <option value="1girl">1girl (Kadın)</option>
+                          <option value="1boy">1boy (Erkek)</option>
+                          <option value="1other">1other (Diğer)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Başlangıç Kıyafet Seti Adı (Türkçe)</label>
+                        <input
+                          type="text"
+                          value={cardDraft.initial_outfit_label || 'Başlangıç Takımı'}
+                          onChange={(e) => setCardDraft({ ...cardDraft, initial_outfit_label: e.target.value })}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Fiziksel Görünüm Etiketleri (İngilizce — saç, göz, yüz, vücut)</label>
+                      <input
+                        type="text"
+                        value={cardDraft.visual_base_tags || ''}
+                        onChange={(e) => setCardDraft({ ...cardDraft, visual_base_tags: e.target.value })}
+                        placeholder="e.g. young woman, silver shoulder-length hair, amber eyes, athletic slender build"
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Vücut Detayları / Yara / Çil (İngilizce)</label>
+                      <input
+                        type="text"
+                        value={cardDraft.visual_body_details || ''}
+                        onChange={(e) => setCardDraft({ ...cardDraft, visual_body_details: e.target.value })}
+                        placeholder="e.g. subtle collarbone scar, pale skin"
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Başlangıç Giyilen Parçalar (İngilizce, virgülle — Krea 2 bu kıyafetle çizer)</label>
+                      <input
+                        type="text"
+                        value={(cardDraft.initial_wear_pieces || []).join(', ')}
+                        onChange={(e) =>
+                          setCardDraft({
+                            ...cardDraft,
+                            initial_wear_pieces: e.target.value.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean),
+                          })
+                        }
+                        placeholder="e.g. dark weathered leather trench coat, fitted linen shirt, strapped trousers, worn boots"
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Kişilik (personality)</label>
                   <textarea
@@ -2695,9 +2935,9 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Görünüm, Biyografi &amp; Yan Karakter Rehberi (description)</label>
+                  <label className="block text-xs text-slate-400 mb-1">Görünüm, Biyografi &amp; Rol Rehberi (description)</label>
                   <textarea
-                    rows={6}
+                    rows={5}
                     value={cardDraft.description}
                     onChange={(e) => setCardDraft({ ...cardDraft, description: e.target.value })}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
@@ -2714,46 +2954,50 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">İlk Açılış Mesajı (first_mes)</label>
-                  <textarea
-                    rows={6}
-                    value={cardDraft.first_mes}
-                    onChange={(e) => setCardDraft({ ...cardDraft, first_mes: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
-                  />
-                </div>
+                {cardMode !== 'player' && (
+                  <>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">İlk Açılış Mesajı (first_mes)</label>
+                      <textarea
+                        rows={5}
+                        value={cardDraft.first_mes}
+                        onChange={(e) => setCardDraft({ ...cardDraft, first_mes: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white leading-relaxed"
+                      />
+                    </div>
 
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #1</label>
-                    <textarea
-                      rows={4}
-                      value={cardDraft.alternate_greetings[0] || ''}
-                      onChange={(e) => {
-                        const next = [...cardDraft.alternate_greetings];
-                        next[0] = e.target.value;
-                        setCardDraft({ ...cardDraft, alternate_greetings: next.filter((x, i) => i === 0 || Boolean(x)) });
-                      }}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #2</label>
-                    <textarea
-                      rows={4}
-                      value={cardDraft.alternate_greetings[1] || ''}
-                      onChange={(e) => {
-                        const next = [cardDraft.alternate_greetings[0] || '', e.target.value];
-                        setCardDraft({ ...cardDraft, alternate_greetings: next.filter(Boolean) });
-                      }}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
-                    />
-                  </div>
-                </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div>
+                        <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #1</label>
+                        <textarea
+                          rows={4}
+                          value={cardDraft.alternate_greetings[0] || ''}
+                          onChange={(e) => {
+                            const next = [...cardDraft.alternate_greetings];
+                            next[0] = e.target.value;
+                            setCardDraft({ ...cardDraft, alternate_greetings: next.filter((x, i) => i === 0 || Boolean(x)) });
+                          }}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-400 mb-1">Alternatif Giriş #2</label>
+                        <textarea
+                          rows={4}
+                          value={cardDraft.alternate_greetings[1] || ''}
+                          onChange={(e) => {
+                            const next = [cardDraft.alternate_greetings[0] || '', e.target.value];
+                            setCardDraft({ ...cardDraft, alternate_greetings: next.filter(Boolean) });
+                          }}
+                          className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Krea 2 Kapak Portresi Promptu (İngilizce)</label>
+                  <label className="block text-xs text-slate-400 mb-1">Krea 2 Görsel Promptu (İngilizce)</label>
                   <textarea
                     rows={2}
                     value={cardDraft.visual_portrait_prompt}
@@ -2761,6 +3005,108 @@ export function LoreStudio({ sidecarBase, sidecarReachable }: LoreStudioProps) {
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-200"
                   />
                 </div>
+              </div>
+            </div>
+          )}
+
+          {playerPersonas.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  SillyTavern Oyuncu (Persona) Kartları (&#123;&#123;user&#125;&#125; · {playerPersonas.length})
+                </h3>
+                {activePlayerAvatar && (
+                  <span className="rounded border border-emerald-700/60 bg-emerald-950/40 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Aktif: {activePlayerAvatar}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {playerPersonas.map((p) => (
+                  <div
+                    key={p.avatarFilename}
+                    className={`flex items-center gap-3 rounded-lg border p-3 bg-[#0b0e14] ${
+                      p.isActive ? 'border-emerald-500/70' : 'border-slate-800'
+                    }`}
+                  >
+                    {sidecarReachable && (
+                      <img
+                        src={`${sidecarBase}/v1/lore/character-card/png/${encodeURIComponent(p.avatarFilename)}?scope=persona&t=${Date.now()}`}
+                        alt={p.name}
+                        className="h-20 w-14 rounded object-cover border border-slate-700 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-white">{p.name}</span>
+                        {p.isActive && (
+                          <span className="rounded bg-emerald-950 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 border border-emerald-700/50">
+                            Aktif
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-400">Lore: {p.linkedWorld || '-'}</div>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {!p.isActive && sidecarReachable && (
+                          <button
+                            type="button"
+                            disabled={cardBusy}
+                            onClick={() => handleActivatePlayerPersona(p.avatarFilename, p.linkedWorld)}
+                            className="cursor-pointer rounded bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                          >
+                            Aktif Oyuncu Yap
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => loadExistingCardToEditor(p, 'player')}
+                          className="cursor-pointer rounded border border-slate-700 bg-[#161c28] px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500"
+                        >
+                          Düzenle
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {stCharacters.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-[#111620] p-5 space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                SillyTavern’daki Lorebook Bağlı Karakter Kartları ({stCharacters.length})
+              </h3>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {stCharacters.map((c) => (
+                  <div key={c.avatarFilename} className="flex items-center gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-3">
+                    {sidecarReachable && (
+                      <img
+                        src={`${sidecarBase}/v1/lore/character-card/png/${encodeURIComponent(c.avatarFilename)}?t=${Date.now()}`}
+                        alt={c.name}
+                        className="h-20 w-14 rounded object-cover border border-slate-700 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-white">{c.name}</span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                          {c.cardMode === 'narrator' ? 'GM' : 'Karakter'}
+                        </span>
+                      </div>
+                      <div className="truncate text-[11px] text-slate-400">Lore: {c.linkedWorld || '-'}</div>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => loadExistingCardToEditor(c)}
+                          className="cursor-pointer rounded border border-slate-700 bg-[#161c28] px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500"
+                        >
+                          Düzenle
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
