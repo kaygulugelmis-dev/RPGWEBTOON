@@ -9,6 +9,7 @@ import {
 const EXT_ID = 'rp_state_injector';
 const SNAP_KEY = 'rp_state';
 const PROMPT_TAG = 'RP_CURRENT_STATE_INJECT';
+const REFEREE_PROMPT_TAG = 'RP_HYBRID_REFEREE_DEPTH0';
 const SIDECAR_URL_STORAGE_KEY = 'webtoon_rpg_sidecar_url';
 
 function readUrlParamSidecar() {
@@ -50,7 +51,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.5.6';
+let sidecarVersion = '7.6.0';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -58,6 +59,11 @@ let lastSyncedContextKey = '';
 let lastSyncedContextAt = 0;
 let lastKnownLoreActivationRev = null;
 let lastLoreCheckAt = 0;
+let lastRefereeDecision = null;
+let lastRefereeUserHash = '';
+let deathLockActive = false;
+let deathLockGuardInstalled = false;
+let savedTextareaPlaceholder = null;
 
 // Optional image generation state (defaults to true on startup/fresh config)
 const IMG_GEN_STORAGE_KEY = 'webtoon_rpg_image_gen_enabled';
@@ -708,7 +714,102 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
     await latestCtx.saveMetadata();
   }
 
+  syncDeathLockFromChat(latestCtx, snapshot);
   await syncContextInjection({ force: true });
+}
+
+function clearDepth0RefereePrompt() {
+  try {
+    if (typeof setExtensionPrompt === 'function') {
+      setExtensionPrompt(REFEREE_PROMPT_TAG, '', extension_prompt_types.IN_CHAT, 0, false, extension_prompt_roles.SYSTEM);
+    }
+  } catch {}
+}
+
+function installDeathLockEventGuards() {
+  if (deathLockGuardInstalled || typeof document === 'undefined') return;
+  deathLockGuardInstalled = true;
+  const blockIfDead = (e) => {
+    if (!deathLockActive) return;
+    const t = e.target;
+    if (!t || typeof t.closest !== 'function') return;
+    const isSendInput = t.id === 'send_textarea' || Boolean(t.closest('#send_textarea'));
+    const isSendBtn = t.id === 'send_but' || Boolean(t.closest('#send_but')) || t.id === 'option_continue' || Boolean(t.closest('#option_continue')) || t.id === 'option_impersonate' || Boolean(t.closest('#option_impersonate'));
+    if (isSendInput || isSendBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+    }
+  };
+  document.addEventListener('keydown', blockIfDead, true);
+  document.addEventListener('beforeinput', blockIfDead, true);
+  document.addEventListener('paste', blockIfDead, true);
+  document.addEventListener('click', (e) => {
+    if (!deathLockActive) return;
+    const t = e.target;
+    if (!t || typeof t.closest !== 'function') return;
+    if (t.closest('#send_but') || t.closest('#option_continue') || t.closest('#option_impersonate')) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+    }
+  }, true);
+}
+
+function applyDeathLockState(isDead) {
+  deathLockActive = Boolean(isDead);
+  if (typeof document === 'undefined') return;
+  installDeathLockEventGuards();
+  const ta = document.getElementById('send_textarea');
+  const btn = document.getElementById('send_but');
+  const contBtn = document.getElementById('option_continue');
+  const impBtn = document.getElementById('option_impersonate');
+
+  if (ta) {
+    if (savedTextareaPlaceholder === null) {
+      savedTextareaPlaceholder = ta.getAttribute('placeholder') || '';
+    }
+    if (deathLockActive) {
+      ta.value = '';
+      ta.disabled = true;
+      ta.readOnly = true;
+      ta.setAttribute('placeholder', 'Hikâye sona erdi — yeni sohbet başlatabilir veya son mesajı silerek geri dönebilirsiniz.');
+      ta.style.opacity = '0.55';
+      ta.style.cursor = 'not-allowed';
+    } else {
+      ta.disabled = false;
+      ta.readOnly = false;
+      if (savedTextareaPlaceholder !== null) {
+        ta.setAttribute('placeholder', savedTextareaPlaceholder);
+      }
+      ta.style.opacity = '';
+      ta.style.cursor = '';
+    }
+  }
+  for (const el of [btn, contBtn, impBtn]) {
+    if (!el) continue;
+    if (deathLockActive) {
+      el.setAttribute('aria-disabled', 'true');
+      el.style.pointerEvents = 'none';
+      el.style.opacity = '0.35';
+    } else {
+      el.removeAttribute('aria-disabled');
+      el.style.pointerEvents = '';
+      el.style.opacity = '';
+    }
+  }
+}
+
+function syncDeathLockFromChat(ctx, explicitSnap = null) {
+  const c = ctx || getContextSafe();
+  if (!c || !Array.isArray(c.chat) || c.chat.length === 0) {
+    applyDeathLockState(false);
+    return false;
+  }
+  const snap = explicitSnap || getPreviousSnapshot(c.chat, c.chat.length, { allowMetadataFallback: false });
+  const isDead = Boolean(snap && snap.player_state && snap.player_state.alive === false);
+  applyDeathLockState(isDead);
+  return isDead;
 }
 
 async function syncHistoryToSidecar(beforeIndex = null) {
@@ -717,8 +818,14 @@ async function syncHistoryToSidecar(beforeIndex = null) {
   const hasExplicitBound = typeof beforeIndex === 'number' && Number.isFinite(beforeIndex);
   const endIdx = hasExplicitBound ? beforeIndex : ctx.chat.length;
   const latestSnap = getPreviousSnapshot(ctx.chat, endIdx, {
-    allowMetadataFallback: !hasExplicitBound,
+    allowMetadataFallback: false,
   });
+  // Keep chatMetadata aligned with surviving chat history so deleted death messages never leave stale lock metadata
+  if (ctx.chatMetadata && typeof ctx.chatMetadata === 'object') {
+    if (latestSnap) ctx.chatMetadata[EXT_ID] = latestSnap;
+    else delete ctx.chatMetadata[EXT_ID];
+  }
+  syncDeathLockFromChat(ctx, latestSnap);
   try {
     await fetchWithTimeout(`${getSidecarUrl()}/v1/turn/sync-history`, {
       method: 'POST',
@@ -740,14 +847,40 @@ async function syncContextInjection(opts = {}) {
   const endIdx = hasExplicitBound ? opts.beforeIndex : ctx.chat.length;
   const chatId = getChatId(ctx);
   const prevSnap = getPreviousSnapshot(ctx.chat, endIdx, {
-    allowMetadataFallback: !hasExplicitBound,
+    allowMetadataFallback: !hasExplicitBound && ctx.chat.length > 0,
   });
+  const isDead = syncDeathLockFromChat(ctx, prevSnap);
   const userPersona = getUserPersonaContext(ctx);
   const userName = !isPlaceholderPersonaName(ctx.name1) ? String(ctx.name1).trim() : (userPersona?.name || 'Player');
+  const characterCard = getCharacterCardContext(ctx);
 
-  const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}`;
+  // Extract latest user attempt & short recent tail for selective memory + hybrid referee
+  let latestUserMsg = '';
+  for (let i = Math.min(endIdx, ctx.chat.length) - 1; i >= 0; i--) {
+    const m = ctx.chat[i];
+    if (m && m.is_user && typeof m.mes === 'string' && m.mes.trim()) {
+      latestUserMsg = m.mes.trim();
+      break;
+    }
+  }
+  const lastMsg = ctx.chat[Math.min(endIdx, ctx.chat.length) - 1];
+  const latestUserHash = simpleTextHash(latestUserMsg);
+  const shouldEvalReferee = Boolean(
+    opts.evaluateReferee &&
+    !isDead &&
+    lastMsg &&
+    lastMsg.is_user &&
+    latestUserMsg &&
+    latestUserHash !== lastRefereeUserHash
+  );
+  const recentMessages = ctx.chat
+    .slice(Math.max(0, Math.min(endIdx, ctx.chat.length) - 3), Math.min(endIdx, ctx.chat.length))
+    .filter((m) => m && !m.is_system && typeof m.mes === 'string')
+    .map((m) => ({ is_user: Boolean(m.is_user), name: m.name || '', mes: String(m.mes || '').slice(0, 320) }));
+
+  const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}|${latestUserHash}|${shouldEvalReferee ? 'ref' : 'std'}`;
   const now = Date.now();
-  if (!opts.force && syncKey === lastSyncedContextKey && now - lastSyncedContextAt < 800) {
+  if (!opts.force && !shouldEvalReferee && syncKey === lastSyncedContextKey && now - lastSyncedContextAt < 800) {
     return;
   }
 
@@ -760,9 +893,13 @@ async function syncContextInjection(opts = {}) {
         chatId,
         prevSnapshot: prevSnap,
         userName,
-        userPersona
+        userPersona,
+        characterCard,
+        userMessage: latestUserMsg,
+        recentMessages,
+        evaluateReferee: shouldEvalReferee
       })
-    }, 2500);
+    }, shouldEvalReferee ? 14500 : 2500);
     if (!res.ok || seq !== contextSyncSeq) return;
     const data = await res.json();
     if (seq !== contextSyncSeq) return;
@@ -774,6 +911,23 @@ async function syncContextInjection(opts = {}) {
       false,
       extension_prompt_roles.SYSTEM
     );
+    if (shouldEvalReferee) {
+      lastRefereeUserHash = latestUserHash;
+      lastRefereeDecision = data.refereeDecision || null;
+      setExtensionPrompt(
+        REFEREE_PROMPT_TAG,
+        data.refereeInjection || '',
+        extension_prompt_types.IN_CHAT,
+        0,
+        false,
+        extension_prompt_roles.SYSTEM
+      );
+    } else if (!opts.keepReferee) {
+      clearDepth0RefereePrompt();
+    }
+    if (data.snapshot) {
+      syncDeathLockFromChat(ctx, data.snapshot);
+    }
     lastSyncedContextKey = syncKey;
     lastSyncedContextAt = Date.now();
   } catch {}
@@ -1047,6 +1201,10 @@ async function processAssistantMessageAt(messageId, opts = {}) {
       ? String(ctx.name1).trim()
       : (resolvedUserPersona?.name || 'Player');
 
+    const activeRefDecision = lastRefereeDecision;
+    lastRefereeDecision = null;
+    clearDepth0RefereePrompt();
+
     const submitRes = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1061,7 +1219,8 @@ async function processAssistantMessageAt(messageId, opts = {}) {
         assistantMessage: msg.mes,
         userName: resolvedUserName,
         characterCard: getCharacterCardContext(ctx),
-        userPersona: resolvedUserPersona
+        userPersona: resolvedUserPersona,
+        refereeDecision: activeRefDecision
       })
     }, 8000);
 
@@ -1673,23 +1832,32 @@ function initExtension() {
   if (event_types.APP_READY) {
     eventSource.on(event_types.APP_READY, () => {
       mountExtensionSettingsPanel();
+      syncDeathLockFromChat();
     });
   }
 
   if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
     eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
-      await syncContextInjection();
+      await syncContextInjection({ evaluateReferee: true, keepReferee: true });
     });
   }
 
   eventSource.on(event_types.GENERATION_STARTED, async () => {
+    if (syncDeathLockFromChat()) {
+      try {
+        const ctx = getContextSafe();
+        if (typeof ctx?.stopGeneration === 'function') ctx.stopGeneration();
+        else document.getElementById('mes_stop')?.click();
+      } catch {}
+      return;
+    }
     stGenerationActive = true;
     stGenerationStartedAt = Date.now();
     stStreamLastTokenAt = Date.now();
     requestScreenWakeLock();
     showStatusBadge('LM Studio hikaye yanıtı üretiyor...', { source: 'llm' });
     scheduleNextGlobalPoll(600);
-    await syncContextInjection();
+    await syncContextInjection({ keepReferee: true });
   });
 
   if (event_types.STREAM_TOKEN_RECEIVED) {
@@ -1705,7 +1873,10 @@ function initExtension() {
 
   const endLlmStatus = (wasStopped = false) => {
     stGenerationActive = false;
-    if (wasStopped) stGenerationStoppedAt = Date.now();
+    if (wasStopped) {
+      stGenerationStoppedAt = Date.now();
+      clearDepth0RefereePrompt();
+    }
     if (currentLocalBadge?.source === 'llm') hideStatusBadge('llm');
     releaseScreenWakeLockIfIdle();
   };
@@ -1714,13 +1885,17 @@ function initExtension() {
 
   if (event_types.MESSAGE_SENT) {
     eventSource.on(event_types.MESSAGE_SENT, async () => {
-      await syncContextInjection({ force: true });
+      lastRefereeUserHash = '';
+      await syncContextInjection({ force: true, evaluateReferee: true, keepReferee: true });
     });
   }
 
   if (event_types.CHAT_CHANGED) {
     eventSource.on(event_types.CHAT_CHANGED, async () => {
       lastSyncedContextKey = '';
+      lastRefereeDecision = null;
+      lastRefereeUserHash = '';
+      clearDepth0RefereePrompt();
       await syncHistoryToSidecar();
       await syncContextInjection({ force: true });
       void reconcilePendingJobs();
@@ -1751,6 +1926,9 @@ function initExtension() {
     const idx = typeof messageId === 'number' ? messageId : Number(messageId);
     const hasIdx = Number.isFinite(idx) && idx >= 0;
     lastSyncedContextKey = '';
+    lastRefereeDecision = null;
+    lastRefereeUserHash = '';
+    clearDepth0RefereePrompt();
     await syncHistoryToSidecar(hasIdx ? idx : null);
     await syncContextInjection(hasIdx ? { beforeIndex: idx, force: true } : { force: true });
     if (hasIdx) {
@@ -1769,6 +1947,9 @@ function initExtension() {
   if (event_types.MESSAGE_DELETED) {
     eventSource.on(event_types.MESSAGE_DELETED, async () => {
       lastSyncedContextKey = '';
+      lastRefereeDecision = null;
+      lastRefereeUserHash = '';
+      clearDepth0RefereePrompt();
       await syncHistoryToSidecar();
       await syncContextInjection({ force: true });
     });

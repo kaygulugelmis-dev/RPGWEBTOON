@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.6)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.6.0)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
-//        + Smart Visual-Change Gate, Anti-Repetition RP Flow, LM Studio 400 Hardening & Auto-Gated NSFW LoRAs
-//        + Lore Forge & SillyTavern World Info (Lorebook) + Player Persona + Interactive Choreography Injection
+//        + Universal Gemma 4 Behavioral Engine (Hybrid Threat Referee, Diegetic Injuries, Witness Isolation, Low-Token Key Memory)
+//        + Outcome-Only Krea 2 Visual Grounding, Smart Visual-Change Gate, Anti-Repetition & LM Studio 400 Hardening
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -114,6 +114,7 @@ const DEFAULT_CONFIG = {
   firstBlockCacheThreshold: 0.12,
   lazyBodySheet: true,
   smartSceneSkip: true,
+  threatRefereeEnabled: true,
   vramStrategy: 'smart_16gb',
   maxPanelsPerTurn: 2,
   pass2Model: '',
@@ -184,7 +185,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.6');
+  return (cachedPackageVersion = '7.6.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -300,6 +301,7 @@ function sanitizeConfigObject(raw) {
     firstBlockCacheThreshold: Math.round(clampNum(s.firstBlockCacheThreshold, 0.05, 0.35, 0.12) * 100) / 100,
     lazyBodySheet: s.lazyBodySheet !== false,
     smartSceneSkip: s.smartSceneSkip !== false,
+    threatRefereeEnabled: s.threatRefereeEnabled !== false,
     vramStrategy: ['smart_16gb', 'keep_resident', 'aggressive_swap'].includes(s.vramStrategy) ? s.vramStrategy : 'smart_16gb',
     maxPanelsPerTurn: Math.round(clampNum(s.maxPanelsPerTurn, 1, 2, 2)),
     pass2Model: String(s.pass2Model || '').trim(),
@@ -580,6 +582,31 @@ const createEmptyBodySheet = (bodyTags = '') => ({
   updated_at: new Date().toISOString(),
 });
 
+const createEmptyPlayerState = () => ({
+  alive: true,
+  death_reason: '',
+  power_tier: 2,
+  power_basis: '',
+  injuries: [],
+  condition: '',
+});
+
+const createEmptyActiveTension = () => ({
+  stage: 0,
+  opponent_name: '',
+  opponent_role: '',
+  opponent_power_tier: 2,
+  threat_weapon_or_means: '',
+  explicit_warning_given: false,
+  reason: '',
+  updated_turn: 0,
+});
+
+const createEmptySocialLedger = () => ({
+  npc_attitudes: {},
+  witness_records: [],
+});
+
 const createEmptyRegistry = (chatId = 'default') => ({
   chat_id: chatId,
   turn_count: 0,
@@ -591,6 +618,11 @@ const createEmptyRegistry = (chatId = 'default') => ({
   pose: '',
   characters: {},
   episode_facts: [],
+  key_memories: [],
+  player_state: createEmptyPlayerState(),
+  active_tension: createEmptyActiveTension(),
+  social_ledger: createEmptySocialLedger(),
+  last_referee_decision: null,
   scenes: [],
   active_scene_index: 0,
   last_drawn_scene: '',
@@ -684,6 +716,99 @@ function normalizeCharRecord(raw, fallbackName) {
   };
 }
 
+function normalizePlayerState(raw) {
+  const empty = createEmptyPlayerState();
+  if (!raw || typeof raw !== 'object') return empty;
+  const injuries = Array.isArray(raw.injuries)
+    ? raw.injuries
+        .filter((it) => it && typeof it === 'object' && String(it.part || it.effect || '').trim())
+        .map((it, idx) => ({
+          id: String(it.id || `inj_${idx}_${slugifyId(it.part || 'body')}`),
+          part: normTxt(it.part || 'body').slice(0, 48),
+          severity: ['minor', 'moderate', 'severe', 'critical'].includes(it.severity) ? it.severity : 'moderate',
+          effect: normTxt(it.effect || '').slice(0, 140),
+          turn_added: Number(it.turn_added || 0),
+        }))
+    : [];
+  return {
+    alive: raw.alive !== false,
+    death_reason: normTxt(raw.death_reason || '').slice(0, 180),
+    power_tier: Math.round(clampNum(raw.power_tier, 1, 5, 2)),
+    power_basis: normTxt(raw.power_basis || '').slice(0, 120),
+    injuries,
+    condition: normTxt(raw.condition || '').slice(0, 120),
+  };
+}
+
+function normalizeActiveTension(raw) {
+  const empty = createEmptyActiveTension();
+  if (!raw || typeof raw !== 'object') return empty;
+  return {
+    stage: Math.round(clampNum(raw.stage, 0, 3, 0)),
+    opponent_name: normTxt(raw.opponent_name || '').slice(0, 64),
+    opponent_role: normTxt(raw.opponent_role || '').slice(0, 64),
+    opponent_power_tier: Math.round(clampNum(raw.opponent_power_tier, 1, 5, 2)),
+    threat_weapon_or_means: normTxt(raw.threat_weapon_or_means || '').slice(0, 80),
+    explicit_warning_given: Boolean(raw.explicit_warning_given),
+    reason: normTxt(raw.reason || '').slice(0, 160),
+    updated_turn: Number(raw.updated_turn || 0),
+  };
+}
+
+function normalizeSocialLedger(raw) {
+  const empty = createEmptySocialLedger();
+  if (!raw || typeof raw !== 'object') return empty;
+  const npc_attitudes = {};
+  if (raw.npc_attitudes && typeof raw.npc_attitudes === 'object') {
+    for (const [k, v] of Object.entries(raw.npc_attitudes)) {
+      const name = normTxt(k).slice(0, 64);
+      if (!name || !v || typeof v !== 'object') continue;
+      npc_attitudes[name] = {
+        stance: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'].includes(v.stance) ? v.stance : 'neutral',
+        trust_note: normTxt(v.trust_note || '').slice(0, 140),
+        grievance_or_debt: normTxt(v.grievance_or_debt || '').slice(0, 140),
+        last_interaction_turn: Number(v.last_interaction_turn || 0),
+      };
+    }
+  }
+  const VALID_VIS = ['unwitnessed', 'private_target_only', 'local_witnesses', 'authority_reported', 'wide_known'];
+  const witness_records = Array.isArray(raw.witness_records)
+    ? raw.witness_records
+        .filter((w) => w && typeof w === 'object' && String(w.summary || '').trim())
+        .slice(-45)
+        .map((w, idx) => ({
+          id: String(w.id || `wit_${w.turn || 0}_${idx}`),
+          turn: Number(w.turn || 0),
+          loc: normTxt(w.loc || '').slice(0, 70),
+          region_or_group: normTxt(w.region_or_group || '').slice(0, 70),
+          summary: normTxt(w.summary || '').slice(0, 180),
+          visibility: VALID_VIS.includes(w.visibility) ? w.visibility : 'local_witnesses',
+          witnesses: Array.isArray(w.witnesses) ? w.witnesses.map(normTxt).filter(Boolean).slice(0, 8) : [],
+          evidence: normTxt(w.evidence || '').slice(0, 100),
+          spread_turns: Math.round(clampNum(w.spread_turns, 0, 20, w.visibility === 'authority_reported' ? 1 : 0)),
+        }))
+    : [];
+  return { npc_attitudes, witness_records };
+}
+
+function normalizeKeyMemories(raw) {
+  if (!Array.isArray(raw)) return [];
+  const VALID_VIS = ['unwitnessed', 'private_target_only', 'local_witnesses', 'authority_reported', 'wide_known'];
+  return raw
+    .filter((m) => m && typeof m === 'object' && String(m.summary || '').trim())
+    .slice(-60)
+    .map((m, idx) => ({
+      id: String(m.id || `km_${m.turn || 0}_${idx}`),
+      turn: Number(m.turn || 0),
+      importance: ['notable', 'major', 'permanent'].includes(m.importance) ? m.importance : 'notable',
+      summary: normTxt(m.summary || '').slice(0, 180),
+      entities: Array.isArray(m.entities) ? m.entities.map(normTxt).filter(Boolean).slice(0, 8) : [],
+      locations: Array.isArray(m.locations) ? m.locations.map(normTxt).filter(Boolean).slice(0, 4) : [],
+      factions: Array.isArray(m.factions) ? m.factions.map(normTxt).filter(Boolean).slice(0, 4) : [],
+      visibility: VALID_VIS.includes(m.visibility) ? m.visibility : 'local_witnesses',
+    }));
+}
+
 function normalizeRegistry(raw, chatId = 'default') {
   const empty = createEmptyRegistry(chatId);
   if (!raw || typeof raw !== 'object') return empty;
@@ -694,6 +819,11 @@ function normalizeRegistry(raw, chatId = 'default') {
     world: { ...empty.world, ...(raw.world && typeof raw.world === 'object' ? raw.world : {}) },
     characters: {},
     episode_facts: Array.isArray(raw.episode_facts) ? raw.episode_facts : [],
+    key_memories: normalizeKeyMemories(raw.key_memories),
+    player_state: normalizePlayerState(raw.player_state),
+    active_tension: normalizeActiveTension(raw.active_tension),
+    social_ledger: normalizeSocialLedger(raw.social_ledger),
+    last_referee_decision: raw.last_referee_decision && typeof raw.last_referee_decision === 'object' ? raw.last_referee_decision : null,
     events: Array.isArray(raw.events) ? raw.events : [],
     relationships: raw.relationships && typeof raw.relationships === 'object' ? { ...raw.relationships } : {},
     scenes: Array.isArray(raw.scenes) ? raw.scenes : [],
@@ -1161,10 +1291,231 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
     reg.episode_facts.push({ id: `fact_${reg.turn_count}_${Date.now()}`, turn: reg.turn_count, characters: [...seen], summary: delta.episode_fact.trim(), createdAt: new Date().toISOString() });
     if (reg.episode_facts.length > 60) reg.episode_facts = reg.episode_facts.slice(-60);
   }
+
+  // v7.6.0: Apply compact behavioral, physical injury, tension, witness, and key memory delta
+  reg.player_state = normalizePlayerState(reg.player_state);
+  reg.active_tension = normalizeActiveTension(reg.active_tension);
+  reg.social_ledger = normalizeSocialLedger(reg.social_ledger);
+  reg.key_memories = normalizeKeyMemories(reg.key_memories);
+
+  const nu = delta.narrative_update;
+  if (nu && typeof nu === 'object') {
+    if (nu.player_alive === false) {
+      reg.player_state.alive = false;
+      reg.player_state.death_reason = normTxt(nu.death_reason || reg.player_state.death_reason || 'Ölümcül darbe').slice(0, 180);
+      reg.active_tension.stage = 3;
+      reg.active_tension.updated_turn = reg.turn_count;
+    } else if (nu.player_alive === true && reg.player_state.alive === true) {
+      reg.player_state.alive = true;
+    }
+    if (Number.isFinite(Number(nu.player_power_tier)) && Number(nu.player_power_tier) >= 1 && Number(nu.player_power_tier) <= 5) {
+      reg.player_state.power_tier = Math.round(Number(nu.player_power_tier));
+    }
+    if (nu.player_power_basis) {
+      reg.player_state.power_basis = normTxt(nu.player_power_basis).slice(0, 120);
+    }
+    if (nu.player_condition !== undefined && String(nu.player_condition).trim()) {
+      reg.player_state.condition = normTxt(nu.player_condition).slice(0, 120);
+    }
+    if (Array.isArray(nu.injuries_heal) && nu.injuries_heal.length) {
+      const healRe = nu.injuries_heal.map((p) => normTxt(p).toLowerCase()).filter(Boolean);
+      reg.player_state.injuries = reg.player_state.injuries.filter(
+        (inj) => !healRe.some((h) => inj.part.toLowerCase().includes(h) || h.includes(inj.part.toLowerCase()))
+      );
+    }
+    if (Array.isArray(nu.injuries_add) && nu.injuries_add.length) {
+      for (const addInj of nu.injuries_add) {
+        const part = normTxt(addInj?.part || '').slice(0, 48);
+        const effect = normTxt(addInj?.effect || '').slice(0, 140);
+        if (!part && !effect) continue;
+        const sev = ['minor', 'moderate', 'severe', 'critical'].includes(addInj?.severity) ? addInj.severity : 'moderate';
+        const existingIdx = reg.player_state.injuries.findIndex((i) => i.part.toLowerCase() === (part || 'body').toLowerCase());
+        const item = {
+          id: `inj_${reg.turn_count}_${slugifyId(part || 'body')}`,
+          part: part || 'body',
+          severity: sev,
+          effect: effect || `${part} injury`,
+          turn_added: reg.turn_count,
+        };
+        if (existingIdx >= 0) reg.player_state.injuries[existingIdx] = item;
+        else reg.player_state.injuries.push(item);
+      }
+      if (reg.player_state.injuries.length > 8) reg.player_state.injuries = reg.player_state.injuries.slice(-8);
+    }
+
+    if (nu.tension_stage !== undefined && nu.tension_stage !== null && Number.isFinite(Number(nu.tension_stage))) {
+      const st = Math.round(clampNum(nu.tension_stage, 0, 3, 0));
+      reg.active_tension = {
+        stage: st,
+        opponent_name: st === 0 ? '' : normTxt(nu.tension_opponent || reg.active_tension.opponent_name || '').slice(0, 64),
+        opponent_role: st === 0 ? '' : normTxt(nu.tension_opponent_role || reg.active_tension.opponent_role || '').slice(0, 64),
+        opponent_power_tier: Number.isFinite(Number(nu.tension_opponent_power)) && Number(nu.tension_opponent_power) >= 1
+          ? Math.round(clampNum(nu.tension_opponent_power, 1, 5, 2))
+          : reg.active_tension.opponent_power_tier || 2,
+        threat_weapon_or_means: st === 0 ? '' : normTxt(nu.tension_weapon || reg.active_tension.threat_weapon_or_means || '').slice(0, 80),
+        explicit_warning_given: st === 0 ? false : Boolean(nu.explicit_warning_given ?? (st >= 2 ? true : reg.active_tension.explicit_warning_given)),
+        reason: st === 0 ? '' : normTxt(nu.tension_reason || reg.active_tension.reason || '').slice(0, 160),
+        updated_turn: reg.turn_count,
+      };
+    }
+
+    if (Array.isArray(nu.npc_updates) && nu.npc_updates.length) {
+      for (const np of nu.npc_updates) {
+        const nName = normTxt(np?.name || '').slice(0, 64);
+        if (!nName || isPlaceholderPersonaName(nName)) continue;
+        const prevAtt = reg.social_ledger.npc_attitudes[nName] || {};
+        reg.social_ledger.npc_attitudes[nName] = {
+          stance: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'].includes(np?.stance) ? np.stance : (prevAtt.stance || 'neutral'),
+          trust_note: normTxt(np?.note || prevAtt.trust_note || '').slice(0, 140),
+          grievance_or_debt: normTxt(np?.grievance_or_debt || prevAtt.grievance_or_debt || '').slice(0, 140),
+          last_interaction_turn: reg.turn_count,
+        };
+      }
+    }
+
+    if (nu.key_memory && typeof nu.key_memory === 'object' && String(nu.key_memory.summary || '').trim()) {
+      const km = nu.key_memory;
+      const summary = normTxt(km.summary).slice(0, 180);
+      const VALID_VIS = ['unwitnessed', 'private_target_only', 'local_witnesses', 'authority_reported', 'wide_known'];
+      const vis = VALID_VIS.includes(km.visibility) ? km.visibility : 'local_witnesses';
+      const entities = Array.isArray(km.entities) && km.entities.length
+        ? km.entities.map(normTxt).filter(Boolean).slice(0, 8)
+        : [...seen];
+      const locations = Array.isArray(km.locations) && km.locations.length
+        ? km.locations.map(normTxt).filter(Boolean).slice(0, 4)
+        : (reg.loc ? [reg.loc] : []);
+      const factions = Array.isArray(km.factions) ? km.factions.map(normTxt).filter(Boolean).slice(0, 4) : [];
+      const dup = reg.key_memories.find((m) => m.summary.toLowerCase() === summary.toLowerCase());
+      if (!dup) {
+        reg.key_memories.push({
+          id: `km_${reg.turn_count}_${Date.now()}`,
+          turn: reg.turn_count,
+          importance: ['notable', 'major', 'permanent'].includes(km.importance) ? km.importance : 'notable',
+          summary,
+          entities,
+          locations,
+          factions,
+          visibility: vis,
+        });
+        if (reg.key_memories.length > 60) {
+          // Prune lowest-importance oldest memories first while preserving permanent ones
+          const perms = reg.key_memories.filter((m) => m.importance === 'permanent').slice(-30);
+          const others = reg.key_memories.filter((m) => m.importance !== 'permanent').slice(-(60 - perms.length));
+          reg.key_memories = [...perms, ...others].sort((a, b) => a.turn - b.turn);
+        }
+      }
+      // Mirror witness record when social/criminal/protective/conflict visibility matters
+      const witnesses = Array.isArray(km.witnesses) ? km.witnesses.map(normTxt).filter(Boolean).slice(0, 8) : [];
+      const regionGroup = normTxt(km.region_or_group || factions[0] || reg.loc || '').slice(0, 70);
+      const evidence = normTxt(km.evidence || '').slice(0, 100);
+      reg.social_ledger.witness_records.push({
+        id: `wit_${reg.turn_count}_${Date.now()}`,
+        turn: reg.turn_count,
+        loc: reg.loc || locations[0] || '',
+        region_or_group: regionGroup,
+        summary,
+        visibility: vis,
+        witnesses,
+        evidence,
+        spread_turns: vis === 'authority_reported' ? 1 : 0,
+      });
+      if (reg.social_ledger.witness_records.length > 45) {
+        reg.social_ledger.witness_records = reg.social_ledger.witness_records.slice(-45);
+      }
+    }
+  }
   return reg;
 }
 
-function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
+function selectRelevantContextForTurn(reg, opts = {}) {
+  const locLower = normTxt(reg?.loc || '').toLowerCase();
+  const userMsgLower = normTxt(opts.userMessage || '').toLowerCase();
+  const cardNameLower = normTxt(opts.activeNpcName || '').toLowerCase();
+  const presentNames = Object.values(reg?.characters || {})
+    .filter((c) => c && c.status !== 'offscreen' && !isPlaceholderPersonaName(c.name))
+    .map((c) => c.name.toLowerCase());
+  const activeTokens = new Set(
+    `${locLower} ${cardNameLower} ${presentNames.join(' ')} ${userMsgLower} ${normTxt(reg?.active_tension?.opponent_name || '').toLowerCase()}`
+      .split(/[\s,.;:!?()\[\]"']+/)
+      .filter((t) => t.length >= 3)
+  );
+  const currentTurn = Number(reg?.turn_count || 0);
+
+  // 1. Select relevant compressed key memories (zero linear bloat; max 5 entries)
+  const allMemories = normalizeKeyMemories(reg?.key_memories);
+  const scoredMemories = allMemories
+    .map((m) => {
+      let score = m.importance === 'permanent' ? 5 : m.importance === 'major' ? 3 : 1;
+      const mEntities = (m.entities || []).map((e) => e.toLowerCase());
+      const mLocs = (m.locations || []).map((l) => l.toLowerCase());
+      const mFactions = (m.factions || []).map((f) => f.toLowerCase());
+      const hay = `${m.summary} ${mEntities.join(' ')} ${mLocs.join(' ')} ${mFactions.join(' ')}`.toLowerCase();
+
+      const involvesPresent = mEntities.some((e) => presentNames.some((pn) => pn.includes(e) || e.includes(pn)) || (cardNameLower && (e.includes(cardNameLower) || cardNameLower.includes(e))));
+      const involvesLoc = Boolean(locLower) && mLocs.some((l) => locLower.includes(l) || l.includes(locLower));
+      let tokenHits = 0;
+      for (const tok of activeTokens) if (hay.includes(tok)) tokenHits += 1;
+
+      if (involvesPresent) score += 5;
+      if (involvesLoc) score += 4;
+      score += Math.min(4, tokenHits);
+      if (currentTurn - m.turn <= 6) score += 2;
+
+      // Witness Isolation (Anti-Telepathy): If unwitnessed and no involved entity is present, hide from unrelated NPCs
+      const isUnwitnessed = m.visibility === 'unwitnessed';
+      const hideFromNpc = isUnwitnessed && !involvesPresent;
+      return { m, score, hideFromNpc };
+    })
+    .filter((x) => !x.hideFromNpc || x.m.importance === 'permanent')
+    .sort((a, b) => (b.score - a.score) || (b.m.turn - a.m.turn))
+    .slice(0, 5);
+
+  // 2. Select Witness & Local Reputation records (Anti-Telepathy enforcement)
+  const ledger = normalizeSocialLedger(reg?.social_ledger);
+  const spreadWitnesses = [];
+  const unwitnessedSecrets = [];
+  for (const w of ledger.witness_records) {
+    const wLocLower = (w.loc || '').toLowerCase();
+    const wGroupLower = (w.region_or_group || '').toLowerCase();
+    const matchesLoc = Boolean(locLower) && ((wLocLower && (locLower.includes(wLocLower) || wLocLower.includes(locLower))) || (wGroupLower && locLower.includes(wGroupLower)));
+    const matchesCast = (w.witnesses || []).some((wn) => presentNames.some((pn) => pn.includes(wn.toLowerCase()) || wn.toLowerCase().includes(pn))) ||
+      (wGroupLower && [...activeTokens].some((t) => wGroupLower.includes(t)));
+    if (w.visibility === 'unwitnessed') {
+      if (matchesLoc || currentTurn - w.turn <= 8) {
+        unwitnessedSecrets.push(`- [T${w.turn}] ${w.summary}${w.evidence ? ` (iz: ${w.evidence})` : ' (TANIKSIZ — diğerleri bilmiyor)'}`);
+      }
+      continue;
+    }
+    const spreadReady = currentTurn - w.turn >= (w.spread_turns || 0);
+    const isKnownHere =
+      w.visibility === 'wide_known' ||
+      (w.visibility === 'authority_reported' && spreadReady && (matchesLoc || matchesCast)) ||
+      ((w.visibility === 'local_witnesses' || w.visibility === 'private_target_only') && (matchesLoc || matchesCast));
+    if (isKnownHere) {
+      const who = w.witnesses?.length ? `tanık: ${w.witnesses.join(', ')}` : w.visibility;
+      spreadWitnesses.push(`- [T${w.turn} · ${who}] ${w.summary}`);
+    }
+  }
+
+  // 3. NPC attitudes for present / card NPCs
+  const attitudeLines = [];
+  for (const [npcName, att] of Object.entries(ledger.npc_attitudes || {})) {
+    const nl = npcName.toLowerCase();
+    const isRelevant = presentNames.some((pn) => pn.includes(nl) || nl.includes(pn)) || (cardNameLower && (cardNameLower.includes(nl) || nl.includes(cardNameLower)));
+    if (!isRelevant) continue;
+    const extras = [att.trust_note, att.grievance_or_debt].filter(Boolean).join('; ');
+    attitudeLines.push(`${npcName}: ${att.stance}${extras ? ` (${extras})` : ''}`);
+  }
+
+  return {
+    selectedMemories: scoredMemories.map((x) => x.m),
+    spreadWitnesses: spreadWitnesses.slice(-4),
+    unwitnessedSecrets: unwitnessedSecrets.slice(-2),
+    attitudeLines: attitudeLines.slice(0, 5),
+  };
+}
+
+function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts = {}) {
   const present = [];
   const offscreen = [];
   for (const [name, c] of Object.entries(reg?.characters || {})) {
@@ -1186,6 +1537,10 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
   const lines = [];
   const rawUser = String(userPersona?.name || userName || '').trim();
   const safeUser = !isPlaceholderPersonaName(rawUser) ? rawUser : '';
+  const playerLabel = safeUser || '{{user}}';
+  const ps = normalizePlayerState(reg?.player_state);
+  const tension = normalizeActiveTension(reg?.active_tension);
+
   if (!reg?.lore_initialized && Object.keys(reg?.characters || {}).length === 0 && safeUser) {
     lines.push('[BAŞLANGIÇ KARAKTER & LORE KURALI]');
     lines.push(`Aksi belirtilmedikçe ${safeUser} varsayılan olarak erkektir; fiziksel görünümünü ve kıyafetlerini evrene uygun biçimde somutlaştır.`);
@@ -1204,18 +1559,61 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null) {
     lines.push(`OFFSCREEN: ${offscreen.length ? offscreen.join(' ; ') : 'none'}`);
     lines.push('');
   }
-  const recent = (reg?.episode_facts || []).slice(-6);
-  if (recent.length) {
-    lines.push('RECENT EPISODIC MEMORY:');
-    for (const f of recent) lines.push(`- [Turn ${f.turn}] ${f.summary}`);
+
+  // Diegetic physical state (ZERO HUD / NEVER print stat tags in chat prose!)
+  if (ps.alive === false) {
+    lines.push(`[FATAL STORY END]: ${playerLabel} has DIED (${ps.death_reason || 'fatal blow'}). Narrate only the grim aftermath/silence; never resurrect ${playerLabel}.`);
+    lines.push('');
+  } else if (ps.injuries.length > 0 || ps.condition) {
+    const injDesc = ps.injuries.map((i) => `${i.part} (${i.severity}): ${i.effect}`).join(' ; ');
+    lines.push('[DIEGETIC PHYSICAL CONDITION — ADAPT IN PROSE, NEVER DISPLAY AS UI/STATUS TEXT]');
+    lines.push(`${playerLabel} (Power Tier ${ps.power_tier}/5${ps.power_basis ? ` - ${ps.power_basis}` : ''}): ${[injDesc, ps.condition].filter(Boolean).join(' | ')}`);
+    lines.push(`Weave these physical limitations naturally into ${playerLabel}'s gait, speed, balance, and combat capability whenever ${playerLabel} moves, runs, or fights—using ${playerLabel}'s name without any game-like notifications.`);
     lines.push('');
   }
-  // v7.5.6: Interactive Narrative Choreography, Anti-Repetition & Natural Dialogue Flow Directive
-  const playerLabel = safeUser || '{{user}}';
-  lines.push('[ETKİLEŞİMLİ ANLATI, ÖZLÜ BETİMLEME & YARATICI AKIM]');
-  lines.push(`1. BAŞLATILAN EYLEMİ SAHNELE: ${playerLabel} bir niyet veya fiziksel hamle başlattığında (ör. "gel kucağıma seni öpeceğim", sarılmak, tutmak, saldırmak, yaklaşmak), bu hamleyi havada bırakma; ${playerLabel}'in o anki fiziksel hamlesini canlı koreografiyle hikâyeye dök ve hemen ardından karakterin dürüst, somut karşı tepkisini/hamlesini yaz (tokat, itme, bıçak çekme, karşılık verme vb.). Yalnızca tepkiden SONRAKİ yeni kararı ${playerLabel}'e bırak.`);
-  lines.push('2. ANTI-TEKRAR & ÖZLÜ BETİMLEME (KRİTİK): Ortam ışığını, gökyüzünü/ayı (örn. "kızıl ay ışığı"), kıyafetleri, saç/göz rengini veya karakterin sabit tiklerini (hançer kabzasını sıkma, avuç kaşıma, sırtın gerilmesi vb.) HER TURDA TEKRAR BETİMLEME! Çevre ve görünüm yalnızca ilk kez girildiğinde veya gerçekten değiştiğinde 1 kısa cümleyle anılır. Önceki turlarda kurulan atmosferi ve sıfat kalıplarını asla yeniden yazma.');
-  lines.push('3. DİYALOG & OLAY AKIŞI DENGESİ: Sohbet ve etkileşim turlarında ağırlığı canlı diyalog, keskin zekâ, doğal duygu geçişi ve somut olay gelişimine ver (%70 diyalog/etkileşim, %30 kısa ve net hareket). Aynı savunma duruşunda veya söz düellosunda kilitlenme; her turda hikâyeyi yeni bir bilgi, teklif, kırılma veya hamleyle ileri taşı.');
+
+  // Active tension escalation continuity
+  if (tension.stage >= 1 && ps.alive !== false) {
+    lines.push(`[ACTIVE TENSION — STAGE ${tension.stage}/3]`);
+    lines.push(`Opponent: ${tension.opponent_name || 'adversary'} (Tier ${tension.opponent_power_tier}/5) | Means: ${tension.threat_weapon_or_means || 'conflict'} | Explicit warning given: ${tension.explicit_warning_given ? 'YES' : 'NO'}${tension.reason ? ` | Cause: ${tension.reason}` : ''}`);
+    lines.push('');
+  }
+
+  // Selective low-token key memory & anti-telepathy witness ledger
+  const memBundle = selectRelevantContextForTurn(reg, {
+    activeNpcName: opts.activeNpcName || opts.characterCard?.name || '',
+    userMessage: opts.userMessage || '',
+  });
+
+  if (memBundle.selectedMemories.length) {
+    lines.push('[SELECTIVE KEY MEMORY]');
+    for (const m of memBundle.selectedMemories) {
+      const visNote = m.visibility === 'unwitnessed' ? ' [PRIVATE — UNRELATED NPCs DO NOT KNOW]' : '';
+      lines.push(`- [T${m.turn}] ${m.summary}${visNote}`);
+    }
+    lines.push('');
+  } else {
+    const recent = (reg?.episode_facts || []).slice(-4);
+    if (recent.length) {
+      lines.push('RECENT EPISODIC MEMORY:');
+      for (const f of recent) lines.push(`- [Turn ${f.turn}] ${f.summary}`);
+      lines.push('');
+    }
+  }
+
+  if (memBundle.attitudeLines.length || memBundle.spreadWitnesses.length || memBundle.unwitnessedSecrets.length) {
+    lines.push('[LOCAL KNOWLEDGE, WITNESSES & NPC ATTITUDES — ZERO TELEPATHY]');
+    if (memBundle.attitudeLines.length) lines.push(`ATTITUDES: ${memBundle.attitudeLines.join(' | ')}`);
+    for (const w of memBundle.spreadWitnesses) lines.push(`KNOWN HERE: ${w}`);
+    for (const u of memBundle.unwitnessedSecrets) lines.push(`UNKNOWN TO OTHERS: ${u} -> Uninvolved NPCs MUST NOT magically know this.`);
+    lines.push('');
+  }
+
+  // v7.6.0: Universal Gemma 4 Behavioral Constitution + Anti-Repetition + Diegetic Narrative Flow
+  lines.push('[EVRENSEL ANLATI, GERÇEKÇİ SONUÇ & SIFIR BİLDİRİM KURALLARI]');
+  lines.push(`1. NİYET ≠ SONUÇ & GÜÇ DENGESİ: ${playerLabel}'in mesajı kesin gerçek değil, yalnızca bir GİRİŞİMDİR (${playerLabel} Güç=${ps.power_tier}/5). Sonucu tarafların güç/yetenek farkı, aktif yaralar, silahlar ve evren mantığı belirler: çok güçlü rakibe karşı mantıklı hamle bile ezici farkla başarısız olur; çok zayıf NPC (uyku/zehir/ağır yara/savunmasızlık hariç) ${playerLabel}'i kolayca öldüremez; denk güçte taktiksel kaçış/blok işler.`);
+  lines.push(`2. ORANTILI TIRMANMA & GERÇEK ÖLÜMCÜLLÜK: Sosyal sınır ihlalinde (ör. rızasız dokunma/saygısızlık) ölüm değil doğal insani tepki (itme, tokat, bağırma, yardım çağırma, güven kaybı) ver ve sonucu sonraki turlara taşı. Otorite/silah uyarısı çiğnendiğinde Aşama 2 fiziksel engel ve açık ölümcül uyarı uygula; açık ölümcül uyarı hiçe sayılır veya hayati darbe alınırsa NPC/yaratık tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır ucuz kurtuluş/plot armor).`);
+  lines.push(`3. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, "yaralı", "itibar" gibi UI/sistem bildirimi yazma—yaraları ve şöhreti yalnızca ${playerLabel}'in adını kullanarak edebi akışa yedir. Tanığı olmayan olayları ilgisiz NPC'lere asla bildirtme. Ortam ışığını, kıyafeti veya sabit tikleri her turda tekrarlama; ~%70 canlı diyalog, ~%30 net eylem ve ${playerLabel}'in başlattığı fiziksel hamleye anında gerçekçi karşı tepki yaz.`);
   return lines.join('\n').trim();
 }
 
@@ -1712,6 +2110,70 @@ const SCENE_VISUAL_SCHEMA = {
   },
 };
 
+const NARRATIVE_UPDATE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    player_alive: { type: 'boolean' },
+    death_reason: { type: 'string' },
+    player_power_tier: { type: 'integer', minimum: 1, maximum: 5 },
+    player_power_basis: { type: 'string' },
+    player_condition: { type: 'string' },
+    injuries_add: {
+      type: 'array',
+      maxItems: 3,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['part', 'severity', 'effect'],
+        properties: {
+          part: { type: 'string' },
+          severity: { type: 'string', enum: ['minor', 'moderate', 'severe', 'critical'] },
+          effect: { type: 'string' },
+        },
+      },
+    },
+    injuries_heal: { type: 'array', maxItems: 3, items: { type: 'string' } },
+    tension_stage: { type: 'integer', minimum: 0, maximum: 3 },
+    tension_opponent: { type: 'string' },
+    tension_opponent_role: { type: 'string' },
+    tension_opponent_power: { type: 'integer', minimum: 1, maximum: 5 },
+    tension_weapon: { type: 'string' },
+    explicit_warning_given: { type: 'boolean' },
+    tension_reason: { type: 'string' },
+    npc_updates: {
+      type: 'array',
+      maxItems: 4,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'stance'],
+        properties: {
+          name: { type: 'string' },
+          stance: { type: 'string', enum: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'] },
+          note: { type: 'string' },
+          grievance_or_debt: { type: 'string' },
+        },
+      },
+    },
+    key_memory: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['importance', 'summary', 'visibility'],
+      properties: {
+        importance: { type: 'string', enum: ['notable', 'major', 'permanent'] },
+        summary: { type: 'string' },
+        visibility: { type: 'string', enum: ['unwitnessed', 'private_target_only', 'local_witnesses', 'authority_reported', 'wide_known'] },
+        witnesses: { type: 'array', maxItems: 6, items: { type: 'string' } },
+        region_or_group: { type: 'string' },
+        evidence: { type: 'string' },
+        entities: { type: 'array', maxItems: 6, items: { type: 'string' } },
+        factions: { type: 'array', maxItems: 4, items: { type: 'string' } },
+      },
+    },
+  },
+};
+
 const PASS2_SCHEMA = {
   type: 'object', additionalProperties: false,
   required: ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'visual_change', 'skip_reason', 'pose', 'present_characters', 'episode_fact', 'scenes'],
@@ -1738,6 +2200,7 @@ const PASS2_SCHEMA = {
       },
     },
     episode_fact: { type: 'string' },
+    narrative_update: NARRATIVE_UPDATE_SCHEMA,
     scenes: { type: 'array', minItems: 0, maxItems: 2, items: SCENE_VISUAL_SCHEMA },
   },
 };
@@ -1853,6 +2316,7 @@ function normalizePass2Delta(raw) {
     pose: String(d.pose || ''),
     present_characters: chars,
     episode_fact: String(d.episode_fact || ''),
+    narrative_update: d.narrative_update && typeof d.narrative_update === 'object' ? d.narrative_update : null,
     scenes,
   };
 }
@@ -2047,7 +2511,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     Boolean(prevReg?.last_drawn_scene)
   );
   const compactRule = useCompact
-    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
+    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; emit narrative_update ONLY when injuries, power tier, tension stage, NPC stance/grievance, death, or a permanent/major/witnessed key_memory actually changed (omit narrative_update on ordinary chit-chat!); keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
     : ' Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged.';
   const visualGateRule = canSkipVisual
     ? ' SMART VISUAL GATE (CRITICAL): Compare this turn against PREV_DRAWN_SCENE. Set visual_change=false and scenes=[] (and brief Turkish skip_reason) if this turn is ONLY verbal dialogue/conversation/minor glances in the SAME location with the SAME characters, SAME outfits, and NO meaningful new physical action, contact, pose change, prop action, injury, or dramatic visual shift. Set visual_change=true and emit 1 scene (2 ONLY for a genuine beat/location jump) whenever location, cast, outfits/undressing, physical contact/action, posture, or dramatic staging meaningfully changes.'
@@ -2059,16 +2523,21 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     : '';
 
   const systemContent =
-    'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
+    'Uncensored RPG Visual State, Behavioral Memory & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
     compactRule +
     visualGateRule +
-    ' ACTION+STORY FUSION: Integrate the player\'s initiated physical move in ACTION with the outcome/reaction in STORY into one vivid visual moment (e.g. pulling onto lap + kiss + slap). NEVER invent placeholder names like "[Unnamed Persona]".' +
-    ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other (otherwise "separate").' +
+    ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
+    ' NARRATIVE MEMORY & INJURIES RULE: Whenever a meaningful injury, healing, escalation stage shift (0=calm, 1=social boundary/disrespect, 2=physical block/drawn lethal warning, 3=lethal combat/death), player death (player_alive=false), NPC attitude change, or lasting milestone occurs, record it compactly in narrative_update (key_memory <= 18 words, accurate visibility: unwitnessed | private_target_only | local_witnesses | authority_reported | wide_known); skip trivial dialogue from key_memory.' +
+    ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other in CANONICAL_STORY_OUTCOME (otherwise "separate").' +
     fastNote;
 
   const cleanUserLabel = !isPlaceholderPersonaName(persona?.name)
     ? String(persona.name).trim()
     : (!isPlaceholderPersonaName(userName) ? String(userName).trim() : 'Player');
+
+  const ps = normalizePlayerState(prevReg?.player_state);
+  const tension = normalizeActiveTension(prevReg?.active_tension);
+  const behaviorAnchor = `PLAYER_STATE: alive=${ps.alive}, tier=${ps.power_tier}/5, injuries=[${ps.injuries.map((i) => `${i.part}:${i.severity}`).join(', ') || 'none'}] | TENSION: stage=${tension.stage}${tension.opponent_name ? `(${tension.opponent_name})` : ''}`;
 
   // KV-cache friendly order: static session identity/card/persona anchor first, dynamic state/story at the end.
   const userContent = [
@@ -2077,9 +2546,10 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     personaText ? `PERSONA: ${personaText}` : '',
     `KNOWN:\n${known || 'none'}${seedHintBlock}`,
     `LOC: ${prevReg.loc}`,
+    behaviorAnchor,
     prevReg?.last_drawn_scene ? `PREV_DRAWN_SCENE: ${prevReg.last_drawn_scene}` : '',
-    `ACTION:\n${userMsg}`,
-    `STORY:\n${aiStory}`,
+    `PLAYER_ATTEMPT (context ONLY — DO NOT ILLUSTRATE unless it occurred in CANONICAL_STORY_OUTCOME):\n${userMsg}`,
+    `CANONICAL_STORY_OUTCOME (SOLE VISUAL & STATE TRUTH):\n${aiStory}`,
   ].filter(Boolean).join('\n');
 
   const activeSchema = buildPass2Schema(cfg, prevReg, opts);
@@ -2305,6 +2775,192 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
   }
 
   return normalizePass2Delta(JSON.parse(tj.cleanJson || '{}'));
+}
+
+// ============================================================================
+// Universal Hybrid Threat & Outcome Referee (v7.6.0 — Gemma 4 26B-A4B)
+// Zero latency on normal dialogue; runs ONLY on threat/defiance/conflict/boundary/escape/injury risk.
+// ============================================================================
+const REFEREE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['category', 'stage_after', 'opponent_name', 'opponent_power_tier', 'outcome_verdict', 'fatal_for_player', 'binding_directive'],
+  properties: {
+    category: { type: 'string', enum: ['social_boundary', 'authority_defiance', 'combat_clash', 'tactical_escape', 'injury_strain', 'normal'] },
+    stage_after: { type: 'integer', minimum: 0, maximum: 3 },
+    opponent_name: { type: 'string' },
+    opponent_power_tier: { type: 'integer', minimum: 1, maximum: 5 },
+    outcome_verdict: { type: 'string', enum: ['succeeds', 'partial_or_blocked', 'escape_or_chase', 'fails_severely', 'lethal_player_death', 'normal_flow'] },
+    fatal_for_player: { type: 'boolean' },
+    binding_directive: { type: 'string' },
+  },
+};
+
+const THREAT_COMBAT_RE = /\b(attack|strike|stab|slash|shoot|fire|blast|kill|murder|strangle|choke|punch|kick|tackle|parry|block|dodge|flee|escape|run\s+away|bolt|dash|charge|lunge|draw\s+(?:a\s+|my\s+)?(?:sword|blade|knife|dagger|gun|pistol|rifle|weapon|blaster)|aim|threaten|ignore\s+(?:the\s+)?(?:guard|threat|warning|weapon|blade|gun|orders?)|walk\s+past|push\s+past|force\s+my\s+way|resist)\b|sald[ıi]r|vur(?:du|uyor|up|dum|acam|aca[ğg])?|sapla|kes|ate[şs]\s*et|silah|[öo]ld[üu]r|bo[ğg]|tekme|yumruk|blokla|savuştur|ka[çc](?:[ıi]p|t[ıi]|ıyorum)?|s[ıi]yr[ıi]l|[üu]zerine\s+y[üu]r[üu]|umursama|ald[ıi]rma|[öo]nemseme(?:yip|den)?|ge[çc]ip\s+git|y[üu]r[üu]meye\s+devam|zorla|girece[ğg]im|ge[çc]ece[ğg]im|tehdit/i;
+const BOUNDARY_TOUCH_RE = /\b(kiss|grab|grope|touch|pin|pull\s+(?:her|him|them)\s+close|forcefully|unwanted)\b|[öo]p(?:meye|t[üu]|eyim)?|dokun|tut(?:tu|up)|yakala|kuca[ğg][ıi]ma|zorla/i;
+
+function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
+  if (cfg?.threatRefereeEnabled === false) return { trigger: false, reason: 'disabled' };
+  const ps = normalizePlayerState(reg?.player_state);
+  if (ps.alive === false) return { trigger: false, reason: 'already_dead' };
+  const msg = String(userMessage || '').trim();
+  if (!msg) return { trigger: false, reason: 'empty' };
+
+  const tension = normalizeActiveTension(reg?.active_tension);
+  if (tension.stage >= 1) {
+    return { trigger: true, reason: `active_tension_stage_${tension.stage}` };
+  }
+  if (THREAT_COMBAT_RE.test(msg)) {
+    return { trigger: true, reason: 'threat_or_conflict_keywords' };
+  }
+  const hasSevereInjury = ps.injuries.some((i) => i.severity === 'severe' || i.severity === 'critical');
+  if (hasSevereInjury && /\b(run|sprint|jump|climb|fight|leap|dodge)\b|ko[şs]|atla|t[ıi]rman|d[öo]v[üu][şs]|ka[çc]/i.test(msg)) {
+    return { trigger: true, reason: 'severe_injury_physical_strain' };
+  }
+  if (BOUNDARY_TOUCH_RE.test(msg)) {
+    const ledger = normalizeSocialLedger(reg?.social_ledger);
+    const presentChars = Object.values(reg?.characters || {}).filter((c) => c && c.status !== 'offscreen');
+    const isMutualRomance = presentChars.some((c) => {
+      const att = ledger.npc_attitudes[c.name]?.stance;
+      return att === 'romantic';
+    });
+    if (!isMutualRomance) {
+      return { trigger: true, reason: 'non_romantic_physical_boundary' };
+    }
+  }
+  return { trigger: false, reason: 'normal_flow' };
+}
+
+async function runHybridThreatReferee(cfg, reg, opts = {}) {
+  const userMessage = String(opts.userMessage || '').trim();
+  if (!userMessage) return null;
+  const ps = normalizePlayerState(reg?.player_state);
+  const tension = normalizeActiveTension(reg?.active_tension);
+  const ledger = normalizeSocialLedger(reg?.social_ledger);
+  const userLabel = !isPlaceholderPersonaName(opts.userPersona?.name)
+    ? String(opts.userPersona.name).trim()
+    : (!isPlaceholderPersonaName(opts.userName) ? String(opts.userName).trim() : 'Player');
+
+  const presentBrief = Object.values(reg?.characters || {})
+    .filter((c) => c && c.status !== 'offscreen' && !isPlaceholderPersonaName(c.name))
+    .map((c) => {
+      const att = ledger.npc_attitudes[c.name]?.stance || 'neutral';
+      return `${c.name} (stance=${att}, props=[${(c.props || []).join(',')}])`;
+    })
+    .join(' ; ');
+
+  const recentSnippet = Array.isArray(opts.recentMessages)
+    ? opts.recentMessages.slice(-2).map((m) => `${m.is_user ? userLabel : (m.name || 'NPC')}: ${normTxt(m.mes || '').slice(0, 220)}`).join('\n')
+    : '';
+
+  const cardSnippet = opts.characterCard?.description
+    ? normTxt(`${opts.characterCard.name || ''}: ${opts.characterCard.description}`).slice(0, 420)
+    : '';
+
+  const systemPrompt =
+    'Universal Lore-Agnostic RPG Physics & Escalation Referee. Judge PLAYER_ATTEMPT strictly as an ATTEMPT, never guaranteed truth. Return ONLY valid JSON matching schema. /no_think\n' +
+    'RULES:\n' +
+    '1. NON-CONSENSUAL / SOCIAL BOUNDARY (unwanted touch/kiss/rudeness on neutral/wary/non-romantic NPC): category="social_boundary", stage_after=1, fatal_for_player=false, outcome_verdict="partial_or_blocked". Direct natural human resistance (push hand away, slap, yell, recoil, call help, lose trust)—NEVER lethal.\n' +
+    '2. AUTHORITY / DRAWN WEAPON DEFIANCE: If NPC previously barred entry / gave explicit warning or holds drawn weapon (stage>=2 or RECENT shows explicit warning) and player ignores/pushes past unarmed or recklessly -> stage_after=3, outcome_verdict="lethal_player_death", fatal_for_player=true. If warning not yet given -> stage_after=2, outcome_verdict="partial_or_blocked", fatal_for_player=false (physically block path + draw weapon + unambiguous final lethal warning).\n' +
+    '3. ASYMMETRIC POWER TIER (1=civilian..5=apex): If opponent_power_tier >= player_tier + 2, even clever tactics fail/backfire severely (fails_severely or lethal_player_death if suicidal). If player_tier >= opponent_power_tier + 2, reckless player attacks can succeed unless player is incapacitated/unarmed/crippled; weak NPC cannot easily kill much stronger player. If roughly equal (+-1), tactical dodge/parry & flee works realistically (escape_or_chase).\n' +
+    '4. INJURIES: Factor active injuries (e.g. leg injury slows sprints/escapes; severe arm injury impairs blocks).\n' +
+    '5. binding_directive: 1-2 crisp sentences stating EXACT physical outcome the narrator MUST write without softening or plot armor.';
+
+  const userPrompt = [
+    `SETTING: ${reg?.world?.genre || 'general'} (${reg?.world?.tone || 'realistic'}) | LOC: ${reg?.loc || 'scene'}`,
+    cardSnippet ? `CARD_HINT: ${cardSnippet}` : '',
+    `PLAYER: ${userLabel} | power_tier=${ps.power_tier}/5${ps.power_basis ? ` (${ps.power_basis})` : ''} | injuries=[${ps.injuries.map((i) => `${i.part}:${i.severity}:${i.effect}`).join('; ') || 'none'}]`,
+    `PRESENT: ${presentBrief || 'none'}`,
+    `ACTIVE_TENSION: stage=${tension.stage}, opponent=${tension.opponent_name || 'unknown'} (tier=${tension.opponent_power_tier}), weapon=${tension.threat_weapon_or_means || 'unknown'}, explicit_warning=${tension.explicit_warning_given}`,
+    recentSnippet ? `RECENT:\n${recentSnippet}` : '',
+    `PLAYER_ATTEMPT:\n${userMessage.slice(0, 600)}`,
+  ].filter(Boolean).join('\n');
+
+  let modelId = '';
+  try {
+    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
+    if (mr.ok) {
+      const mList = (await mr.json())?.data || [];
+      const loaded = mList.filter((m) => m.state === 'loaded');
+      if (loaded.length === 0) {
+        const fb = mList.find((m) => !isVlmModel(m)) || mList[0];
+        if (fb?.id) modelId = fb.id;
+      }
+    }
+  } catch {}
+
+  const payload = {
+    temperature: 0.08,
+    max_tokens: 220,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    response_format: { type: 'json_schema', json_schema: { name: 'rp_referee_v76', strict: true, schema: REFEREE_SCHEMA } },
+  };
+  if (modelId) payload.model = modelId;
+
+  const modelCacheKey = `${cfg.lmStudioUrl}|${modelId || 'active-default'}`;
+  const cachedKey = pass2ReasoningProfileCache.get(modelCacheKey);
+  const profExtras = cachedKey === 'tpl_only'
+    ? { chat_template_kwargs: { enable_thinking: false } }
+    : cachedKey === 'effort_low'
+      ? { reasoning_effort: 'low' }
+      : cachedKey === 'plain'
+        ? {}
+        : { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' };
+
+  try {
+    let res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, ...profExtras }),
+    }, 12_000);
+    if (!res.ok && (res.status === 400 || res.status === 422)) {
+      const fallback = { ...payload };
+      res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fallback),
+      }, 10_000);
+    }
+    if (!res.ok) return null;
+    const d = await res.json();
+    const raw = String(d?.choices?.[0]?.message?.content || '');
+    const parsed = JSON.parse(extractBalancedJson(raw) || '{}');
+    if (!parsed || !parsed.binding_directive) return null;
+    return {
+      turn: (reg?.turn_count || 0) + 1,
+      triggered: true,
+      category: String(parsed.category || 'normal'),
+      stage: Math.round(clampNum(parsed.stage_after, 0, 3, tension.stage)),
+      opponent_name: normTxt(parsed.opponent_name || tension.opponent_name || ''),
+      opponent_power_tier: Math.round(clampNum(parsed.opponent_power_tier, 1, 5, 2)),
+      outcome_verdict: String(parsed.outcome_verdict || 'normal_flow'),
+      fatal_for_player: Boolean(parsed.fatal_for_player),
+      binding_directive: normTxt(parsed.binding_directive).slice(0, 380),
+      createdAt: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildRefereeDepth0Block(decision, userLabel = 'Player') {
+  if (!decision || !decision.binding_directive) return '';
+  const fatalRule = decision.fatal_for_player
+    ? `FATAL OUTCOME MANDATED: ${userLabel} MUST DIE in this response from this lethal action/blow. Do NOT grant mercy, sudden rescue, dodge, or survival.`
+    : decision.stage === 2
+      ? `STAGE 2 ESCALATION MANDATED: Opponent physically blocks the path, readies/aims lethal means, and issues an unambiguous final warning (do NOT yield passively).`
+      : decision.stage === 1
+        ? `STAGE 1 SOCIAL CONSEQUENCE: Opponent gives an authentic, sharp human reaction (push away, slap, shout, recoil, call help) without instant lethal force.`
+        : '';
+  return [
+    '[BINDING SCENE REFEREE OUTCOME — OBEY WITHOUT SOFTENING OR PLOT ARMOR]',
+    `VERDICT: ${decision.outcome_verdict} (Stage ${decision.stage}/3, Opponent Tier ${decision.opponent_power_tier}/5)`,
+    fatalRule,
+    `REQUIRED PHYSICAL OUTCOME: ${decision.binding_directive}`,
+  ].filter(Boolean).join('\n');
 }
 
 async function readComfyMemStats(cfg) {
@@ -3923,6 +4579,18 @@ function shouldDrawTurnVisuals(cfg, baseReg, nextReg, delta, opts = {}) {
     }
   }
 
+  // Fatal outcome, new physical injury, or sharp tension escalation ALWAYS triggers draw
+  const nu = delta?.narrative_update;
+  if (nu && typeof nu === 'object') {
+    if (nu.player_alive === false) return { draw: true, reason: 'player_fatal_outcome' };
+    if (Array.isArray(nu.injuries_add) && nu.injuries_add.length > 0) return { draw: true, reason: 'new_injury_sustained' };
+    const prevStage = Number(baseReg?.active_tension?.stage || 0);
+    const nextStage = Number(nu.tension_stage);
+    if (Number.isFinite(nextStage) && nextStage >= 2 && nextStage !== prevStage) {
+      return { draw: true, reason: 'tension_escalation_stage_' + nextStage };
+    }
+  }
+
   // Explicit/NSFW scene or contact mode shift ALWAYS triggers draw
   const scenes = Array.isArray(delta?.scenes) ? delta.scenes : [];
   if (scenes.some((s) => s?.safety === 'nsfw' || s?.safety === 'explicit')) {
@@ -3960,7 +4628,20 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   });
   const pass2Ms = Date.now() - tPass2;
   await capsWarmPromise;
-  const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
+  const nextReg = applyPass2Delta(baseReg, delta, aiStoryText);
+  if (b.refereeDecision && typeof b.refereeDecision === 'object') {
+    nextReg.last_referee_decision = b.refereeDecision;
+    // Safety net: if referee mandated fatal_for_player and narrative explicitly depicts death, ensure alive=false is locked
+    if (
+      b.refereeDecision.fatal_for_player &&
+      nextReg.player_state?.alive !== false &&
+      /(?:kalbine\s+sapl|nefes(?:i|in)?\s+kesil|can\s+ver|yere\s+y[ıi]ğ[ıi]l[ıi]p\s+[öo]l|kan\s+g[öo]l[üu]|hayat[ıi]n[ıi]\s+kaybet|dead|killed|dies|lifeless|heart\s+pierced|bled\s+out)/i.test(aiStoryText)
+    ) {
+      nextReg.player_state.alive = false;
+      nextReg.player_state.death_reason = normTxt(b.refereeDecision.binding_directive || 'Ölümcül darbe').slice(0, 180);
+      nextReg.active_tension.stage = 3;
+    }
+  }
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
   seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
 
@@ -4007,7 +4688,11 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
     ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms, pass2Metrics })
     : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, pass2Metrics, smartSkipped, skipReason: visualGate.reason || '', vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
   if (!willDraw) lastTurnTimings = imgRes.timings;
-  const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
+  const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona, {
+    activeNpcName: b.characterCard?.name || '',
+    characterCard: b.characterCard || null,
+    userMessage: userMsgText,
+  });
   return {
     ok: true,
     imageGenerationEnabled: cfg.imageGenerationEnabled !== false,
@@ -4424,8 +5109,58 @@ const server = http.createServer(async (req, res) => {
       const reg = b.prevSnapshot && typeof b.prevSnapshot === 'object' && Object.keys(b.prevSnapshot.characters || {}).length
         ? normalizeRegistry(b.prevSnapshot, cid)
         : getOrCreateChatRegistry(db, cid);
-      const injection = buildCurrentStateInjection(reg, b.userName, b.userPersona);
-      sendJson(res, 200, { ok: true, injection, block: injection, registry: reg, snapshot: reg }); return;
+      const injection = buildCurrentStateInjection(reg, b.userName, b.userPersona, {
+        activeNpcName: b.characterCard?.name || '',
+        characterCard: b.characterCard || null,
+        userMessage: b.userMessage || '',
+      });
+      let refereeDecision = null;
+      let refereeInjection = '';
+      if (b.evaluateReferee) {
+        const gate = shouldTriggerHybridReferee(reg, b.userMessage || '', db.config);
+        if (gate.trigger) {
+          refereeDecision = await runHybridThreatReferee(db.config, reg, {
+            userMessage: b.userMessage || '',
+            userName: b.userName,
+            userPersona: b.userPersona,
+            characterCard: b.characterCard,
+            recentMessages: b.recentMessages,
+          });
+          if (refereeDecision) {
+            const userLabel = !isPlaceholderPersonaName(b.userPersona?.name)
+              ? String(b.userPersona.name).trim()
+              : (!isPlaceholderPersonaName(b.userName) ? String(b.userName).trim() : 'Player');
+            refereeInjection = buildRefereeDepth0Block(refereeDecision, userLabel);
+          }
+        }
+      }
+      sendJson(res, 200, { ok: true, injection, block: injection, refereeInjection, refereeDecision, registry: reg, snapshot: reg }); return;
+    }
+    if (reqUrl.pathname === '/v1/chat/memory-action' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const cid = String(b.chatId || 'default');
+      const reg = getOrCreateChatRegistry(db, cid);
+      const act = String(b.action || '');
+      if (act === 'revive_player') {
+        reg.player_state.alive = true;
+        reg.player_state.death_reason = '';
+        reg.active_tension = createEmptyActiveTension();
+      } else if (act === 'clear_injuries') {
+        reg.player_state.injuries = [];
+        reg.player_state.condition = '';
+      } else if (act === 'remove_injury' && b.injuryId) {
+        reg.player_state.injuries = reg.player_state.injuries.filter((i) => i.id !== b.injuryId);
+      } else if (act === 'clear_tension') {
+        reg.active_tension = createEmptyActiveTension();
+      } else if (act === 'set_power_tier') {
+        reg.player_state.power_tier = Math.round(clampNum(b.powerTier, 1, 5, 2));
+      } else if (act === 'delete_memory' && b.memoryId) {
+        reg.key_memories = reg.key_memories.filter((m) => m.id !== b.memoryId);
+      } else if (act === 'delete_witness' && b.witnessId) {
+        reg.social_ledger.witness_records = reg.social_ledger.witness_records.filter((w) => w.id !== b.witnessId);
+      }
+      saveChatState(cid, reg);
+      sendJson(res, 200, { ok: true, registry: reg }); return;
     }
     if (reqUrl.pathname === '/v1/turn/sync-history' && req.method === 'POST') {
       const b = await readJsonBody(req);

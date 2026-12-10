@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.6 — Akıllı Diyalog Görsel Kapısı, Anti-Tekrar RP Akışı, LM Studio 400 Zırhı & Otomatik NSFW LoRA Koruması
+ * v7.6.0 — Evrensel Gerçekçi RP, Hibrit Tehdit Hakemi, Tanık İtibar İzolasyonu, Sonuç Odaklı Krea 2 & Hafıza Denetleyicisi
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.6</span>
+    <span class="tag ok" id="hdrVersion">v7.6.0</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -246,7 +246,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.5.6' })),
+    api('/health').catch(() => ({ version: '7.6.0' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -462,24 +462,250 @@ function renderMemory() {
     root.innerHTML = '<div class="panel muted">Henüz aktif sohbet hafızası bulunamadı.</div>';
     return;
   }
-  const rels = Object.entries(reg.relationships || {});
-  const events = reg.events || [];
-  root.innerHTML =
+  const ps = reg.player_state || { alive: true, power_tier: 2, condition: '', injuries: [] };
+  const tension = reg.active_tension || { stage: 0 };
+  const refDec = reg.last_referee_decision || null;
+  const ledger = reg.social_ledger || { npc_attitudes: {}, witness_records: [] };
+  const npcEntries = Object.entries(ledger.npc_attitudes || {});
+  const witnesses = Array.isArray(ledger.witness_records) ? ledger.witness_records : [];
+  const memories = Array.isArray(reg.key_memories) ? reg.key_memories : [];
+  const facts = Array.isArray(reg.episode_facts) ? reg.episode_facts : [];
+  const activeInjuries = Array.isArray(ps.injuries) ? ps.injuries.filter(Boolean) : [];
+
+  const tierLabels = {
+    1: '1 · Savunmasız / Sivil',
+    2: '2 · Normal Yetenekli',
+    3: '3 · Deneyimli / Eğitimli',
+    4: '4 · Elit / Usta / Ağır Silahlı',
+    5: '5 · Efsanevi / Doğaüstü / Ağır Zırhlı',
+  };
+  const stageLabels = {
+    0: '0 · Sakin / Olağan',
+    1: '1 · Sosyal Gerilim / Sınır İhlali',
+    2: '2 · Silahlı Tehdit / Açık Son Uyarı',
+    3: '3 · Ölümcül Çatışma',
+  };
+  const visLabels = {
+    unwitnessed: 'Tanıksız (Gizli)',
+    private_target_only: 'Yalnızca Hedef Biliyor',
+    local_witnesses: 'Yerel Tanıklar',
+    authority_reported: 'Otorite / Muhafız Kaydı',
+    wide_known: 'Geniş Yayılım / Bilinen Ün',
+  };
+  const visBadgeClass = (v) => v === 'unwitnessed' ? '' : (v === 'authority_reported' || v === 'wide_known' ? 'err' : 'warn');
+  const sevBadgeClass = (s) => (s === 'critical' || s === 'severe') ? 'err' : (s === 'moderate' ? 'warn' : '');
+  const stageClass = Number(tension.stage || 0) >= 3 ? 'err' : (Number(tension.stage || 0) >= 2 ? 'warn' : (Number(tension.stage || 0) === 1 ? 'warn' : 'ok'));
+
+  const playerChar = Object.values(reg.characters || {}).find((c) => c && c.is_player);
+  const playerTitle = playerChar?.name || 'Ana Karakter';
+
+  let html =
     '<div class="panel">' +
-      '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
-        '<strong>' + esc(reg.world?.title || state.chatId) + '</strong>' +
-        '<span class="tag">Tur #' + esc(reg.turn_count || 0) + ' · ' + esc(reg.loc || 'Belirsiz') + '</span>' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:6px;">' +
+        '<div><strong>' + esc(reg.world?.title || state.chatId) + '</strong> <span class="tag">Tur #' + esc(reg.turn_count || 0) + '</span> <span class="tag">' + esc(reg.loc || 'Belirsiz Mekan') + '</span></div>' +
+        '<div class="row">' +
+          '<span class="tag ' + (ps.alive === false ? 'err' : 'ok') + '">' + (ps.alive === false ? 'ÖLÜ (Sohbet Kilitli)' : 'HAYATTA') + '</span>' +
+          '<span class="tag ' + stageClass + '">Gerilim: ' + esc(stageLabels[Number(tension.stage || 0)] || String(tension.stage || 0)) + '</span>' +
+        '</div>' +
       '</div>' +
-      '<div class="muted">' + esc(reg.world?.lore || 'Evren özeti henüz oluşmadı.') + '</div>' +
-    '</div>' +
-    '<div class="grid2">' +
-      '<div class="panel"><strong>Son Olaylar (' + events.length + ')</strong>' +
-        (events.length ? '<ul style="padding-left:18px;margin:8px 0 0;">' + events.slice(-15).reverse().map((e) => '<li style="margin-bottom:4px;">' + esc(e) + '</li>').join('') + '</ul>' : '<div class="muted" style="margin-top:6px;">Olay kaydı yok.</div>') +
-      '</div>' +
-      '<div class="panel"><strong>İlişkiler (' + rels.length + ')</strong>' +
-        (rels.length ? '<ul style="padding-left:18px;margin:8px 0 0;">' + rels.map(([k, v]) => '<li style="margin-bottom:4px;"><span class="mono">' + esc(k) + '</span>: ' + esc(v) + '</li>').join('') + '</ul>' : '<div class="muted" style="margin-top:6px;">İlişki kaydı yok.</div>') +
-      '</div>' +
+      '<div class="muted">Bu panelde tutulan yara, güç dengesi, aktif gerilim, tanık itibarı ve kilit olaylar SillyTavern sohbetinde sıfır bildirimle (yalnızca doğal anlatı içinde) işlenir.</div>' +
     '</div>';
+
+  html += '<div class="grid2">';
+
+  // 1) Ana Karakter Durumu & Yaralar
+  html += '<div class="panel">' +
+    '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+      '<strong>Ana Karakter Durumu (' + esc(playerTitle) + ')</strong>' +
+      (ps.alive === false ? '<button type="button" class="primary" id="btnMemRevive">Yeniden Canlandır</button>' : '') +
+    '</div>' +
+    (ps.alive === false
+      ? '<div class="alert" style="margin-bottom:8px;"><strong>Ölüm Kaydı:</strong> ' + esc(ps.death_reason || 'Ölümcül darbe') + '. SillyTavern sohbetinde yeni giriş kilitlidir; ölüm mesajını silerek, swipe ederek veya buradan canlandırarak geri dönebilirsiniz.</div>'
+      : '') +
+    '<div class="row" style="margin-bottom:8px;align-items:flex-end;">' +
+      '<div style="flex:1;min-width:170px;">' +
+        '<label>Güç Ölçeği (Evrensel 1–5)</label>' +
+        '<select id="selMemPowerTier">' +
+          [1, 2, 3, 4, 5].map((n) => '<option value="' + n + '"' + (Number(ps.power_tier || 2) === n ? ' selected' : '') + '>' + esc(tierLabels[n]) + '</option>').join('') +
+        '</select>' +
+      '</div>' +
+      '<button type="button" id="btnMemSetPower">Kaydet</button>' +
+    '</div>' +
+    '<div class="muted" style="margin-bottom:8px;">Genel durum: <strong style="color:var(--text);">' + esc(ps.condition || 'sağlıklı') + '</strong>' +
+      (ps.power_basis ? ' · Dayanak: ' + esc(ps.power_basis) : '') +
+    '</div>' +
+    '<div class="row" style="justify-content:space-between;margin-bottom:6px;">' +
+      '<strong style="font-size:12px;">Aktif Yaralar (' + activeInjuries.length + ')</strong>' +
+      (activeInjuries.length ? '<button type="button" class="danger" id="btnMemClearInjuries">Tümünü İyileştir</button>' : '') +
+    '</div>' +
+    (activeInjuries.length
+      ? activeInjuries.map((inj) =>
+          '<div class="outfit-row" style="margin-bottom:6px;align-items:center;justify-content:space-between;">' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div><strong>' + esc(inj.part || 'vücut') + '</strong> <span class="tag ' + sevBadgeClass(inj.severity) + '">' + esc(inj.severity || 'moderate') + '</span>' + (inj.turn_added ? ' <span class="muted" style="font-size:11px;">Tur #' + esc(inj.turn_added) + '</span>' : '') + '</div>' +
+              (inj.effect ? '<div class="muted" style="margin-top:2px;">Etki: ' + esc(inj.effect) + '</div>' : '') +
+            '</div>' +
+            '<button type="button" class="danger btnMemRemoveInjury" data-id="' + esc(inj.id) + '" title="Bu yarayı temizle">×</button>' +
+          '</div>'
+        ).join('')
+      : '<div class="muted">Aktif yara kaydı yok.</div>') +
+  '</div>';
+
+  // 2) Aktif Gerilim & Son Hibrit Hakem Kararı
+  html += '<div class="panel">' +
+    '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
+      '<strong>Aktif Gerilim &amp; Hibrit Hakem</strong>' +
+      (Number(tension.stage || 0) > 0 ? '<button type="button" id="btnMemClearTension">Gerilimi Sıfırla</button>' : '') +
+    '</div>' +
+    '<div style="margin-bottom:10px;">' +
+      '<div class="row" style="margin-bottom:4px;">' +
+        '<span class="tag ' + stageClass + '">' + esc(stageLabels[Number(tension.stage || 0)] || ('Aşama ' + tension.stage)) + '</span>' +
+        (tension.explicit_warning_given ? '<span class="tag err">Açık Son Uyarı Verildi</span>' : '') +
+      '</div>' +
+      (Number(tension.stage || 0) > 0
+        ? '<div class="muted">Karşı Taraf: <strong style="color:var(--text);">' + esc(tension.opponent_name || 'Belirsiz') + '</strong>' +
+            (tension.opponent_role ? ' (' + esc(tension.opponent_role) + ')' : '') +
+            ' · Güç: <strong>' + esc(tension.opponent_power_tier || 2) + '/5</strong>' +
+            (tension.threat_weapon_or_means ? ' · Araç/Tehdit: ' + esc(tension.threat_weapon_or_means) : '') +
+          '</div>' +
+          (tension.reason ? '<div class="muted" style="margin-top:3px;">Sebep: ' + esc(tension.reason) + '</div>' : '')
+        : '<div class="muted">Şu an aktif çatışma veya tehdit gerilimi yok (olağan diyaloglarda 0 ms hakem yükü).</div>') +
+    '</div>' +
+    '<div style="border-top:1px solid var(--border);padding-top:8px;">' +
+      '<strong style="font-size:12px;">Son Hakem Kararı (Depth 0)</strong>' +
+      (refDec
+        ? '<div class="row" style="margin:6px 0 4px;">' +
+            '<span class="tag ' + (refDec.fatal_for_player ? 'err' : (refDec.outcome_verdict === 'partial_or_blocked' || refDec.outcome_verdict === 'fails_severely' ? 'warn' : 'ok')) + '">Sonuç: ' + esc(refDec.outcome_verdict || '-') + '</span>' +
+            '<span class="tag">Aşama: ' + esc(refDec.stage ?? '-') + '/3</span>' +
+            (refDec.category ? '<span class="tag">' + esc(refDec.category) + '</span>' : '') +
+            '<span class="tag">Rakip Gücü: ' + esc(refDec.opponent_power_tier ?? '-') + '/5</span>' +
+            (refDec.fatal_for_player ? '<span class="tag err">ÖLÜMCÜL KARAR</span>' : '') +
+          '</div>' +
+          '<div class="muted" style="margin-bottom:4px;"><strong>Bağlayıcı Direktif:</strong> ' + esc(refDec.binding_directive || '-') + '</div>' +
+          (refDec.opponent_name ? '<div class="muted" style="font-size:11px;">Hedef/Rakip: ' + esc(refDec.opponent_name) + (refDec.turn ? ' · Tur #' + esc(refDec.turn) : '') + '</div>' : '')
+        : '<div class="muted" style="margin-top:4px;">Bu sohbette henüz tehdit/çatışma hakemi tetiklenmedi.</div>') +
+    '</div>' +
+  '</div>';
+
+  html += '</div>'; // end first grid2
+
+  html += '<div class="grid2">';
+
+  // 3) Tanık & İtibar Defteri + NPC Tutumları
+  html += '<div class="panel">' +
+    '<strong>Tanık &amp; Sosyal İtibar Defteri (' + witnesses.length + ')</strong>' +
+    '<div class="muted" style="margin:4px 0 8px;">Tanıksız (unwitnessed) olaylar başka NPC&#39;lere asla sızdırılmaz; yalnızca hedef veya gerçek tanıklar/otorite haberdar olur.</div>' +
+    (witnesses.length
+      ? witnesses.slice().reverse().map((w) =>
+          '<div class="outfit-row" style="margin-bottom:6px;align-items:flex-start;justify-content:space-between;">' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div class="row" style="gap:5px;margin-bottom:3px;">' +
+                '<span class="tag ' + visBadgeClass(w.visibility) + '">' + esc(visLabels[w.visibility] || w.visibility) + '</span>' +
+                (w.region_or_group ? '<span class="tag">' + esc(w.region_or_group) + '</span>' : '') +
+                '<span class="muted" style="font-size:11px;">Tur #' + esc(w.turn || 0) + (w.loc ? ' · ' + esc(w.loc) : '') + '</span>' +
+              '</div>' +
+              '<div>' + esc(w.summary || '') + '</div>' +
+              ((w.witnesses?.length || w.evidence)
+                ? '<div class="muted" style="margin-top:2px;font-size:11px;">' +
+                    (w.witnesses?.length ? 'Tanıklar: ' + esc(w.witnesses.join(', ')) : '') +
+                    (w.witnesses?.length && w.evidence ? ' · ' : '') +
+                    (w.evidence ? 'Kanıt: ' + esc(w.evidence) : '') +
+                  '</div>'
+                : '') +
+            '</div>' +
+            '<button type="button" class="danger btnMemDelWitness" data-id="' + esc(w.id) + '" title="Kaydı sil">×</button>' +
+          '</div>'
+        ).join('')
+      : '<div class="muted">Henüz tanık veya sosyal itibar kaydı yok.</div>') +
+    '<div style="border-top:1px solid var(--border);margin-top:10px;padding-top:8px;">' +
+      '<strong style="font-size:12px;">NPC Tutum &amp; Güven Kayıtları (' + npcEntries.length + ')</strong>' +
+      (npcEntries.length
+        ? '<div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">' +
+            npcEntries.map(([npcName, n]) =>
+              '<div class="outfit-row" style="padding:6px 8px;flex-direction:column;gap:2px;">' +
+                '<div class="row" style="justify-content:space-between;width:100%;">' +
+                  '<strong>' + esc(npcName) + '</strong>' +
+                  '<div class="row" style="gap:4px;">' +
+                    '<span class="tag ' + (n.stance === 'hostile' ? 'err' : (n.stance === 'wary' || n.stance === 'fearful' ? 'warn' : (n.stance === 'friendly' || n.stance === 'romantic' ? 'ok' : ''))) + '">' + esc(n.stance || 'neutral') + '</span>' +
+                    (n.last_interaction_turn ? '<span class="muted" style="font-size:11px;">Tur #' + esc(n.last_interaction_turn) + '</span>' : '') +
+                  '</div>' +
+                '</div>' +
+                (n.trust_note ? '<div class="muted" style="font-size:11px;">Güven: ' + esc(n.trust_note) + '</div>' : '') +
+                (n.grievance_or_debt ? '<div class="muted" style="font-size:11px;color:var(--warn);">Kırgınlık/Borç: ' + esc(n.grievance_or_debt) + '</div>' : '') +
+              '</div>'
+            ).join('') +
+          '</div>'
+        : '<div class="muted" style="margin-top:4px;">Henüz kaydedilmiş NPC tutumu yok.</div>') +
+    '</div>' +
+  '</div>';
+
+  // 4) Sıkıştırılmış Kilit Olay Hafızası (Düşük Token)
+  html += '<div class="panel">' +
+    '<strong>Seçici Kilit Olay Hafızası (' + memories.length + ')</strong>' +
+    '<div class="muted" style="margin:4px 0 8px;">Sıradan sohbetler atlanır; yalnızca dönüm noktaları sıkıştırılarak kaydedilir ve her tur en alakalı ~5 kayıt otomatik çağrılır.</div>' +
+    (memories.length
+      ? memories.slice().reverse().map((m) =>
+          '<div class="outfit-row" style="margin-bottom:6px;align-items:flex-start;justify-content:space-between;">' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div class="row" style="gap:5px;margin-bottom:3px;">' +
+                '<span class="tag ' + (m.importance === 'permanent' ? 'err' : (m.importance === 'major' ? 'warn' : '')) + '">' + esc(m.importance || 'notable') + '</span>' +
+                '<span class="tag ' + visBadgeClass(m.visibility) + '">' + esc(visLabels[m.visibility] || m.visibility) + '</span>' +
+                '<span class="muted" style="font-size:11px;">Tur #' + esc(m.turn || 0) + (m.loc ? ' · ' + esc(m.loc) : '') + '</span>' +
+              '</div>' +
+              '<div>' + esc(m.summary || '') + '</div>' +
+              (m.entities?.length ? '<div class="muted" style="margin-top:2px;font-size:11px;">Kişiler: ' + esc(m.entities.join(', ')) + '</div>' : '') +
+            '</div>' +
+            '<button type="button" class="danger btnMemDelKey" data-id="' + esc(m.id) + '" title="Anıyı sil">×</button>' +
+          '</div>'
+        ).join('')
+      : '<div class="muted">Henüz dönüm noktası kaydı yok.</div>') +
+    (facts.length
+      ? '<details style="margin-top:10px;"><summary>Son Sahne Akışı Notları (' + facts.length + ')</summary>' +
+          '<ul style="padding-left:18px;margin:6px 0 0;">' +
+            facts.slice(-12).reverse().map((f) => '<li style="margin-bottom:4px;" class="muted">' + esc(f) + '</li>').join('') +
+          '</ul></details>'
+      : '') +
+  '</div>';
+
+  html += '</div>'; // end second grid2
+  root.innerHTML = html;
+  bindMemoryEvents();
+}
+
+function bindMemoryEvents() {
+  const cid = state.chatId || 'default';
+  const runMemAction = async (payload, okMsg) => {
+    try {
+      await api('/v1/chat/memory-action', { method: 'POST', body: JSON.stringify({ chatId: cid, ...payload }) });
+      if (okMsg) toast(okMsg);
+      await loadAll();
+    } catch (e) {
+      toast('İşlem hatası: ' + (e.message || e), 5000);
+    }
+  };
+
+  document.getElementById('btnMemRevive')?.addEventListener('click', () =>
+    runMemAction({ action: 'revive_player' }, 'Ana karakter yeniden canlandırıldı ve ölüm kilidi açıldı.')
+  );
+  document.getElementById('btnMemClearInjuries')?.addEventListener('click', () =>
+    runMemAction({ action: 'clear_injuries' }, 'Tüm aktif yaralar temizlendi.')
+  );
+  document.getElementById('btnMemClearTension')?.addEventListener('click', () =>
+    runMemAction({ action: 'clear_tension' }, 'Aktif gerilim sıfırlandı.')
+  );
+  document.getElementById('btnMemSetPower')?.addEventListener('click', () => {
+    const tier = Number(document.getElementById('selMemPowerTier')?.value || 2);
+    runMemAction({ action: 'set_power_tier', powerTier: tier }, 'Güç seviyesi ' + tier + '/5 olarak güncellendi.');
+  });
+  document.querySelectorAll('.btnMemRemoveInjury').forEach((btn) =>
+    btn.addEventListener('click', () => runMemAction({ action: 'remove_injury', injuryId: btn.dataset.id }, 'Yara kaydı silindi.'))
+  );
+  document.querySelectorAll('.btnMemDelWitness').forEach((btn) =>
+    btn.addEventListener('click', () => runMemAction({ action: 'delete_witness', witnessId: btn.dataset.id }, 'Tanık kaydı silindi.'))
+  );
+  document.querySelectorAll('.btnMemDelKey').forEach((btn) =>
+    btn.addEventListener('click', () => runMemAction({ action: 'delete_memory', memoryId: btn.dataset.id }, 'Kilit olay anısı silindi.'))
+  );
 }
 
 function renderSettings() {
@@ -655,6 +881,7 @@ function renderSettings() {
         '</select></div>' +
       '</div>' +
       '<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgThreatReferee" type="checkbox" ' + (cfg.threatRefereeEnabled !== false ? 'checked' : '') + ' /> <span><strong>Hibrit Tehdit &amp; Gerçekçilik Hakemi (Önerilen):</strong> Normal sohbet turlarında 0 ms ek yük; yalnızca tehdit, silahlı gerilim, çatışma, sınır ihlali veya ağır yara zorlamasında kısa bir ön karar üreterek NPC pasifliğini kırar, güç dengesini ve gerçek ölümcüllüğü zorunlu kılar.</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgSmartSceneSkip" type="checkbox" ' + (cfg.smartSceneSkip !== false ? 'checked' : '') + ' /> <span><strong>Akıllı Diyalog Kapısı (Önerilen):</strong> Karakterler yalnızca konuşuyorsa ve mekan, kadro, kıyafet veya belirgin fiziksel eylem/poz değişmediyse gereksiz yeni çizim atlanır ve LLM&#39;nin VRAM KV önbelleği sıcak kalır. (İstediğinizde <span class="mono">/gorsel ciz</span> veya tek tıkla çizdirebilirsiniz.)</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgLazyBody" type="checkbox" ' + (cfg.lazyBodySheet !== false ? 'checked' : '') + ' /> <span><strong>Tembel Vücut Kartı (Önerilen):</strong> Giyinik yeni karakterlerde önce sadece kıyafet kartı üretilir; çıplak vücut kartı yalnızca soyunma veya kıyafet değişiminde üretilir (ilk tur %40–50 hızlanır).</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgTorchCompile" type="checkbox" ' + (cfg.useTorchCompile ? 'checked' : '') + ' /> <span><strong>TorchCompileModel (Opsiyonel):</strong> İlk çizimde 20–40sn derleme süresi alır, sonraki çizimlerde %10–15 ekstra hız sağlar.</span></label>' +
@@ -798,6 +1025,7 @@ function collectCurrentSubtabPatch() {
     patch.refImageDetail = document.getElementById('cfgSpeedRefDetail').value;
     patch.maxPanelsPerTurn = Number(document.getElementById('cfgMaxPanels').value);
     patch.refSheetSteps = Number(document.getElementById('cfgSpeedRefSteps').value);
+    patch.threatRefereeEnabled = document.getElementById('cfgThreatReferee')?.checked !== false;
     patch.smartSceneSkip = document.getElementById('cfgSmartSceneSkip')?.checked !== false;
     patch.lazyBodySheet = document.getElementById('cfgLazyBody').checked;
     patch.useTorchCompile = document.getElementById('cfgTorchCompile').checked;
@@ -890,17 +1118,17 @@ function bindSettingsEvents() {
   };
   document.getElementById('btnSpeedBalanced')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
-    maxPanelsPerTurn: 2, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 2, threatRefereeEnabled: true, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Dengeli · RTX 5080 (16 GB VRAM Güvenli)'));
   document.getElementById('btnSpeedMax')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
-    maxPanelsPerTurn: 1, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 1, threatRefereeEnabled: true, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Hız (6 Adım · 1 Panel)'));
   document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
-    maxPanelsPerTurn: 2, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 2, threatRefereeEnabled: true, smartSceneSkip: true, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Kalite (8 Adım · Sabit High · Lazy Vücut)'));
 

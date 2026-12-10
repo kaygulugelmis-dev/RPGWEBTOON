@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.6',
+      'Pass 2 v7.6.0',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.6 (Akilli Diyalog Kapisi + Anti-Tekrar RP + LM Studio 400 Zirhi) — Hizli Baslangic',
-      '===============================================================================================================',
+      'Webtoon RPG Orkestrator v7.6.0 (Evrensel Gercekci RP + Hibrit Hakem + Sonuc Odakli Krea 2) — Hizli Baslangic',
+      '=============================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1014,22 +1014,22 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.6) — Akilli Diyalog Gorsel Kapisi, Anti-Tekrar RP & LM Studio 400 Zirhi:',
-      '   - Karsilikli sohbet turlarinda mekan, kadro, kiyafet veya belirgin fiziksel poz degismediyse gereksiz cizim atlanir; LLM KV onbellegi sicak kalir (/gorsel ciz ile istenildiginde cizilebilir).',
-      '   - Yarim kalan LLM ciktisi ve LM Studio Pass 2 (400) hatasi giderildi: uretim bitmeden Pass 2 calismaz; model JIT yukleme, max_tokens baglam koruma ve sema geri donusu eklendi.',
-      '   - Tekrarlayan ay/isik/hancer betimlemeleri kesildi; RPG.json ornekleme ayarlari (temp 0.85, presence_penalty 0.2, min_p 0.05) ve Sidecar enjeksiyonu dogal diyalog akisina ayarlandi.',
-      '   - Tur 2+ Pass 2 karakter karti sikistirmasi ve guvenli sahnelerde NSFW LoRA otomatik kapama korumasi guclendirildi.',
+      '4) YENI (v7.6.0) — Evrensel Gercekci RP, Hibrit Tehdit Hakemi, Tanik Izolasyonu & Sonuc Odakli Krea 2:',
+      '   - Hibrit Tehdit Hakemi: Olagan diyaloglarda 0 ms ek yuk; yalnizca tehdit, silahli gerilim, sinir ihlali veya catismada Depth 0 kisa hakem karariyla NPC pasifligini kirar, guc dengesini ve gercek olumcullugu uygular.',
+      '   - Olum Sonrasi Giris Kilidi: Ana karakter gercekten oldugunde sohbette yeni giris sessizce kilitlenir; olum mesaji silinince, swipe edilince veya yeni sohbette otomatik acilir.',
+      '   - Sifir Bildirimli Diegetik Anlati & Tanik Izolasyonu: Yaralar, guc dengesi ve itibar sohbette oyun bildirimi olmadan dogal hikaye icinde islenir; taniksiz olaylar baska NPC\'lere sizmaz. Sidecar panelinden (Hafiza & Olaylar) incelenebilir.',
+      '   - Sonuc Odakli Krea 2 Gorselleri: Pass 2 artik oyuncunun engellenmis girisimini degil, yalnizca LLM\'nin yazdigi gercek hikaye sonucunu cizer.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
-      '   - Canli Vucut, Gardirop & Lore Stüdyo: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
+      '   - Canli Vucut, Gardirop, Hafiza Denetleyici & Lore Stüdyo: http://127.0.0.1:3847 veya SillyTavern icinde /vault komutu.',
       '',
     ].join('\r\n');
     entries.push({ name: 'OKU_BENI.txt', data: Buffer.from(readmeText, 'utf8') });
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.6-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.6.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1056,14 +1056,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.6';
+      let pkgVersion = '7.6.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.6
+        // default 7.6.0
       }
 
       const defaultSummary = pkgNotes
