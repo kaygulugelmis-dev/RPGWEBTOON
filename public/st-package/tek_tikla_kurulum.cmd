@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Webtoon RPG Orkestrator v7.5.4 (Hibrit Hizli Pass 2 + Krea 2 + Saf Lore) - Tek Tikla Kurulum
+title Webtoon RPG Orkestrator v7.5.5 (RTX 5080 VRAM + Krea 2 Kart Paylasimi + Etkilesimli RP) - Tek Tikla Kurulum
 
 set "SRC_DIR=%~dp0"
 if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
@@ -37,7 +37,7 @@ set "BACKUP_DIR=%ST_ROOT%\_yedek_%TS%"
 
 echo.
 echo ============================================================
-echo   Webtoon RPG Orkestrator v7.5.4 (Hibrit Hizli Pass 2 + Krea 2 + Saf Lore) - Tek Tikla Kurulum
+echo   Webtoon RPG Orkestrator v7.5.5 (RTX 5080 VRAM + Krea 2 Kart Paylasimi + Etkilesimli RP) - Tek Tikla Kurulum
 echo ============================================================
 echo Kaynak Klasor : "%SRC_DIR%"
 echo Hedef Klasor  : "%ST_ROOT%"

@@ -1,8 +1,8 @@
 {
-  "version": "7.5.4",
+  "version": "7.5.5",
   "releasedAt": "2026-12-10",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.5.4 (Hibrit Hızlı Pass 2 & Canlı Darboğaz Müfettişi): 1) Pass 2 çok katmanlı düşünme bastırma (chat_template_kwargs enable_thinking:false, reasoning_effort:none/low, /no_think) ve model bazlı sıfır-tekrar parametre önbelleği eklendi. 2) Hibrit kompakt JSON şeması ve Tur-2+ KV-önbellek uyumlu istem diyeti ile kaliteyi/3-yönlü kıyafet kuralını bozmadan çıktı/prefill yükü düşürüldü. 3) Launcher > Hata Ayıklama sekmesine canlı Pass 2 token, tok/sn, model/quant ve tek tıkla Kanıt Paketi kopyalama müfettişi eklendi."
+  "notes": "v7.5.5 (RTX 5080 VRAM & NSFW LoRA Gating, Kart Görseli Yeniden Kullanım & Etkileşimli Sahne Motoru): 1) ComfyUI --reserve-vram 1.2 ve LM Studio v1+v0 doğrulamalı boşaltma ile 11 GB Shared RAM taşması kesildi; ağır NSFW LoRA'lar (snofs_krea, ExpressiveH) 'Sadece NSFW / Açık' kapsamına alınabilir. 2) Giyinik karakterlerde gereksiz çıplak vücut kartı yeniden çizimi engellendi; karakter & oyuncu kartı görselleri sohbete başlarken sıfırdan çizilmeden doğrudan kullanılıyor. 3) [Unnamed Persona], 'short hair -> 158cm' boy hatası ve Tur-2+ Pass 2 cardCompacted kilidi giderildi. 4) Anlatıcı artık oyuncunun başlattığı fiziksel hamleleri canlı sahneleyip anında organik NPC tepkisi veriyor ve yaratıcı olay akışı sürdürüyor."
 }

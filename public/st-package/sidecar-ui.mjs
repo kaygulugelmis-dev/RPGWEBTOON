@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.4 — Hibrit Hızlı Pass 2 (Düşünme Bastırma + KV Önbellek + Kompakt Şema) & Canlı Darboğaz Profilcisi
+ * v7.5.5 — RTX 5080 VRAM & NSFW LoRA Gating, Kart Görseli Yeniden Kullanım, Etkileşimli Sahne Koreografisi & Hibrit Pass 2
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.4</span>
+    <span class="tag ok" id="hdrVersion">v7.5.5</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -707,8 +707,14 @@ function renderSettings() {
     const active = Array.isArray(cfg.activeLoras) ? cfg.activeLoras : [];
     html += '<div class="panel">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:10px;">' +
-        '<strong>Ek Stil / Karakter LoRA Yöneticisi</strong>' +
-        '<button type="button" id="btnRefreshLoras">ComfyUI LoRA Listesini Yenile</button>' +
+        '<strong>Ek Stil / Karakter / NSFW LoRA Yöneticisi</strong>' +
+        '<div class="row">' +
+          '<button type="button" class="primary" id="btnOptimizeLorasVram" title="snofs / ExpressiveH gibi ağır NSFW LoRA&#39;ları yalnızca açık sahnelere sınırlar ve gereksiz VRAM taşmasını önler">RTX 5080 LoRA VRAM Optimize Et</button>' +
+          '<button type="button" id="btnRefreshLoras">ComfyUI LoRA Listesini Yenile</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="alert info" style="margin-bottom:10px;">' +
+        '<strong>VRAM İpucu (RTX 5080 · 16 GB):</strong> <span class="mono">snofs_krea</span> ve <span class="mono">ExpressiveH</span> gibi yüksek boyutlu NSFW LoRA&#39;ları <strong>&quot;Sadece NSFW / Açık&quot;</strong> olarak işaretleyin. Böylece normal giyinik sahnelerde ve portre kartlarında VRAM&#39;e hiç yüklenmez, yalnızca çıplaklık/NSFW sahnelerinde otomatik devreye girer.' +
       '</div>' +
       '<div class="row" style="margin-bottom:10px;">' +
         '<select id="selAddLora" style="flex:1;min-width:220px;">' +
@@ -720,9 +726,16 @@ function renderSettings() {
         '<div class="outfit-row" style="margin-bottom:6px;align-items:center;flex-wrap:wrap;">' +
           '<input type="checkbox" class="loraEn" data-idx="' + idx + '" ' + (l.enabled !== false ? 'checked' : '') + ' />' +
           '<strong class="mono" style="flex:1;min-width:160px;">' + esc(l.name) + '</strong>' +
+          '<label style="margin:0;">Kapsam <select class="loraApply" data-idx="' + idx + '" style="width:142px;">' +
+            [
+              ['all', 'Tümü (Sahne+Kart)'],
+              ['scenes_only', 'Sadece Sahneler'],
+              ['nsfw_only', 'Sadece NSFW / Açık'],
+            ].map(([v, lbl]) => '<option value="' + v + '"' + ((l.applyTo || 'all') === v ? ' selected' : '') + '>' + lbl + '</option>').join('') +
+          '</select></label>' +
           '<label style="margin:0;">Model <input type="number" step="0.05" min="-2" max="2" class="loraSm" data-idx="' + idx + '" value="' + esc(l.strengthModel ?? 0.7) + '" style="width:68px;" /></label>' +
           '<label style="margin:0;">CLIP <input type="number" step="0.05" min="-2" max="2" class="loraSc" data-idx="' + idx + '" value="' + esc(l.strengthClip ?? 0.7) + '" style="width:68px;" /></label>' +
-          '<input type="text" class="loraTw" data-idx="' + idx + '" value="' + esc(l.triggerWords || '') + '" placeholder="Tetikleyici kelime..." style="width:160px;" />' +
+          '<input type="text" class="loraTw" data-idx="' + idx + '" value="' + esc(l.triggerWords || '') + '" placeholder="Tetikleyici kelime..." style="width:155px;" />' +
           '<button type="button" class="danger btnDelLora" data-idx="' + idx + '">Sil</button>' +
         '</div>'
       ).join('') : '<div class="muted">Aktif ek LoRA yok. (Not: Krea 2 Reference LoRA yukarıdaki Motor sekmesinden ayrı yönetilir.)</div>') +
@@ -794,13 +807,17 @@ function collectCurrentSubtabPatch() {
     patch.stylePrefix = document.getElementById('cfgStylePrefix').value;
     patch.negativePrompt = document.getElementById('cfgNegPrompt').value;
   } else if (state.settingsSubtab === 'loras') {
-    const list = (state.config.activeLoras || []).map((l, idx) => ({
-      ...l,
-      enabled: document.querySelector('.loraEn[data-idx="' + idx + '"]')?.checked ?? true,
-      strengthModel: Number(document.querySelector('.loraSm[data-idx="' + idx + '"]')?.value ?? 0.7),
-      strengthClip: Number(document.querySelector('.loraSc[data-idx="' + idx + '"]')?.value ?? 0.7),
-      triggerWords: document.querySelector('.loraTw[data-idx="' + idx + '"]')?.value.trim() || '',
-    }));
+    const list = (state.config.activeLoras || []).map((l, idx) => {
+      const rawApply = document.querySelector('.loraApply[data-idx="' + idx + '"]')?.value || l.applyTo || 'all';
+      return {
+        ...l,
+        enabled: document.querySelector('.loraEn[data-idx="' + idx + '"]')?.checked ?? true,
+        applyTo: rawApply === 'scenes_only' || rawApply === 'nsfw_only' ? rawApply : 'all',
+        strengthModel: Number(document.querySelector('.loraSm[data-idx="' + idx + '"]')?.value ?? 0.7),
+        strengthClip: Number(document.querySelector('.loraSc[data-idx="' + idx + '"]')?.value ?? 0.7),
+        triggerWords: document.querySelector('.loraTw[data-idx="' + idx + '"]')?.value.trim() || '',
+      };
+    });
     patch.activeLoras = list;
   } else if (state.settingsSubtab === 'qc') {
     patch.qcEnabled = document.getElementById('cfgQcEnabled').checked;
@@ -878,9 +895,9 @@ function bindSettingsEvents() {
   }, 'Maksimum Hız (6 Adım · 1 Panel)'));
   document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
-    maxPanelsPerTurn: 2, lazyBodySheet: false, useTorchCompile: false, useFirstBlockCache: false,
+    maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
     vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
-  }, 'Maksimum Kalite (8 Adım · Sabit High)'));
+  }, 'Maksimum Kalite (8 Adım · Sabit High · Lazy Vücut)'));
 
   document.querySelectorAll('.btnApplyPreset').forEach((btn) => btn.addEventListener('click', () => {
     const all = [...STYLE_PRESETS, ...(state.config.customStylePresets || [])];
@@ -890,6 +907,38 @@ function bindSettingsEvents() {
     document.getElementById('cfgNegPrompt').value = p.negative || p.negativePrompt || '';
     toast('Stil preseti uygulandı: ' + (p.name || p.label || p.id));
   }));
+
+  document.getElementById('btnOptimizeLorasVram')?.addEventListener('click', async () => {
+    const current = collectCurrentSubtabPatch().activeLoras || state.config.activeLoras || [];
+    if (!current.length) { toast('Optimize edilecek ek LoRA yok.'); return; }
+    let changed = 0;
+    const optimized = current.map((l) => {
+      const n = String(l.name || '').toLowerCase();
+      const next = { ...l };
+      if (/snofs|nsfw|explicit|nudity|nude|hentai|sex|uncensor/i.test(n)) {
+        if (next.applyTo !== 'nsfw_only') { next.applyTo = 'nsfw_only'; changed++; }
+        if (Number(next.strengthClip) > 0.5) { next.strengthClip = 0.5; changed++; }
+      } else if (/expressiveh|shadow.*expressive/i.test(n)) {
+        if (next.applyTo !== 'nsfw_only') { next.applyTo = 'nsfw_only'; changed++; }
+        if (Number(next.strengthClip) !== 0) { next.strengthClip = 0; changed++; }
+      } else if (/refusal|abliterat/i.test(n)) {
+        if (next.applyTo !== 'all') { next.applyTo = 'all'; changed++; }
+        if (Number(next.strengthClip) !== 0) { next.strengthClip = 0; changed++; }
+      }
+      return next;
+    });
+    state.config = { ...state.config, activeLoras: optimized };
+    renderSettings();
+    try {
+      const saved = await api('/v1/config', { method: 'PUT', body: JSON.stringify({ activeLoras: optimized }) });
+      state.config = saved.config || state.config;
+      toast(changed > 0
+        ? 'RTX 5080 VRAM LoRA optimizasyonu kaydedildi (' + changed + ' ayar güncellendi — NSFW LoRA\\\'lar artık sadece açık sahnelerde yüklenir).'
+        : 'LoRA ayarlarınız zaten RTX 5080 VRAM için optimize durumda.');
+    } catch (e) {
+      toast('Kaydetme hatası: ' + (e.message || e), true);
+    }
+  });
 
   document.getElementById('btnRefreshLoras')?.addEventListener('click', async () => {
     const r = await api('/v1/loras?refresh=1');
@@ -903,7 +952,16 @@ function bindSettingsEvents() {
     if (!name) return;
     const list = Array.isArray(state.config.activeLoras) ? [...state.config.activeLoras] : [];
     if (!list.some((x) => x.name === name)) {
-      list.push({ id: 'lora_' + Date.now(), name, enabled: true, strengthModel: 0.7, strengthClip: 0.7, triggerWords: '', applyTo: 'all' });
+      const isNsfwLora = /snofs|expressiveh|nsfw|explicit|nudity|nude|hentai|sex/i.test(name);
+      list.push({
+        id: 'lora_' + Date.now(),
+        name,
+        enabled: true,
+        strengthModel: 0.7,
+        strengthClip: /expressiveh|refusal/i.test(name) ? 0 : (isNsfwLora ? 0.5 : 0.7),
+        triggerWords: '',
+        applyTo: isNsfwLora ? 'nsfw_only' : 'all',
+      });
       state.config.activeLoras = list;
       renderSettings();
     }

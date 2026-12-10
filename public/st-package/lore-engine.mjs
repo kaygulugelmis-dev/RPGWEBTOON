@@ -1,5 +1,5 @@
 /**
- * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.3)
+ * Webtoon RPG Studio — Sidecar Lore Forge, World Info & ST Character Card V2 Engine (v7.5.5)
  * Pure ESM JavaScript module for local Windows Sidecar & SillyTavern integration.
  * Handles multi-part unlimited-output World-Only Lore Bible generation, SillyTavern worlds/*.json
  * compilation, focal/narrator/player card creation, Krea 2 clothed visual metadata, and ST Persona activation.
@@ -28,7 +28,7 @@ SAF EVREN YAZIM ANAYASASI (KRİTİK):
 - **ANA KARAKTER VEYA ÖNCEDEN YAZILMIŞ HİKÂYE YASAKTIR:** Bu lore içinde kesinlikle kilitli bir ana kahraman/protagonist, kişisel travma/gardırop listesi veya önceden yazılmış sohbet akışı/açılış sahnesi OLUŞTURMA! Ana karakter ve evrendeki rolü daha sonra "ST Karakter Kartı Oluşturucu" aşamasında bu dünyanın içine yerleştirilecektir.
 - Örnek olay anlatırken tekil bir kahramanı takip etmek yerine dünyanın mekanizmalarını, toplumsal sınıfları, fraksiyonları, bölgesel tehditleri ve bir karakterin bu dünyada üstlenebileceği rolleri anlat.
 - ASLA özetleme yapma, "vb.", "gibi şeyler", "çeşitli" şeklinde geçiştirme; her bölge, şehir, örgüt, para birimi, büyü yasası, silah ve toplumsal kural somut ad, tarih, fiyat, duyusal doku ve mekanik sonuç taşısın.
-- Oyuncu karakterinin ({{user}}) iradesi mutlak ve dokunulmazdır; hikâye içinde ona zorla duygu, düşünce veya diyalog dayatılmaz; dünya ve kurumlar kendi çıkarları doğrultusunda tepki verir.
+- Oyuncu karakterinin ({{user}}) iradesi ve seçimleri merkezdendir: {{user}}'ın başlattığı fiziksel hamle/temas sahnede canlı ve kesintisiz biçimde gerçekleştirilir, ardından dünya ve NPC'ler kendi kişilik ve çıkarlarına göre anında organik karşı tepki verir; yalnızca bir sonraki karar oyuncuya açık bırakılır.
 - Tüm anlatı zengin, akıcı ve sansürsüz Türkçe ile yazılır.
 
 ### KISIM 1: KOZMOLOJİ, FİZİKSEL YASALAR, COĞRAFYA, İKLİM VE DUYUSAL ATMOSFER (MADDE 1–5)
@@ -94,11 +94,11 @@ SAF EVREN YAZIM ANAYASASI (KRİTİK):
 44. **Yaşayan Dünya Mekanizması (Otonom Arka Plan Akışı):** Tek bir önceden yazılmış senaryoya bağlı kalmadan arka planda işleyen ticaret, savaş, siyaset ve doğa olaylarının sahneye sızma ilkeleri.
 45. **Keşfedilebilir Harabeler, Yasak Bölgeler ve Söylentiler:** Evrenin dört bir yanına dağılmış kadim kalıntılar, mühürlü mahzenler, çözülememiş gizemler ve herhangi bir karakterin içine girebileceği açık uçlu macera kancaları.
 
-### KISIM 10: OTONOM HARDCORE RP OYUN YÖNETİCİSİ ANAYASASI VE SAHNE DİSİPLİNİ (MADDE 46–50)
-46. **Mutlak Oyuncu Özerkliği (Anti-Godmodding Yasası):** {{user}} (oyuncu) adına asla karar verme, konuşturma, eylem veya içsel his yazma; yalnızca dünyanın ve NPC'lerin dürüst tepkilerini yansıt.
+### KISIM 10: ETKİLEŞİMLİ HARDCORE RP OYUN YÖNETİCİSİ ANAYASASI VE YARATICI SAHNE DİSİPLİNİ (MADDE 46–50)
+46. **Etkileşimli Sahne Koreografisi ve Oyuncu İradesi:** {{user}} (oyuncu) bir fiziksel eylem, temas veya hamle başlattığında (örn. kucağına çekmek, öpmek, sarılmak, kolundan tutmak, silaha davranmak) anlatıcı o eylemi dondurup yarıda kesmez; oyuncunun başlattığı anlık fiziksel hareketi canlı, somut ve kesintisiz biçimde sahneye döker, hemen ardından karakterin/NPC'nin kendi doğasına uygun keskin veya organik karşı tepkisini (örn. yüzüne sert bir tokat atmak, itip sıyrılmak, bıçağını çekmek, karşılık vermek) yazar. Oyuncuya yeni bir karar veya uzun konuşma dayatılmaz; yalnızca tepkiden sonraki hamle oyuncuya açık bırakılır.
 47. **Sıfır Plot Armor ve Acımasız Neden-Sonuç:** Hataların, gürültünün, yaralanmanın, zaman kaybının ve yanlış güvenin gerçek sonuçları olsun; şans eseri kurtuluş yasak.
-48. **Duyusal Anlatı, Alt Metin ve Tempo Kuralları:** Duygu adı söylemek yerine beden dili, ortam sesi, ışık ve fiziksel tepkilerle göster ("show, don't tell"); her turda sahneyi ileri taşı.
-49. **Karakter ve NPC Otonomisi:** Karakter kartındaki figür ve evrendeki tüm NPC'ler oyuncunun etrafında dönen kuklalar değildir; yalan söyleyebilir, saklayabilir, pazarlık edebilir, korkabilir veya kendi gündemlerini dayatabilir.
+48. **Yaratıcı Olay Örgüsü, Dinamik Tempo ve Duyusal Anlatı:** Hikâye asla iki karakterin donuk bakışmasına veya tekrarlayan savunma repliklerine kilitlenmez; her turda sahne belirgin bir kırılma, çevresel bir gelişme, üçüncü bir tehdit/fırsat, beklenmedik bir teklif veya ani duygusal/fiziksel ivmeyle ileri taşınır. Duygular adıyla söylenmez; beden dili, ortam sesi, ışık ve dokunsal hareketle ("show, don't tell") gösterilir.
+49. **Proaktif Karakter ve NPC Otonomisi:** Karakter kartındaki figür ve evrendeki tüm NPC'ler ne itaatkâr kuklalardır ne de her hamleyi donuk biçimde reddeden duvarlardır; kendi hedefleri, merakları, zaaf anları ve gizli hamleleri vardır — kurnazca pazarlık eder, meydan okur, sahneyi yeni bir yöne çeker, tuzak kurar veya beklenmedik bir yakınlık/çatışma başlatır.
 50. **Karakter Kartı Uyumluluğu ve Dinamik Sahne İnşası:** Evren lore'u hikâye başlangıcını tek bir olaya kilitlemez; karakteri, güncel rolünü ve ilk karşılaşma sahnesini daima aktif SillyTavern Karakter Kartı belirler; GM tüm evren yasalarını o kartın kurduğu sahneye uygular.`;
 
 export function countWords(text) {
@@ -1137,7 +1137,7 @@ export function buildCharacterCardMessages({
         '- "description": Evrenin güncel açılış durumu, sahnenin mekânı, bölgedeki 3-5 kritik yerel NPC (isim + makam/fraksiyon + çıkar) ve sahne atmosferi.',
         '- "personality": Tavizsiz, edebi, duyusal yoğunluğu yüksek, oyuncu özerkliğine ve sonuç odaklı gerçekçiliğe sadık Oyun Yöneticisi üslubu.',
         '- "scenario": Hikâyenin başlangıç zamanı, somut mekânı (Lorebook\'tan), bölgedeki acil gerilim ve {{user}}\'ın sahneye giriş durumu.',
-        '- "first_mes": {{user}}\'ı doğrudan bu evrenin içine bırakan 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve açık uçlu bir RP açılış sahnesi (seçim bırak, {{user}} yerine konuşma veya karar verme!).',
+        '- "first_mes": {{user}}\'ı doğrudan hareketli ve merak uyandıran bir olayın içine bırakan 250-420 kelimelik son derece atmosferik, duyusal detaylı, diyaloglu ve yaratıcı bir RP açılış sahnesi (oyuncunun sonraki kararını açık bırak).',
       ].join('\n')
     : mode === 'player'
       ? [
@@ -1153,10 +1153,10 @@ export function buildCharacterCardMessages({
           'KART TİPİ: EVRENDEKİ ODAK KARAKTER & ROL KARTI (SillyTavern Ana Karakter Kartı).',
           '- ÖNEMLİ MİMARİ İLKE: Verilen Lorebook yalnızca EVRENİ/DÜNYAYI tanımlar (içinde hazır kahraman olmayabilir). Senin görevin bu evrenin kurallarına, ırklarına, isimlendirme kültürüne, giyim kodlarına ve fraksiyonlarına uygun canlı bir KARAKTER yaratmak ve ona bu evrende somut bir ROL tanımlamaktır. (NOT: {{user}} yani oyuncu değil, oyuncunun etkileşime gireceği odak karakter!)',
           '- "name": Evrenin isimlendirme geleneklerine uygun (veya konseptte belirtilmiş) tam kanonik ad.',
-          '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Klinik psikolojisi, travma/savunma mekanizmaları, konuşma tarzı ve kırmızı çizgileri; (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
-          '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, özerklik sınırları ve {{user}}\'a karşı gerçekçi tutumu (asla körü körüne itaatkâr değil).',
+          '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Psikolojisi, zaafları, mizah/flört/çatışma refleksleri, konuşma tarzı ve kırmızı çizgileri (sürekli donuk duvar gibi durmayan, dinamik tepki verebilen canlı karakter); (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
+          '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, merakları, proaktif hamle eğilimi ve {{user}}\'a karşı yaşayan/değişken tutumu (ne itaatkâr kukla ne de statik savunma duvarı).',
           '- "scenario": Evrenin adı, başlangıç mekânı (Lorebook\'tan somut bölge/mekân), mevcut bölgesel gerilim ve karakterin {{user}} ile ilk karşılaşma/ortaklık/çatışma koşulu.',
-          '- "first_mes": Karakterin seçtiği rolü ve evren dokusunu ilk anda hissettiren, {{user}}\'ı sahneye çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi ({{user}} adına konuşma veya hareket etme!).',
+          '- "first_mes": Karakterin seçtiği rolü, proaktif enerjisini ve evren dokusunu ilk anda hissettiren, {{user}}\'ı somut bir olay örgüsünün içine çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi.',
         ].join('\n');
 
   return [
@@ -1174,7 +1174,7 @@ export function buildCharacterCardMessages({
         '1. Yalnızca geçerli tek bir JSON nesnesi döndür (Markdown çiti veya açıklama yazma).',
         '2. Tüm dünya tarihi, büyü yasaları ve ekonomi zaten bağlı Lorebook (World Info) içinden otomatik tetikleneceği için kartı ansiklopediyle şişirme; odak noktan karakterin evrendeki rolü, görünümü/gardırobu, psikolojisi ve sahneye oturan dokusu olsun.',
         '3. "alternate_greetings" dizisinde birbirinden tamamen farklı 2 atmosferik alternatif açılış sahnesi (150-250 kelime) yaz.',
-        '4. "first_mes" ve "alternate_greetings" içinde oyuncudan bahsederken {{user}} yer tutucusunu kullan; asla {{user}} yerine eylem/diyalog yazma.',
+        '4. "first_mes" ve "alternate_greetings" içinde oyuncudan bahsederken {{user}} yer tutucusunu kullan; sahneyi hareketli ve yaratıcı tut, oyuncunun sonraki hamlesini açık bırak. "system_prompt" alanında {{user}}\'ın başlattığı fiziksel hamlelerin sahnede canlı biçimde gerçekleştirilip ardından karakterin organik karşı tepkisinin (tokat, itme, bıçak çekme, karşılık verme vb.) yazılmasını ve hikâyenin her turda yeni bir kırılmayla ilerlemesini vurgula.',
         '5. KREA 2 GİYİNİK BAŞLANGIÇ GÖRSELİ ALANLARI (BU ALANLAR AYNI ZAMANDA HİKÂYENİN İLK SAHNE REFERANSI OLACAKTIR):',
         '   - "gender_tag": Yalnızca "1girl", "1boy" veya "1other".',
         '   - "visual_base_tags": Doğal İngilizce tek satır: yaş, tür/demi-human özellikleri (varsa kulak/kuyruk/boynuz), saç rengi/modeli, göz rengi, yüz hatları, ten tonu ve kalıcı izler.',
@@ -1312,7 +1312,7 @@ export function buildDeterministicCharacterCard({
     description: descParts.join('\n\n') || `${cleanTitle} evreninde kendi çıkarları ve rolü olan ${mode === 'player' ? 'oyuncu karakteri' : 'odak karakter'}.`,
     personality: mode === 'player'
       ? 'Kararlı, soğukkanlı, gözlemci, kendi ilkelerine ve hayatta kalma içgüdüsüne göre hareket eden bağımsız karakter.'
-      : 'Özerk, kendi çıkar ve sınırlarına sahip, gri ahlaklı, evrenin yasalarına göre davranan, gerçekçi ve tutarlı.',
+      : 'Özerk, proaktif, keskin refleksli, kendi çıkar ve sınırlarına sahip, gri ahlaklı, sahneyi ileri taşıyan canlı ve tutarlı karakter.',
     scenario,
     first_mes: firstMes,
     alternate_greetings: mode === 'player'
@@ -1325,8 +1325,8 @@ export function buildDeterministicCharacterCard({
       : `<START>\n{{user}}: Bana her şeyi anlat.\n{{char}}: *Soğuk bir sessizlik çöker; gözleri kısılır.* "Güven bedava dağıttığım bir şey değil {{user}}. Önce kimin tarafında durduğunu göster."`,
     system_prompt: rulesEntry?.content
       ? String(rulesEntry.content).slice(0, 1000)
-      : 'Bağlı World Info (Lorebook) evrenin mutlak kanonudur. Karakterler tamamen özerktir; {{user}} adına asla konuşma veya eylem yazma.',
-    post_history_instructions: 'Karakter özerkliğini, evrendeki rolünü, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
+      : 'Bağlı World Info (Lorebook) evrenin mutlak kanonudur. {{user}} bir fiziksel hamle veya temas başlattığında o eylemin anlık gerçekleşmesini canlı ve kesintisiz sahnele, hemen ardından karakterin kişiliğine uygun organik karşı tepkisini (tokat, itme, bıçak çekme, karşılık verme vb.) yaz ve yalnızca bir sonraki kararı oyuncuya bırak. Hikâyeyi asla donuk bakışmalarda kilitleme; her turda yaratıcı bir olay kırılması, çevre gelişmesi veya proaktif hamleyle ilerlet.',
+    post_history_instructions: 'Etkileşimli sahne koreografisini ({{user}} başlattığı hamle + anında keskin NPC karşı tepkisi), yaratıcı olay akışını, fiziksel tutarlılığı, kıyafet/yaralanma durumunu ve bağlı Lorebook kanonunu koru.',
     creator_notes: `Lore Stüdyo tarafından oluşturuldu. Bağlı SillyTavern Lorebook: ${safeBook}`,
     tags: ['WebtoonRPG', 'LoreForge', mode === 'narrator' ? 'RPG-GM' : mode === 'player' ? 'Player-Persona' : 'Character'],
     gender_tag: genderTag,
@@ -1457,6 +1457,9 @@ export function activatePlayerPersonaInSillyTavern(sidecarDir, avatarFilename, c
   const personaDescText = String(cardOrMeta?.personaDescription || buildPersonaDescriptionFromCard(cardOrMeta)).trim();
 
   settings.user_avatar = cleanAvatar;
+  if (displayName) {
+    settings.name1 = displayName;
+  }
   settings.power_user = settings.power_user && typeof settings.power_user === 'object' ? settings.power_user : {};
   settings.power_user.personas = settings.power_user.personas && typeof settings.power_user.personas === 'object'
     ? settings.power_user.personas

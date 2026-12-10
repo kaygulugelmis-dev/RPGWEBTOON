@@ -50,7 +50,7 @@ function getSidecarUrl() {
 const inFlightMessages = new Set();
 const activeJobWatchers = new Map();
 const appliedJobIds = new Set();
-let sidecarVersion = '7.5.4';
+let sidecarVersion = '7.5.5';
 let sidecarReachable = false;
 let sidecarConnectWarned = false;
 let contextSyncSeq = 0;
@@ -216,6 +216,14 @@ function getChatId(ctx) {
   return String(ctx?.chatId || ctx?.getCurrentChatId?.() || ctx?.name2 || 'default_chat');
 }
 
+function isPlaceholderPersonaName(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return true;
+  if (/^\[?\s*(unnamed|unknown|default)?\s*persona\s*\]?$/i.test(s)) return true;
+  if (/^\[?\s*(unnamed|unknown|user|player|oyuncu|anon|anonymous|guest|default|none|null|undefined)\s*\]?$/i.test(s)) return true;
+  return false;
+}
+
 function getCharacterCardContext(ctx) {
   try {
     const chid = ctx?.characterId;
@@ -223,6 +231,7 @@ function getCharacterCardContext(ctx) {
     if (!ch && !ctx?.name2) return null;
     return {
       name: ch?.name || ctx?.name2 || '',
+      avatar: ch?.avatar || '',
       description: ch?.description || ch?.data?.description || '',
       personality: ch?.personality || ch?.data?.personality || '',
       scenario: ch?.scenario || ch?.data?.scenario || '',
@@ -250,19 +259,23 @@ function getUserPersonaContext(ctx) {
     const storedForge =
       (defaultPersonaKey && ctx?.extensionSettings?.[EXT_ID]?.playerPersonas?.[defaultPersonaKey]) ||
       null;
-    const displayName =
-      (defaultPersonaKey && pus.personas && typeof pus.personas[defaultPersonaKey] === 'string' && pus.personas[defaultPersonaKey]) ||
-      ctx?.name1 ||
-      pus?.persona_name ||
-      'Player';
+    const avatarStem = defaultPersonaKey ? String(defaultPersonaKey).replace(/\.png$/i, '').replace(/[_-]+/g, ' ').trim() : '';
+    const candidates = [
+      defaultPersonaKey && pus.personas && typeof pus.personas[defaultPersonaKey] === 'string' ? pus.personas[defaultPersonaKey] : '',
+      ctx?.name1 || '',
+      pus?.persona_name || '',
+      avatarStem,
+    ];
+    const displayName = candidates.find((c) => !isPlaceholderPersonaName(c)) || 'Player';
     return {
-      name: String(displayName || 'Player').trim(),
+      name: String(displayName).trim(),
       avatarFilename: String(defaultPersonaKey || ''),
       description: typeof rawDesc === 'string' ? rawDesc.trim() : '',
       forgeMeta: storedForge,
     };
   } catch {
-    return { name: ctx?.name1 || 'Player', description: '', forgeMeta: null };
+    const fallbackName = !isPlaceholderPersonaName(ctx?.name1) ? String(ctx.name1).trim() : 'Player';
+    return { name: fallbackName, avatarFilename: String(ctx?.user_avatar || ''), description: '', forgeMeta: null };
   }
 }
 
@@ -717,8 +730,8 @@ async function syncContextInjection(opts = {}) {
   const prevSnap = getPreviousSnapshot(ctx.chat, endIdx, {
     allowMetadataFallback: !hasExplicitBound,
   });
-  const userName = ctx.name1 || 'Player';
   const userPersona = getUserPersonaContext(ctx);
+  const userName = !isPlaceholderPersonaName(ctx.name1) ? String(ctx.name1).trim() : (userPersona?.name || 'Player');
 
   const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}`;
   const now = Date.now();
@@ -988,6 +1001,11 @@ async function processAssistantMessageAt(messageId) {
       showStatusBadge(`Sidecar v${sidecarVersion}: Sahne & Gardırop durumu analiz ediliyor...`, { source: 'job' });
     }
 
+    const resolvedUserPersona = getUserPersonaContext(ctx);
+    const resolvedUserName = !isPlaceholderPersonaName(ctx.name1)
+      ? String(ctx.name1).trim()
+      : (resolvedUserPersona?.name || 'Player');
+
     const submitRes = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -999,9 +1017,9 @@ async function processAssistantMessageAt(messageId) {
         prevSnapshot,
         userMessage,
         assistantMessage: msg.mes,
-        userName: ctx.name1 || 'Player',
+        userName: resolvedUserName,
         characterCard: getCharacterCardContext(ctx),
-        userPersona: getUserPersonaContext(ctx)
+        userPersona: resolvedUserPersona
       })
     }, 8000);
 
@@ -1461,8 +1479,69 @@ async function checkSidecarLoreActivation(initial = false) {
     if (!res.ok) return;
     const meta = await res.json();
     const rev = Number(meta?.activationRev || 0);
+    const applyActivePlayerToStContext = (playerMeta) => {
+      if (!playerMeta || !playerMeta.avatarFilename) return false;
+      try {
+        const ctx = getContextSafe();
+        if (!ctx) return false;
+        const avatar = String(playerMeta.avatarFilename);
+        const fallbackStem = avatar.replace(/\.png$/i, '').replace(/[_-]+/g, ' ').trim();
+        const playerName = !isPlaceholderPersonaName(playerMeta.name)
+          ? String(playerMeta.name).trim()
+          : (!isPlaceholderPersonaName(fallbackStem) ? fallbackStem : '');
+        if (!playerName) return false;
+        const personaDesc = String(playerMeta.personaDescription || '').trim();
+        const linkedWorld = String(playerMeta.linkedWorld || '').trim();
+
+        ctx.user_avatar = avatar;
+        ctx.name1 = playerName;
+        if (ctx.powerUserSettings && typeof ctx.powerUserSettings === 'object') {
+          ctx.powerUserSettings.default_persona = avatar;
+          ctx.powerUserSettings.personas = ctx.powerUserSettings.personas || {};
+          ctx.powerUserSettings.personas[avatar] = playerName;
+          ctx.powerUserSettings.persona_descriptions = ctx.powerUserSettings.persona_descriptions || {};
+          ctx.powerUserSettings.persona_descriptions[avatar] = {
+            ...(ctx.powerUserSettings.persona_descriptions[avatar] || {}),
+            description: personaDesc || ctx.powerUserSettings.persona_descriptions[avatar]?.description || '',
+            position: 0,
+            depth: 2,
+            role: 0,
+            lorebook: linkedWorld || ctx.powerUserSettings.persona_descriptions[avatar]?.lorebook || '',
+          };
+          if (personaDesc) ctx.powerUserSettings.persona_description = personaDesc;
+          if (linkedWorld) ctx.powerUserSettings.persona_description_lorebook = linkedWorld;
+        }
+        if (ctx.extensionSettings && playerMeta.forgeMeta) {
+          ctx.extensionSettings[EXT_ID] = ctx.extensionSettings[EXT_ID] || {};
+          ctx.extensionSettings[EXT_ID].playerPersonas = ctx.extensionSettings[EXT_ID].playerPersonas || {};
+          ctx.extensionSettings[EXT_ID].playerPersonas[avatar] = playerMeta.forgeMeta;
+        }
+        const nameInput = document.getElementById('your_name');
+        if (nameInput && isPlaceholderPersonaName(nameInput.value)) {
+          nameInput.value = playerName;
+        }
+        if (typeof ctx.saveSettingsDebounced === 'function') {
+          ctx.saveSettingsDebounced();
+        }
+        lastSyncedContextKey = '';
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     if (lastKnownLoreActivationRev === null) {
       lastKnownLoreActivationRev = rev;
+      // Silent self-heal on boot if SillyTavern fell back to "[Unnamed Persona]"
+      try {
+        const ctx = getContextSafe();
+        const bootPlayer = meta?.activePlayer || meta?.lastActivatedPlayer || null;
+        if (ctx && bootPlayer && (isPlaceholderPersonaName(ctx.name1) || (bootPlayer.avatarFilename && !ctx.user_avatar))) {
+          if (applyActivePlayerToStContext(bootPlayer)) {
+            void syncContextInjection({ force: true });
+          }
+        }
+      } catch {}
       return;
     }
     if (rev > lastKnownLoreActivationRev) {
@@ -1471,42 +1550,7 @@ async function checkSidecarLoreActivation(initial = false) {
       const createdCard = meta?.lastCreatedCard && Number(meta.lastCreatedCard.rev) === rev ? meta.lastCreatedCard : null;
 
       if (activatedPlayer && activatedPlayer.avatarFilename) {
-        try {
-          const ctx = getContextSafe();
-          if (ctx) {
-            const avatar = String(activatedPlayer.avatarFilename);
-            const playerName = String(activatedPlayer.name || avatar.replace(/\.png$/i, '')).trim();
-            const personaDesc = String(activatedPlayer.personaDescription || '').trim();
-            const linkedWorld = String(activatedPlayer.linkedWorld || '').trim();
-
-            ctx.user_avatar = avatar;
-            ctx.name1 = playerName;
-            if (ctx.powerUserSettings && typeof ctx.powerUserSettings === 'object') {
-              ctx.powerUserSettings.default_persona = avatar;
-              ctx.powerUserSettings.personas = ctx.powerUserSettings.personas || {};
-              ctx.powerUserSettings.personas[avatar] = playerName;
-              ctx.powerUserSettings.persona_descriptions = ctx.powerUserSettings.persona_descriptions || {};
-              ctx.powerUserSettings.persona_descriptions[avatar] = {
-                description: personaDesc,
-                position: 0,
-                depth: 2,
-                role: 0,
-                lorebook: linkedWorld,
-              };
-              ctx.powerUserSettings.persona_description = personaDesc;
-              ctx.powerUserSettings.persona_description_lorebook = linkedWorld;
-            }
-            if (ctx.extensionSettings && activatedPlayer.forgeMeta) {
-              ctx.extensionSettings[EXT_ID] = ctx.extensionSettings[EXT_ID] || {};
-              ctx.extensionSettings[EXT_ID].playerPersonas = ctx.extensionSettings[EXT_ID].playerPersonas || {};
-              ctx.extensionSettings[EXT_ID].playerPersonas[avatar] = activatedPlayer.forgeMeta;
-            }
-            if (typeof ctx.saveSettingsDebounced === 'function') {
-              ctx.saveSettingsDebounced();
-            }
-            lastSyncedContextKey = '';
-          }
-        } catch {}
+        applyActivePlayerToStContext(activatedPlayer);
 
         showLoreReloadBanner(
           activatedPlayer.name,

@@ -44,7 +44,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.5.4',
+      version: '7.5.5',
       releasedAt: '2026-12-10',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -537,6 +537,14 @@ async function optimizeComfyLaunchScript(cfg) {
       next = next.replace(/\s*--cache-lru(?:\s+\d+)?\b/gi, '');
       removedFlags.push('--cache-lru');
     }
+    // v7.5.5: Upgrade overly high --reserve-vram 3.5 (which starved 16GB RTX 5080 and caused Shared GPU Memory spillover) to 1.2
+    if (/--reserve-vram(?:\s+|=)(?:3(?:\.\d+)?|4(?:\.\d+)?|5(?:\.\d+)?)\b/i.test(next)) {
+      next = next.replace(/--reserve-vram(?:\s+|=)(?:3(?:\.\d+)?|4(?:\.\d+)?|5(?:\.\d+)?)\b/gi, '--reserve-vram 1.2');
+      addedFlags.push('--reserve-vram 1.2');
+    } else if (!/--(reserve-vram|lowvram|novram)\b/i.test(next)) {
+      next += ' --reserve-vram 1.2';
+      addedFlags.push('--reserve-vram 1.2');
+    }
     if (!/--fast\b/i.test(next)) {
       next += ' --fast fp16_accumulation';
       addedFlags.push('--fast fp16_accumulation');
@@ -1021,8 +1029,8 @@ function parseComfyBatLaunch(batText, scriptDir, comfyDir) {
       postArgs.push('--enable-cors-header', '*');
     }
     if (!postArgs.some((a) => /^--(reserve-vram|lowvram|novram)(?:=|$)/i.test(a))) {
-      // Reserve 3.5 GB VRAM headroom so 16GB GPUs smoothly offload qwen3vl_4b bf16 text encoder before loading the krea2_turbo_fp8_scaled UNet.
-      postArgs.push('--reserve-vram', '3.5');
+      // v7.5.5: Reserve 1.2 GB VRAM headroom (not 3.5 GB!) so 16GB RTX 5080 keeps the ~12GB Krea 2 UNet inside Dedicated GDDR7 VRAM instead of spilling into Shared GPU Memory.
+      postArgs.push('--reserve-vram', '1.2');
     }
 
     const portableRoot = path.basename(path.dirname(mainPy)).toLowerCase() === 'comfyui'
@@ -1123,7 +1131,7 @@ async function startService(id) {
       const hasReserveFlag = /--(reserve-vram|lowvram)/i.test(batText);
       const extraFlags = [
         !hasCorsFlag ? '--enable-cors-header "*"' : '',
-        !hasReserveFlag ? '--reserve-vram 3.5' : '',
+        !hasReserveFlag ? '--reserve-vram 1.2' : '',
       ].filter(Boolean).join(' ');
       const rawCmd = extraFlags
         ? `"call "${scriptFull}" ${extraFlags}"`
@@ -1139,8 +1147,8 @@ async function startService(id) {
     } else if (/\.py$/i.test(scriptFull)) {
       const pyWin = path.join(comfyCwd, 'python_embeded', 'python.exe');
       const pyCmd = fs.existsSync(pyWin) ? pyWin : 'python';
-      appendServiceLog('comfyui', `Python betiği başlatılıyor: "${pyCmd}" "${scriptFull}" --enable-cors-header * --reserve-vram 3.5`);
-      child = spawn(pyCmd, [scriptFull, '--enable-cors-header', '*', '--reserve-vram', '3.5'], {
+      appendServiceLog('comfyui', `Python betiği başlatılıyor: "${pyCmd}" "${scriptFull}" --enable-cors-header * --reserve-vram 1.2`);
+      child = spawn(pyCmd, [scriptFull, '--enable-cors-header', '*', '--reserve-vram', '1.2'], {
         cwd: comfyCwd,
         env: { ...process.env, PYTHONUNBUFFERED: '1' },
         windowsHide: true,

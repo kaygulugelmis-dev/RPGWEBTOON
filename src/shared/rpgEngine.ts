@@ -14,7 +14,7 @@ export interface LoraItem {
   strengthModel: number;
   strengthClip: number;
   triggerWords: string;
-  applyTo: 'all' | 'scenes_only';
+  applyTo: 'all' | 'scenes_only' | 'nsfw_only';
 }
 
 export interface EngineConfig {
@@ -374,18 +374,25 @@ export function normalizeActiveLoras(rawList: unknown): LoraItem[] {
       strengthModel: Math.round(clampNumber(item.strengthModel, -2.0, 2.0, 0.8) * 100) / 100,
       strengthClip: Math.round(clampNumber(item.strengthClip, -2.0, 2.0, 0.8) * 100) / 100,
       triggerWords: String(item.triggerWords || '').trim().slice(0, 300),
-      applyTo: item.applyTo === 'scenes_only' ? 'scenes_only' : 'all',
+      applyTo: item.applyTo === 'scenes_only' || item.applyTo === 'nsfw_only' ? item.applyTo : 'all',
     });
   }
   return out;
 }
 
-export function collectLoraTriggerString(cfg: Partial<EngineConfig>, scope: 'scene' | 'card' = 'scene'): string {
+export function collectLoraTriggerString(
+  cfg: Partial<EngineConfig>,
+  scope: 'scene' | 'card' = 'scene',
+  safetyTag: string = 'safe',
+  isBodySheet = false
+): string {
   const loras = normalizeActiveLoras(cfg?.activeLoras);
   const parts: string[] = [];
+  const isNsfwContext = isBodySheet || safetyTag === 'nsfw' || safetyTag === 'explicit';
   for (const lora of loras) {
     if (!lora.enabled) continue;
     if (scope === 'card' && lora.applyTo === 'scenes_only') continue;
+    if (lora.applyTo === 'nsfw_only' && !isNsfwContext) continue;
     const tw = normalizeTextFragment(lora.triggerWords);
     if (tw) parts.push(tw);
   }
@@ -976,7 +983,7 @@ export function buildBodySheetPrompt(
 ): CompiledScene {
   const noun = inferSubjectNoun(charObj.gender_tag, charObj.base_tags);
   const styleClean = stripTrailingPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
-  const loraTriggers = collectLoraTriggerString(cfg, 'card');
+  const loraTriggers = collectLoraTriggerString(cfg, 'card', 'explicit', true);
   const faceDesc = normalizeTextFragment(charObj.base_tags || `adult ${noun}`);
   const bodyDesc = normalizeTextFragment(charObj.body_sheet?.body_tags || faceDesc);
   const marks = (charObj.body_sheet?.permanent_marks || []).map(normalizeTextFragment).filter(Boolean);
@@ -1030,7 +1037,7 @@ export function buildOutfitSheetPrompt(
 ): CompiledScene {
   const noun = inferSubjectNoun(charObj.gender_tag, charObj.base_tags);
   const styleClean = stripTrailingPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
-  const loraTriggers = collectLoraTriggerString(cfg, 'card');
+  const loraTriggers = collectLoraTriggerString(cfg, 'card', 'safe', false);
   const faceDesc = normalizeTextFragment(charObj.base_tags || `adult ${noun}`);
   const piecesText = outfit.pieces?.length ? outfit.pieces.map(normalizeTextFragment).join(', ') : 'casual outfit';
   const cov = analyzeClothingCoverage(outfit.pieces || [], outfit.condition_tags || [], charObj.gender_tag, Boolean(outfit.partial_undressed));
@@ -1130,7 +1137,6 @@ export function compileKrea2ScenePrompt(
   uploadedRefs: Krea2RefEntry[] = []
 ): CompiledScene {
   const styleClean = stripTrailingPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
-  const loraTriggers = collectLoraTriggerString(cfg, 'scene');
   const activeNames = (scene.characters || [])
     .map((n) => Object.keys(registry.characters || {}).find((k) => k.toLowerCase() === n.toLowerCase()) || n)
     .filter((k) => Boolean(registry.characters?.[k]))
@@ -1230,6 +1236,7 @@ export function compileKrea2ScenePrompt(
   const bg = stripTrailingPunct(scene.background_details || registry.loc || 'detailed story environment');
   const lighting = stripTrailingPunct(scene.lighting_env || 'natural cinematic atmospheric lighting');
 
+  const loraTriggers = collectLoraTriggerString(cfg, 'scene', safetyTag, false);
   const prompt = [
     `${styleClean}, ${describeCameraAngleNatural(scene.shot_type, scene.camera_angle)}.`,
     countLock,
@@ -1351,9 +1358,11 @@ export function buildKrea2ApiWorkflow(
 
   // Custom User Multi-LoRA Chain (Node #100+)
   const scope = compiled.loraScope || (compiled.isBodySheet || compiled.isOutfitSheet ? 'card' : 'scene');
+  const isNsfwContext = Boolean(compiled.isBodySheet) || compiled.safetyTag === 'nsfw' || compiled.safetyTag === 'explicit';
   const activeLoras = normalizeActiveLoras(cfg.activeLoras).filter((l) => {
     if (!l.enabled) return false;
     if (scope === 'card' && l.applyTo === 'scenes_only') return false;
+    if (l.applyTo === 'nsfw_only' && !isNsfwContext) return false;
     return true;
   });
 
