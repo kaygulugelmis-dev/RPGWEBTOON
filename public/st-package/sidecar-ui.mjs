@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.5.3 — Krea 2 Giyinik Kart Referansı, Oyuncu (Persona / {{user}}) Kartı & 16 GB VRAM/RAM Korumalı Motor
+ * v7.5.4 — Hibrit Hızlı Pass 2 (Düşünme Bastırma + KV Önbellek + Kompakt Şema) & Canlı Darboğaz Profilcisi
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -69,7 +69,7 @@ export function renderSidecarHtml() {
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.5.3</span>
+    <span class="tag ok" id="hdrVersion">v7.5.4</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -619,6 +619,7 @@ function renderSettings() {
         'Referans Kartları: <strong>' + fmtS(t.assetsMs) + '</strong> (' + Number(t.assetsGenerated || 0) + ' yeni, ' + Number(t.uploadsSkipped || 0) + ' önbellek isabeti) · ' +
         'Krea 2 Çizim: <strong>' + fmtS(t.scenesMs) + '</strong> (' + Number(t.panelCount || 0) + ' panel) · ' +
         '<strong>Toplam: ' + fmtS(t.totalMs) + '</strong>' +
+        (t.pass2Metrics ? '<div class="muted" style="margin-top:4px;">Pass 2 Detayı: <span class="mono">' + esc(t.pass2Metrics.modelActual || '-') + '</span> · Prompt: <strong>' + Number(t.pass2Metrics.promptTokens || 0) + ' tok</strong> · Çıktı: <strong>' + Number(t.pass2Metrics.completionTokens || 0) + ' tok</strong>' + (Number(t.pass2Metrics.reasoningTokens || 0) > 0 ? ' (think: <strong style="color:var(--warn);">' + Number(t.pass2Metrics.reasoningTokens) + ' tok</strong>)' : ' (think: 0)') + ' · Hız: <strong>' + esc(String(t.pass2Metrics.tokensPerSecond || '-')) + ' tok/sn</strong> · Şema: <span class="mono">' + esc(t.pass2Metrics.schemaMode || '-') + '</span>' + (t.pass2Metrics.diagnosis?.label ? ' · Teşhis: <strong>' + esc(t.pass2Metrics.diagnosis.label) + '</strong>' : '') + '</div>' : '') +
         ((t.accelerations || []).length ? '<div class="muted" style="margin-top:4px;">Aktif hızlandırıcılar: <span class="mono">' + esc(t.accelerations.join(', ')) + '</span></div>' : '') +
       '</div>' : '<div class="muted" style="margin-top:8px;">Bir sahne ürettiğinizde aşama bazlı süre dökümü (Pass 2 / VRAM / Kartlar / Çizim) burada canlı görünecektir.</div>') +
     '</div>';
@@ -678,9 +679,15 @@ function renderSettings() {
           '<input id="cfgPass2Model" type="text" list="dlPass2Models" value="' + esc(cfg.pass2Model || '') + '" placeholder="Boş bırakın (model takası ve Lore KV kaybı olmaz)" />' +
           '<div class="muted" style="margin-top:3px;">Not: 16 GB tek GPU&#39;da farklı yerel model seçmek ana RP modelini ve Lore KV önbelleğini boşaltabilir; yalnızca ayrı/hafif sunucu kullanıyorsanız doldurun.</div>' +
         '</div>' +
+        '<div><label>Pass 2 JSON Şema Modu</label><select id="cfgPass2SchemaMode">' +
+          [
+            ['hybrid_compact','Hibrit Kompakt (Önerilen — Boş delta dizileri & Tur-2+ tekrarları elenir, %100 kalite)'],
+            ['strict_full','Tam Sıkı Şema (Eski davranış — Tüm 20 karakter alanını her tur zorunlu tutar)'],
+          ].map(([v, l]) => '<option value="' + v + '"' + ((cfg.pass2SchemaMode || 'hybrid_compact') === v ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></div>' +
       '</div>' +
       '<div style="margin-top:10px;">' +
-        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgPass2FastReason" type="checkbox" ' + (cfg.pass2FastReasoning !== false ? 'checked' : '') + ' /> <span><strong>Pass 2 Hızlı JSON Çıkarımı (Önerilen):</strong> Destekleyen düşünme (thinking) modellerinde yalnızca görsel JSON analizi için düşük akıl yürütme bütçesi (<span class="mono">reasoning_effort: low</span>) kullanır; ana hikaye RP modelini etkilemez.</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--text);cursor:pointer;"><input id="cfgPass2FastReason" type="checkbox" ' + (cfg.pass2FastReasoning !== false ? 'checked' : '') + ' /> <span><strong>Pass 2 Çok Katmanlı Düşünme Bastırma (Önerilen):</strong> LM Studio düşünme modellerinde (<span class="mono">Qwen3 / DeepSeek / QwQ</span>) hem şablon (<span class="mono">enable_thinking:false</span> + <span class="mono">/no_think</span>) hem <span class="mono">reasoning_effort</span> katmanını model bazında önbellekleyerek sessiz ve hızlı JSON çıkarımı yapar. Canlı token analizi için Launcher &gt; Hata Ayıklama sekmesine bakın.</span></label>' +
       '</div>' +
     '</div>';
   } else if (state.settingsSubtab === 'style') {
@@ -782,6 +789,7 @@ function collectCurrentSubtabPatch() {
     patch.vramStrategy = document.getElementById('cfgVramStrategy').value;
     patch.pass2Model = document.getElementById('cfgPass2Model').value.trim();
     patch.pass2FastReasoning = document.getElementById('cfgPass2FastReason').checked;
+    patch.pass2SchemaMode = document.getElementById('cfgPass2SchemaMode')?.value === 'strict_full' ? 'strict_full' : 'hybrid_compact';
   } else if (state.settingsSubtab === 'style') {
     patch.stylePrefix = document.getElementById('cfgStylePrefix').value;
     patch.negativePrompt = document.getElementById('cfgNegPrompt').value;
@@ -861,17 +869,17 @@ function bindSettingsEvents() {
   document.getElementById('btnSpeedBalanced')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 8, refSheetSteps: 6,
     maxPanelsPerTurn: 2, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
-    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Dengeli · RTX 5080 (16 GB VRAM Güvenli)'));
   document.getElementById('btnSpeedMax')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'auto', steps: 6, refSheetSteps: 5,
     maxPanelsPerTurn: 1, lazyBodySheet: true, useTorchCompile: false, useFirstBlockCache: false,
-    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Hız (6 Adım · 1 Panel)'));
   document.getElementById('btnSpeedQuality')?.addEventListener('click', () => applySpeedPreset({
     unetWeightDtype: 'default', useSageAttention: 'auto', refImageDetail: 'high', steps: 8, refSheetSteps: 8,
     maxPanelsPerTurn: 2, lazyBodySheet: false, useTorchCompile: false, useFirstBlockCache: false,
-    vramStrategy: 'smart_16gb', pass2FastReasoning: true,
+    vramStrategy: 'smart_16gb', pass2FastReasoning: true, pass2SchemaMode: 'hybrid_compact',
   }, 'Maksimum Kalite (8 Adım · Sabit High)'));
 
   document.querySelectorAll('.btnApplyPreset').forEach((btn) => btn.addEventListener('click', () => {

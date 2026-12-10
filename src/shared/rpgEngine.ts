@@ -58,6 +58,7 @@ export interface EngineConfig {
   maxPanelsPerTurn?: number;
   pass2Model?: string;
   pass2FastReasoning?: boolean;
+  pass2SchemaMode?: 'hybrid_compact' | 'strict_full';
 }
 
 export interface BodySheetAsset {
@@ -333,6 +334,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   maxPanelsPerTurn: 2,
   pass2Model: '',
   pass2FastReasoning: true,
+  pass2SchemaMode: 'hybrid_compact',
 };
 
 export function normalizeTextFragment(text: string): string {

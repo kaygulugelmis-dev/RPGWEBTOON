@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.5.3',
+      'Pass 2 v7.5.4',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.5.3 (Krea 2 Giyinik Kart Referansi + Oyuncu Persona + Saf Evren Lore) — Hizli Baslangic',
-      '================================================================================================================',
+      'Webtoon RPG Orkestrator v7.5.4 (Hibrit Hizli Pass 2 + Krea 2 + Oyuncu Persona + Saf Lore) — Hizli Baslangic',
+      '=========================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1014,12 +1014,10 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.5.3) — Krea 2 Giyinik Kart Referansi + Oyuncu (Persona / {{user}}) Modu:',
-      '   - Kart stüdyosunda Krea 2 görseli bitene kadar beklenir, boş kart kaydedilmez.',
-      '   - Oluşturulan 640x1152 tam boy giyinik referans hikâyenin 1. turunda yeniden çizilmeden doğrudan sahneye bağlanır',
-      '     (anlatıcı/NPC kartlarında veya 1. turda soyunma/kıyafet değişiminde ise sıfırdan üretim normal devam eder).',
-      '   - Kart tipinde artık "Oyuncu Kartı / Ana Karakterim ({{user}})" seçeneği mevcuttur; kaydedildiğinde',
-      '     SillyTavern/data/default-user/User Avatars/ altına yazılıp doğrudan aktif {{user}} yapılır.',
+      '4) YENI (v7.5.4) — Hibrit Hizli Pass 2 & Canli Darbogaz Mufettisi:',
+      '   - Pass 2 cikisinda dusunme (<think>) tokenlerini engelleyen cok katmanli bastirma ve model bazli sifir-tekrar',
+      '     parametre onbellegi devreye alindi; hibrit kompakt JSON semasi ve Tur-2+ KV-onbellek diyeti ile sure kisaltildi.',
+      '   - Launcher > Hata Ayiklama sekmesinde canli Pass 2 sure, token, tok/sn ve tek tikla Kanit Paketi kopyalama eklendi.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1030,7 +1028,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.3-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.5.4-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1057,14 +1055,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.5.3';
+      let pkgVersion = '7.5.4';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.5.3
+        // default 7.5.4
       }
 
       const defaultSummary = pkgNotes

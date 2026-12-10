@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.3)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.5.4)
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage
@@ -60,6 +60,8 @@ const REFS_DIR = path.join(DATA_DIR, 'refs');
 const DEBUG_IMAGES_DIR = path.join(DATA_DIR, 'debug');
 const DEBUG_TRACES_FILE = path.join(DATA_DIR, 'debug-traces.json');
 const DEBUG_TRACES_LIMIT = 50;
+const PASS2_TRACES_FILE = path.join(DATA_DIR, 'pass2-traces.json');
+const PASS2_TRACES_LIMIT = 20;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(REFS_DIR, { recursive: true });
@@ -114,6 +116,7 @@ const DEFAULT_CONFIG = {
   maxPanelsPerTurn: 2,
   pass2Model: '',
   pass2FastReasoning: true,
+  pass2SchemaMode: 'hybrid_compact',
 };
 
 const sseClients = new Set();
@@ -179,7 +182,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.5.3');
+  return (cachedPackageVersion = '7.5.4');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -274,6 +277,7 @@ function sanitizeConfigObject(raw) {
     maxPanelsPerTurn: Math.round(clampNum(s.maxPanelsPerTurn, 1, 2, 2)),
     pass2Model: String(s.pass2Model || '').trim(),
     pass2FastReasoning: s.pass2FastReasoning !== false,
+    pass2SchemaMode: s.pass2SchemaMode === 'strict_full' ? 'strict_full' : 'hybrid_compact',
   };
 }
 
@@ -471,6 +475,49 @@ function clearDebugTraces() {
     }
   }
   writeDebugTraces([]);
+}
+
+let lastPass2Metrics = null;
+const pass2ReasoningProfileCache = new Map();
+
+function readPass2Traces() {
+  try {
+    if (!fs.existsSync(PASS2_TRACES_FILE)) return [];
+    const p = JSON.parse(fs.readFileSync(PASS2_TRACES_FILE, 'utf8'));
+    if (Array.isArray(p)) return p;
+    return Array.isArray(p?.traces) ? p.traces : [];
+  } catch { return []; }
+}
+
+function writePass2Traces(list) {
+  try {
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      maxTraces: PASS2_TRACES_LIMIT,
+      traces: Array.isArray(list) ? list : [],
+    };
+    const tmp = `${PASS2_TRACES_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, PASS2_TRACES_FILE);
+  } catch {}
+}
+
+function recordPass2Trace(metrics) {
+  try {
+    const traces = readPass2Traces();
+    const id = `p2_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const full = { id, createdAt: new Date().toISOString(), ...metrics };
+    lastPass2Metrics = full;
+    traces.unshift(full);
+    traces.splice(PASS2_TRACES_LIMIT);
+    writePass2Traces(traces);
+    return full;
+  } catch { return null; }
+}
+
+function clearPass2Traces() {
+  lastPass2Metrics = null;
+  writePass2Traces([]);
 }
 
 // ============================================================================
@@ -831,7 +878,8 @@ function findMatchingOutfitId(ch, label, pieces = []) {
   return null;
 }
 
-function applyPass2Delta(prevReg, delta, storyContext = '') {
+function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
+  const delta = normalizePass2Delta(rawDelta);
   const reg = JSON.parse(JSON.stringify(prevReg));
   reg.turn_count = (reg.turn_count || 0) + 1;
   if (delta.is_world_setup) {
@@ -1659,9 +1707,195 @@ const QC_SCHEMA = {
 };
 
 function extractBalancedJson(raw) {
-  const s = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?\s*/gi, '').replace(/\s*```/gi, '').trim();
+  let s = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  if (/<\/think>/i.test(s)) s = s.slice(s.lastIndexOf('</think>') + 8);
+  s = s.replace(/```(?:json)?\s*/gi, '').replace(/\s*```/gi, '').trim();
   const a = s.indexOf('{'); const b = s.lastIndexOf('}');
   return (a !== -1 && b > a ? s.slice(a, b + 1) : s).replace(/,\s*([}\]])/g, '$1');
+}
+
+function extractThinkAndJsonMetrics(rawContent, reasoningField = '') {
+  const raw = String(rawContent || '');
+  const rField = String(reasoningField || '');
+  let thinkTagChars = 0;
+  const closedRe = /<think>([\s\S]*?)<\/think>/gi;
+  let m;
+  while ((m = closedRe.exec(raw)) !== null) {
+    thinkTagChars += (m[1] || '').length;
+  }
+  if (thinkTagChars === 0 && /<think>/i.test(raw) && !/<\/think>/i.test(raw)) {
+    const idx = raw.search(/<think>/i);
+    if (idx >= 0) thinkTagChars += Math.max(0, raw.length - idx - 7);
+  }
+  const cleanJson = extractBalancedJson(raw);
+  return {
+    thinkTagChars,
+    reasoningFieldChars: rField.length,
+    totalThinkChars: thinkTagChars + rField.length,
+    jsonChars: cleanJson.length,
+    cleanJson,
+  };
+}
+
+function normalizePass2Delta(raw) {
+  const d = raw && typeof raw === 'object' ? raw : {};
+  const strArr = (v) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : []);
+  const chars = Array.isArray(d.present_characters)
+    ? d.present_characters.map((c) => {
+      const ch = c && typeof c === 'object' ? c : {};
+      return {
+        name: String(ch.name || ''),
+        gender_tag: String(ch.gender_tag || ''),
+        species: ch.species === 'other' ? 'other' : 'human',
+        base_tags: String(ch.base_tags || ''),
+        body_details: String(ch.body_details || ''),
+        outfit_action: ['keep', 'modify', 'new_outfit', 'switch_outfit', 'undress_nude'].includes(ch.outfit_action) ? ch.outfit_action : 'keep',
+        outfit_label: String(ch.outfit_label || ''),
+        wear_set: strArr(ch.wear_set),
+        wear_add: strArr(ch.wear_add),
+        wear_remove: strArr(ch.wear_remove),
+        accessories_add: strArr(ch.accessories_add),
+        accessories_remove: strArr(ch.accessories_remove),
+        outfit_condition_add: strArr(ch.outfit_condition_add),
+        outfit_condition_remove: strArr(ch.outfit_condition_remove),
+        body_marks_add: strArr(ch.body_marks_add),
+        body_marks_remove: strArr(ch.body_marks_remove),
+        props_add: strArr(ch.props_add),
+        props_remove: strArr(ch.props_remove),
+        form_revealed: Boolean(ch.form_revealed),
+        posture: String(ch.posture || ''),
+      };
+    })
+    : [];
+  const scenes = Array.isArray(d.scenes)
+    ? d.scenes.map((sc) => {
+      const s = sc && typeof sc === 'object' ? sc : {};
+      return {
+        shot_type: s.shot_type || 'medium',
+        camera_angle: s.camera_angle || 'three-quarter-side',
+        interaction_mode: s.interaction_mode === 'unified_contact' ? 'unified_contact' : 'separate',
+        gaze_direction: String(s.gaze_direction || ''),
+        safety: ['safe', 'sensitive', 'nsfw', 'explicit'].includes(s.safety) ? s.safety : 'safe',
+        characters: strArr(s.characters),
+        character_placements: Array.isArray(s.character_placements) ? s.character_placements : [],
+        extras: Array.isArray(s.extras) ? s.extras : [],
+        spatial_layout: String(s.spatial_layout || ''),
+        action_expression: String(s.action_expression || ''),
+        background_details: String(s.background_details || ''),
+        lighting_env: String(s.lighting_env || ''),
+      };
+    })
+    : [];
+  return {
+    is_world_setup: Boolean(d.is_world_setup),
+    world_lore_summary: String(d.world_lore_summary || ''),
+    loc: String(d.loc || ''),
+    location_changed: Boolean(d.location_changed),
+    pose: String(d.pose || ''),
+    present_characters: chars,
+    episode_fact: String(d.episode_fact || ''),
+    scenes,
+  };
+}
+
+function buildPass2Schema(cfg, prevReg) {
+  const schemaMode = cfg?.pass2SchemaMode === 'strict_full' ? 'strict_full' : 'hybrid_compact';
+  const maxPanels = Math.round(clampNum(cfg?.maxPanelsPerTurn, 1, 2, 2));
+  if (schemaMode === 'strict_full') {
+    if (maxPanels === 2) return PASS2_SCHEMA;
+    return {
+      ...PASS2_SCHEMA,
+      properties: {
+        ...PASS2_SCHEMA.properties,
+        scenes: { ...PASS2_SCHEMA.properties.scenes, maxItems: maxPanels },
+      },
+    };
+  }
+  const loreDone = Boolean(prevReg?.lore_initialized && prevReg?.world?.lore);
+  const compactSceneSchema = {
+    ...SCENE_VISUAL_SCHEMA,
+    required: SCENE_VISUAL_SCHEMA.required.filter((k) => k !== 'extras'),
+  };
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: loreDone
+      ? ['loc', 'location_changed', 'present_characters', 'episode_fact', 'scenes']
+      : ['is_world_setup', 'world_lore_summary', 'loc', 'location_changed', 'present_characters', 'episode_fact', 'scenes'],
+    properties: {
+      ...PASS2_SCHEMA.properties,
+      present_characters: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 4,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'gender_tag', 'species', 'outfit_action', 'posture'],
+          properties: PASS2_SCHEMA.properties.present_characters.items.properties,
+        },
+      },
+      scenes: {
+        type: 'array',
+        minItems: 1,
+        maxItems: maxPanels,
+        items: compactSceneSchema,
+      },
+    },
+  };
+}
+
+function shouldSendFullCardToPass2(prevReg, userName, card, aiStory, userMsg) {
+  const existingChars = prevReg?.characters || {};
+  const knownCount = Object.keys(existingChars).length;
+  if (!prevReg || (prevReg.turn_count || 0) === 0 || knownCount === 0) return true;
+  const cardDesc = String(card?.description || '');
+  if (!cardDesc) return false;
+  const text = `${userMsg || ''} ${aiStory || ''}`;
+  const matches = text.match(/\b[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}\b/g) || [];
+  const safeUserLower = String(userName || '').trim().toLowerCase();
+  const checked = new Set();
+  for (const w of matches) {
+    const wl = w.toLowerCase();
+    if (checked.has(wl) || wl === safeUserLower) continue;
+    checked.add(wl);
+    if (findCanonicalCharKey(existingChars, w)) continue;
+    if (new RegExp(`\\b${w.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}\\b`, 'i').test(cardDesc)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function diagnosePass2Bottleneck(m) {
+  const dur = Number(m.durationMs || 0);
+  const tokS = Number(m.tokensPerSecond || 0);
+  const rTok = Number(m.reasoningTokens || 0);
+  const pTok = Number(m.promptTokens || 0);
+  const cTok = Number(m.completionTokens || 0);
+  const ttft = Number(m.ttftMs || 0);
+  if (m.finishReason === 'length') {
+    return { code: 'max_tokens_cutoff', severity: 'err', label: 'Token Sınırı Kesintisi', detail: `Yanıt max_tokens=${m.maxTokens} sınırına çarptı (düşünme tokenleri json alanını tüketmiş olabilir).` };
+  }
+  if (rTok >= 120 || Number(m.totalThinkChars || 0) >= 350) {
+    return { code: 'thinking_bloat', severity: 'err', label: `Düşünme (<think>) Şişmesi (~${rTok} tok)`, detail: 'Model JSON öncesi uzun iç muhakeme üretti; chat_template enable_thinking/no_think desteği kontrol edilmeli.' };
+  }
+  if (Number(m.loadedModelCount || 0) > 1) {
+    return { code: 'multi_model_vram', severity: 'warn', label: `Çoklu Yüklü Model (${m.loadedModelCount} model)`, detail: 'LM Studio içinde aynı anda birden fazla model yüklü olduğu için VRAM sıkışması/RAM taşması yaşanabilir.' };
+  }
+  if (tokS > 0 && tokS < 14 && cTok >= 60) {
+    return { code: 'slow_tok_s', severity: 'err', label: `Yavaş Üretim (${tokS} tok/sn — Olası RAM Offload)`, detail: 'Token üretim hızı düşük; model boyutu veya bağlam uzunluğu (KV cache) 16 GB VRAM üzerine taşıyor olabilir.' };
+  }
+  if (ttft >= 7500 || (pTok >= 2200 && dur >= 14000 && cTok < 500)) {
+    return { code: 'prefill_heavy', severity: 'warn', label: `Yüksek Prompt Prefill (${ttft ? (ttft / 1000).toFixed(1) + 'sn' : pTok + ' tok'})`, detail: 'Prompt ilk okuma/KV-önbellek ısınma süresi baskın; Tur-1 sonrası tekrar çağrılarda hızlanmalıdır.' };
+  }
+  if (Number(m.retryCount || 0) > 0 && dur >= 10000) {
+    return { code: 'param_retry', severity: 'warn', label: 'İlk Parametre Denemesi Önbelleklendi', detail: 'İlk istek reddedilip yedek profille tamamlandı; sonraki turlarda önbellekten tek seferde gidecek.' };
+  }
+  if (dur <= 8500) {
+    return { code: 'optimal', severity: 'ok', label: `Optimal Hız (${(dur / 1000).toFixed(1)}sn · ${tokS || '-'} tok/sn)`, detail: 'Düşünme tokeni bastırılmış ve kompakt JSON çıkarımı sağlıklı hızda tamamlandı.' };
+  }
+  return { code: 'moderate_latency', severity: 'warn', label: `Orta Düzey Süre (${(dur / 1000).toFixed(1)}sn)`, detail: `Prompt=${pTok} tok, Çıktı=${cTok} tok, Hız=${tokS || '-'} tok/sn.` };
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
@@ -1672,10 +1906,29 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
 
 const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || '').toLowerCase() === 'vlm' || /(?:vl|vision|pixtral|llava)/i.test(String(m.id || ''))));
 
-// Preserves 100% of CARD, PERSONA, KNOWN, and full max_tokens (8192) so long Lorebooks & thinking models never truncate.
-// Uses currently loaded active RP model by default (zero model swap / zero Lore KV cache eviction).
-async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null) {
-  const known = Object.values(prevReg.characters || {}).map((c) => `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${(c.wear || []).join(', ')}], status=${c.status}`).join('\n');
+// Hybrid Fast Pass 2 Extractor (v7.5.4):
+// Preserves 100% of visual consistency, 3-way nudity/partial-undress/outfit rules & card seeding,
+// while eliminating <think> token bloat, optional empty delta arrays, and redundant Turn-2+ card prose.
+async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card = null, persona = null, opts = {}) {
+  const tStart = Date.now();
+  const fastReason = cfg.pass2FastReasoning !== false;
+  const schemaMode = cfg.pass2SchemaMode === 'strict_full' ? 'strict_full' : 'hybrid_compact';
+  const maxPanels = Math.round(clampNum(cfg?.maxPanelsPerTurn, 1, 2, 2));
+  const useCompact = schemaMode === 'hybrid_compact';
+
+  const charList = Object.values(prevReg.characters || {}).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const known = charList.map((c) => {
+    const wearStr = (c.wear || []).join(', ');
+    const accStr = (c.accessories || []).join(', ');
+    const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
+    const condStr = (ao?.condition_tags || []).join(', ');
+    if (!useCompact) {
+      return `${c.name}: gender=${c.gender_tag}, base="${c.base_tags}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}], status=${c.status}`;
+    }
+    const shortId = normTxt(c.base_tags || '').slice(0, 95);
+    return `${c.name}: gender=${c.gender_tag}, id="${shortId}", nude=${Boolean(c.is_nude)}, wear=[${wearStr}]${accStr ? `, acc=[${accStr}]` : ''}${condStr ? `, cond=[${condStr}]` : ''}, status=${c.status}`;
+  }).join('\n');
+
   let seedHintBlock = '';
   if (!known && (prevReg.turn_count || 0) === 0) {
     try {
@@ -1690,42 +1943,205 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
       if (hintLines.length) seedHintBlock = `\nPRE_RENDERED_VISUAL_HINTS (unless story describes different outfit/undressing, keep initial wear aligned):\n${hintLines.join('\n')}`;
     } catch {}
   }
-  const fastNote = cfg.pass2FastReasoning !== false
-    ? ' Output the valid JSON immediately without verbose preamble or lengthy deliberation.'
+
+  const sendFullCard = !useCompact || shouldSendFullCardToPass2(prevReg, userName, card, aiStory, userMsg);
+  const cardText = sendFullCard
+    ? (card?.description?.slice(0, 1500) || '')
+    : (card?.name ? `${card.name}: ${normTxt(card.description || '').slice(0, 360)}` : '');
+  const personaText = sendFullCard
+    ? (persona?.description?.slice(0, 800) || '')
+    : (persona?.name ? `${persona.name}: ${normTxt(persona.description || '').slice(0, 220)}` : '');
+
+  const compactRule = useCompact
+    ? ' Compact JSON rules: omit empty *_add/*_remove arrays, omit empty extras, omit world_lore_summary unless Turn 1 setup, and omit base_tags/body_details for characters already in KNOWN with outfit_action="keep" (still include full base_tags, body_details, wear_set for any NEW character or new_outfit/switch_outfit).'
+    : ' Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged.';
+  const panelRule = maxPanels === 1
+    ? ' Emit exactly 1 scene in scenes.'
+    : ' Emit 1 scene by default; emit 2 scenes only when the turn clearly has two distinct visual beats.';
+  const fastNote = fastReason
+    ? ' Output valid JSON immediately with zero deliberation or preamble. /no_think'
     : '';
+
+  const systemContent =
+    'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup).' +
+    compactRule +
+    panelRule +
+    ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY removed garment(s) in wear_remove (exact name from KNOWN wear), add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (putting on new clothes/armor): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") with full new pieces in wear_set including footwear. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details. Preserve exact numeric heights in cm in body_details when given. Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe exact contact geometry in spatial_layout and position_and_posture.' +
+    fastNote;
+
+  // KV-cache friendly order: static session identity/card/persona anchor first, dynamic state/story at the end.
+  const userContent = [
+    `USER: ${userName}`,
+    cardText ? `CARD: ${cardText}` : '',
+    personaText ? `PERSONA: ${personaText}` : '',
+    `KNOWN:\n${known || 'none'}${seedHintBlock}`,
+    `LOC: ${prevReg.loc}`,
+    `ACTION:\n${userMsg}`,
+    `STORY:\n${aiStory}`,
+  ].filter(Boolean).join('\n');
+
+  const activeSchema = buildPass2Schema(cfg, prevReg);
+  const maxTokensCap = fastReason ? 2600 : 4096;
+
+  // Inspect LM Studio loaded model metadata (1.4s fast probe, non-blocking fallback)
+  let lmMeta = { loadedModelCount: 0, loadedModelIds: [], activeModelId: '', arch: '', quantization: '', loadedContextLength: null };
+  try {
+    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
+    if (mr.ok) {
+      const mList = (await mr.json())?.data || [];
+      const loaded = mList.filter((m) => m.state === 'loaded');
+      const requestedId = String(cfg.pass2Model || '').trim();
+      const chosen = (requestedId ? mList.find((m) => m.id === requestedId) : null) || loaded[0] || mList[0] || null;
+      lmMeta = {
+        loadedModelCount: loaded.length,
+        loadedModelIds: loaded.map((m) => m.id).filter(Boolean),
+        activeModelId: String(chosen?.id || requestedId || ''),
+        arch: String(chosen?.arch || ''),
+        quantization: String(chosen?.quantization || ''),
+        loadedContextLength: chosen?.loaded_context_length ?? chosen?.max_context_length ?? null,
+      };
+    }
+  } catch {}
+
   const payload = {
     temperature: 0.12,
-    max_tokens: 8192,
+    max_tokens: maxTokensCap,
     messages: [
-      {
-        role: 'system',
-        content:
-          'Uncensored RPG Visual State & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write all visual fields in crisp natural English (no tag soup). Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged. CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished/dissolved: set outfit_action="undress_nude", wear_set=[], wear_remove=[], put restraints/shackles/collars ONLY in accessories_add, and set scene safety="explicit". (2) PARTIAL UNDRESSING (e.g. removing ONLY a shirt, tunic, jacket, armor, bra, pants, skirt, or boots while keeping other garments on): NEVER use "undress_nude"! Set outfit_action="modify", list ONLY the removed garment(s) in wear_remove (matching their exact name from KNOWN wear), keep wear_set=[], add exposed state in outfit_condition_add (e.g. ["topless, bare chest"] or ["bottomless"]), and set safety="explicit" if bare breasts/genitals are exposed. (3) OUTFIT CHANGE (e.g. undressing to put on a new dress/armor/clothes): NEVER use "undress_nude"! Set outfit_action="new_outfit" (or "switch_outfit") and list the full new outfit pieces in wear_set. Always include footwear for newly dressed full outfits. For demi-human characters (catgirl, foxgirl, wolfgirl, etc.), ALWAYS include BOTH ears AND tail with matching hair color in base_tags and body_details (e.g. "golden cat ears, long golden cat tail"). Always preserve exact numeric heights in cm in body_details when given (e.g. 1,40 -> "140cm petite slender build"). Describe garment materials accurately (e.g. "brown leather armor", never metal plate unless stated). When characters carry, lift, ride on shoulders, or hold each other, set interaction_mode="unified_contact" and describe the exact physical contact geometry in spatial_layout and position_and_posture.' + fastNote,
-      },
-      { role: 'user', content: `USER: ${userName}\nCARD: ${card?.description?.slice(0, 1500) || ''}\nPERSONA: ${persona?.description?.slice(0, 800) || ''}\nLOC: ${prevReg.loc}\nKNOWN:\n${known || 'none'}${seedHintBlock}\nACTION:\n${userMsg}\nSTORY:\n${aiStory}` },
+      { role: 'system', content: systemContent },
+      { role: 'user', content: userContent },
     ],
-    response_format: { type: 'json_schema', json_schema: { name: 'rp_pass2_krea2_v7', strict: true, schema: PASS2_SCHEMA } },
+    response_format: { type: 'json_schema', json_schema: { name: useCompact ? 'rp_pass2_krea2_v7_hybrid' : 'rp_pass2_krea2_v7', strict: true, schema: activeSchema } },
   };
   if (cfg.pass2Model && String(cfg.pass2Model).trim()) {
     payload.model = String(cfg.pass2Model).trim();
   }
+
   const sendPass2 = (bodyObj) => fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(bodyObj),
   }, 150_000);
 
-  let res;
-  if (cfg.pass2FastReasoning !== false) {
-    res = await sendPass2({ ...payload, reasoning_effort: 'low' });
-    if (!res.ok && (res.status === 400 || res.status === 422)) {
-      res = await sendPass2(payload);
+  const modelCacheKey = `${cfg.lmStudioUrl}|${payload.model || lmMeta.activeModelId || 'active-default'}`;
+  const candidateProfiles = fastReason
+    ? [
+      { key: 'tpl_none', extra: { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' } },
+      { key: 'tpl_only', extra: { chat_template_kwargs: { enable_thinking: false } } },
+      { key: 'effort_low', extra: { reasoning_effort: 'low' } },
+      { key: 'plain', extra: {} },
+    ]
+    : [{ key: 'fast_off', extra: {} }];
+
+  const cachedKey = pass2ReasoningProfileCache.get(modelCacheKey);
+  const orderedProfiles = cachedKey
+    ? [...candidateProfiles.filter((p) => p.key === cachedKey), ...candidateProfiles.filter((p) => p.key !== cachedKey)]
+    : candidateProfiles;
+
+  let res = null;
+  let appliedProfile = orderedProfiles[0].key;
+  let retryCount = 0;
+
+  for (let i = 0; i < orderedProfiles.length; i++) {
+    const prof = orderedProfiles[i];
+    appliedProfile = prof.key;
+    res = await sendPass2({ ...payload, ...prof.extra });
+    if (res.ok) {
+      if (fastReason) pass2ReasoningProfileCache.set(modelCacheKey, prof.key);
+      break;
     }
-  } else {
-    res = await sendPass2(payload);
+    if ((res.status === 400 || res.status === 422) && i < orderedProfiles.length - 1) {
+      retryCount += 1;
+      continue;
+    }
+    break;
   }
-  if (!res.ok) throw new Error(`LM Studio Pass 2 hatası (${res.status})`);
+
+  if (!res || !res.ok) throw new Error(`LM Studio Pass 2 hatası (${res?.status || 'network'})`);
   const d = await res.json();
-  return JSON.parse(extractBalancedJson(d?.choices?.[0]?.message?.content || '{}'));
+  const durationMs = Date.now() - tStart;
+
+  const choice = d?.choices?.[0] || {};
+  const rawContent = String(choice?.message?.content || '');
+  const reasoningField = String(choice?.message?.reasoning_content || choice?.message?.reasoning || '');
+  const tj = extractThinkAndJsonMetrics(rawContent, reasoningField);
+  const usage = d?.usage || {};
+  const stats = d?.stats || d?.timings || {};
+
+  const promptTokens = Number(usage.prompt_tokens || Math.ceil((systemContent.length + userContent.length) / 3.8));
+  const completionTokens = Number(usage.completion_tokens || Math.ceil((rawContent.length + reasoningField.length) / 3.8));
+  const reasoningTokens = Number(
+    usage.completion_tokens_details?.reasoning_tokens ?? Math.ceil(tj.totalThinkChars / 3.8)
+  );
+  const jsonTokens = Math.max(0, completionTokens - reasoningTokens);
+  const ttftMs = Number(
+    stats.time_to_first_token_sec != null
+      ? Math.round(stats.time_to_first_token_sec * 1000)
+      : stats.prompt_ms != null
+        ? Math.round(stats.prompt_ms)
+        : 0
+  );
+  const generationMs = Number(
+    stats.generation_time_sec != null
+      ? Math.round(stats.generation_time_sec * 1000)
+      : stats.predicted_ms != null
+        ? Math.round(stats.predicted_ms)
+        : Math.max(0, durationMs - ttftMs)
+  );
+  const tokensPerSecond = Number(
+    stats.tokens_per_second ||
+    stats.predicted_per_second ||
+    (generationMs > 250 && completionTokens > 0
+      ? Math.round((completionTokens / (generationMs / 1000)) * 10) / 10
+      : durationMs > 0 && completionTokens > 0
+        ? Math.round((completionTokens / (durationMs / 1000)) * 10) / 10
+        : 0)
+  );
+
+  const metricsBase = {
+    turnNumber: (prevReg?.turn_count || 0) + 1,
+    durationMs,
+    ttftMs,
+    generationMs,
+    retryCount,
+    modelRequested: payload.model || 'active-default',
+    modelActual: String(d?.model || lmMeta.activeModelId || payload.model || 'unknown'),
+    arch: lmMeta.arch,
+    quantization: lmMeta.quantization,
+    loadedContextLength: lmMeta.loadedContextLength,
+    loadedModelCount: lmMeta.loadedModelCount,
+    loadedModelIds: lmMeta.loadedModelIds,
+    schemaMode,
+    maxPanelsAllowed: maxPanels,
+    maxTokens: maxTokensCap,
+    fastReasoningEnabled: fastReason,
+    reasoningParamApplied: appliedProfile,
+    finishReason: String(choice?.finish_reason || ''),
+    promptChars: systemContent.length + userContent.length,
+    systemChars: systemContent.length,
+    userChars: userContent.length,
+    cardCharsSent: cardText.length,
+    personaCharsSent: personaText.length,
+    knownCharCount: charList.length,
+    knownCharsLen: known.length,
+    storyCharsSent: String(aiStory || '').length + String(userMsg || '').length,
+    cardCompacted: !sendFullCard,
+    promptTokens,
+    completionTokens,
+    reasoningTokens,
+    jsonTokens,
+    totalThinkChars: tj.totalThinkChars,
+    jsonChars: tj.jsonChars,
+    tokensPerSecond,
+  };
+  const savedMetrics = recordPass2Trace({
+    ...metricsBase,
+    diagnosis: diagnosePass2Bottleneck(metricsBase),
+  }) || { ...metricsBase, diagnosis: diagnosePass2Bottleneck(metricsBase) };
+
+  if (typeof opts?.onMetrics === 'function') {
+    try { opts.onMetrics(savedMetrics); } catch {}
+  }
+
+  return normalizePass2Delta(JSON.parse(tj.cleanJson || '{}'));
 }
 
 async function readComfyMemStats(cfg) {
@@ -2364,7 +2780,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
             characterName: activeNames.join(', '), selectedAsFinal: true, comfyFilename: exec.comfyFilename, durationMs: exec.durationMs,
             width: compiled.width, height: compiled.height, shotType: compiled.shotType, cameraAngle: compiled.cameraAngle, safetyTag: compiled.safetyTag,
             workflow: wfDbg, referenceSlots: refSlots, finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent,
-            promptBreakdown: compiled.promptBreakdown, qc: { enabled: false }, storyContext,
+            promptBreakdown: compiled.promptBreakdown, pass2Metrics: perfContext.pass2Metrics || null, qc: { enabled: false }, storyContext,
           }, exec.buffer);
           best = { buf: exec.buffer, compiled, seed, comfyFilename: exec.comfyFilename, traceId: tr?.id, qcReport: null };
           break;
@@ -2376,7 +2792,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
           traceGroupId: groupId, kind: att === 1 ? 'scene' : 'qc_retry', chatId, turnNumber: reg.turn_count || 0, panelIndex: i + 1, attempt: att, totalAttempts: maxAtt,
           characterName: activeNames.join(', '), selectedAsFinal: false, comfyFilename: exec.comfyFilename, durationMs: exec.durationMs,
           width: compiled.width, height: compiled.height, workflow: wfDbg, referenceSlots: refSlots,
-          finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, qc: { enabled: true, ...qc }, storyContext,
+          finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, pass2Metrics: perfContext.pass2Metrics || null, qc: { enabled: true, ...qc }, storyContext,
         }, exec.buffer);
         const cand = { buf: exec.buffer, compiled, seed, comfyFilename: exec.comfyFilename, traceId: tr?.id, qcReport: { ...qc, attempt: att, totalAttempts: maxAtt } };
         if (!best || cand.qcReport.score > best.qcReport.score) best = cand;
@@ -2403,6 +2819,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
   const renderTotalMs = Date.now() - turnStart;
   const timings = {
     pass2Ms,
+    pass2Metrics: perfContext.pass2Metrics || lastPass2Metrics || null,
     vramUnloadMs,
     assetsMs,
     scenesMs,
@@ -3169,7 +3586,10 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   const tPass2 = Date.now();
   // Pre-warm ComfyUI capabilities cache in parallel with Pass 2 when images are enabled (zero GPU contention)
   const capsWarmPromise = shouldRenderImages ? detectComfyCapabilities(cfg).catch(() => null) : Promise.resolve(null);
-  const delta = await runPass2Extraction(cfg, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona);
+  let pass2Metrics = null;
+  const delta = await runPass2Extraction(cfg, baseReg, userMsgText, aiStoryText, String(b.userName || 'Player'), b.characterCard, b.userPersona, {
+    onMetrics: (m) => { pass2Metrics = m; },
+  });
   const pass2Ms = Date.now() - tPass2;
   await capsWarmPromise;
   const nextReg = applyPass2Delta(baseReg, delta, `${userMsgText}\n${aiStoryText}`);
@@ -3177,8 +3597,8 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
   saveChatState(cid, nextReg);
   const imgRes = shouldRenderImages && nextReg.scenes?.length
-    ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms })
-    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
+    ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms, pass2Metrics })
+    : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, pass2Metrics, vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
   if (!shouldRenderImages || !nextReg.scenes?.length) lastTurnTimings = imgRes.timings;
   const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona);
   return {
@@ -3492,7 +3912,7 @@ const server = http.createServer(async (req, res) => {
       const store = readJobsStore();
       const activeJobCount = store.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
       const pendingAckCount = store.jobs.filter((j) => j.status === 'completed' && !j.appliedToChat).length;
-      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, imageGenerationEnabled: db.config.imageGenerationEnabled !== false, lastTurnTimings, loreJob: loreBgJob }); return;
+      sendJson(res, 200, { ...jobStatus, activeJobCount, pendingAckCount, imageGenerationEnabled: db.config.imageGenerationEnabled !== false, lastTurnTimings, lastPass2Metrics: lastPass2Metrics || readPass2Traces()[0] || null, loreJob: loreBgJob }); return;
     }
     if (reqUrl.pathname === '/v1/events' && req.method === 'GET') {
       res.writeHead(200, corsHeaders({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive' }));
@@ -3531,6 +3951,7 @@ const server = http.createServer(async (req, res) => {
         effectiveWeightDtype: resolveEffectiveWeightDtype(db.config, caps),
         uploadCacheSize: comfyUploadCache.size,
         lastTurnTimings,
+        lastPass2Metrics: lastPass2Metrics || readPass2Traces()[0] || null,
         networkInfo: getSidecarNetworkInfo(),
       }); return;
     }
@@ -3563,7 +3984,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (reqUrl.pathname === '/v1/debug/traces' && req.method === 'GET') {
       const traces = readDebugTraces();
-      sendJson(res, 200, { ok: true, limit: DEBUG_TRACES_LIMIT, count: traces.length, traces }); return;
+      sendJson(res, 200, { ok: true, limit: DEBUG_TRACES_LIMIT, count: traces.length, traces, lastPass2Metrics }); return;
+    }
+    if (reqUrl.pathname === '/v1/debug/pass2-metrics' && req.method === 'GET') {
+      const traces = readPass2Traces();
+      sendJson(res, 200, {
+        ok: true,
+        limit: PASS2_TRACES_LIMIT,
+        count: traces.length,
+        latest: traces[0] || lastPass2Metrics || null,
+        traces,
+        lastTurnTimings,
+        modelCapabilities: Object.fromEntries(pass2ReasoningProfileCache.entries()),
+      }); return;
+    }
+    if (reqUrl.pathname === '/v1/debug/pass2-clear' && req.method === 'POST') {
+      clearPass2Traces();
+      sendJson(res, 200, { ok: true, count: 0 }); return;
     }
     if (reqUrl.pathname.startsWith('/v1/debug/image/') && req.method === 'GET') {
       const p = path.join(DEBUG_IMAGES_DIR, path.basename(decodeURIComponent(reqUrl.pathname.slice('/v1/debug/image/'.length))));

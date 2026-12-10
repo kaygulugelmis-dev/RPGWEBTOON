@@ -1,8 +1,8 @@
 {
-  "version": "7.5.3",
+  "version": "7.5.4",
   "releasedAt": "2026-12-10",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v7.5.3 (Krea 2 Giyinik Kart Referansı, Beklemeli Çizim & Oyuncu Persona Kartı): 1) Krea 2 kart görseli oluştururken buffer hatası giderildi; sistem ComfyUI çıktısı bitene kadar bekler, boş kart kaydetmez ve canlı önizleme sunar. 2) Kart için çizilen 640x1152 tam boy giyinik referans hikâyenin 1. turunda doğrudan sahneye devredilerek gereksiz tekrar çizimi önler (anlatıcı/NPC kartlarında veya ilk turda soyunma/kıyafet değişiminde sıfırdan üretim korunur). 3) Kart tipine 'Oyuncu Kartı / Ana Karakterim ({{user}})' seçeneği eklendi; kaydedildiğinde SillyTavern'da doğrudan aktif {{user}} yapılır."
+  "notes": "v7.5.4 (Hibrit Hızlı Pass 2 & Canlı Darboğaz Müfettişi): 1) Pass 2 çok katmanlı düşünme bastırma (chat_template_kwargs enable_thinking:false, reasoning_effort:none/low, /no_think) ve model bazlı sıfır-tekrar parametre önbelleği eklendi. 2) Hibrit kompakt JSON şeması ve Tur-2+ KV-önbellek uyumlu istem diyeti ile kaliteyi/3-yönlü kıyafet kuralını bozmadan çıktı/prefill yükü düşürüldü. 3) Launcher > Hata Ayıklama sekmesine canlı Pass 2 token, tok/sn, model/quant ve tek tıkla Kanıt Paketi kopyalama müfettişi eklendi."
 }

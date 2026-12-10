@@ -21,6 +21,7 @@ const SIDECAR_DB_PATH = path.join(__dirname, 'sidecar-data', 'sidecar-db.json');
 const SIDECAR_DEBUG_DIR = path.join(__dirname, 'sidecar-data', 'debug');
 const SIDECAR_REFS_DIR = path.join(__dirname, 'sidecar-data', 'refs');
 const SIDECAR_DEBUG_TRACES_PATH = path.join(__dirname, 'sidecar-data', 'debug-traces.json');
+const SIDECAR_PASS2_TRACES_PATH = path.join(__dirname, 'sidecar-data', 'pass2-traces.json');
 
 const CORE_FILES_FOR_ST_ROOT = [
   'sidecar-server.mjs',
@@ -43,7 +44,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.5.3',
+      version: '7.5.4',
       releasedAt: '2026-12-10',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -67,6 +68,33 @@ function readLauncherDebugTraces() {
   } catch {
     return { updatedAt: null, maxTraces: 50, traces: [] };
   }
+}
+
+function readLauncherPass2Traces() {
+  try {
+    if (!fs.existsSync(SIDECAR_PASS2_TRACES_PATH)) {
+      return { updatedAt: null, maxTraces: 20, traces: [] };
+    }
+    const parsed = JSON.parse(fs.readFileSync(SIDECAR_PASS2_TRACES_PATH, 'utf8'));
+    return {
+      updatedAt: parsed?.updatedAt || null,
+      maxTraces: Number(parsed?.maxTraces || 20),
+      traces: Array.isArray(parsed?.traces) ? parsed.traces : [],
+    };
+  } catch {
+    return { updatedAt: null, maxTraces: 20, traces: [] };
+  }
+}
+
+function clearLauncherPass2Traces() {
+  try {
+    const dataDir = path.dirname(SIDECAR_PASS2_TRACES_PATH);
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    const payload = JSON.stringify({ updatedAt: new Date().toISOString(), maxTraces: 20, traces: [] }, null, 2);
+    const tmpPath = `${SIDECAR_PASS2_TRACES_PATH}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, SIDECAR_PASS2_TRACES_PATH);
+  } catch {}
 }
 
 function clearLauncherDebugTraces() {
@@ -2313,12 +2341,27 @@ function renderLauncherHtml() {
         <div class="top-bar">
           <div>
             <h1 class="page-title">Hata Ayıklama &amp; Prompt Müfettişi</h1>
-            <p class="page-desc">Görsel modele gönderilen her pozitif, negatif ve QC edit promptunu gerçek dosya adı, LLM/hardcode kırılımı ve referans slotlarıyla inceler (son 50 üretim).</p>
+            <p class="page-desc">Pass 2 LLM token/hız darboğazlarını ve görsel modele gönderilen her pozitif, negatif, QC promptunu gerçek referans slotlarıyla inceler.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="dbg-refresh-btn" class="btn">Yenile</button>
-            <button type="button" id="dbg-clear-btn" class="btn btn-danger">Geçmişi Temizle</button>
+            <button type="button" id="dbg-clear-btn" class="btn btn-danger">Görsel Geçmişi Temizle</button>
           </div>
+        </div>
+
+        <div class="card" id="p2-profiler-card" style="gap:10px;">
+          <div class="row-between">
+            <div>
+              <strong style="font-size:14px;">Pass 2 LLM &amp; Token Darboğazı Müfettişi (Canlı Teşhis)</strong>
+              <div class="muted" style="margin-top:2px;">Pass 2 aşamasının kaç saniye sürdüğünü, &lt;think&gt; token şişmesi olup olmadığını, LM Studio hızını (tok/sn) ve KV-önbellek tasarrufunu ölçer.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="p2-run-select" class="input mono" style="width:auto;min-width:210px;padding:5px 8px;font-size:12px;"></select>
+              <button type="button" id="p2-copy-btn" class="btn btn-primary btn-sm">Pass 2 Kanıt Paketi Kopyala</button>
+              <button type="button" id="p2-clear-btn" class="btn btn-sm btn-danger">Pass 2 Logunu Temizle</button>
+            </div>
+          </div>
+          <div id="p2-profiler-body" class="muted">Pass 2 metrikleri yükleniyor...</div>
         </div>
 
         <div class="dbg-toolbar">
@@ -2939,6 +2982,8 @@ function renderLauncherHtml() {
     let debugSearchQuery = '';
     let debugClearArmed = false;
     let debugClearTimer = null;
+    let pass2Traces = [];
+    let selectedPass2Id = '';
 
     function dbgKindLabel(kind) {
       if (kind === 'qc_edit') return 'QC Edit';
@@ -3031,6 +3076,17 @@ function renderLauncherHtml() {
         if (t.qc.summaryTr) lines.push('- **Özet (TR):** ' + t.qc.summaryTr);
         if (t.qc.promptIssueEn) lines.push('- **Prompt Sorunu (EN):** ' + t.qc.promptIssueEn);
         if (t.qc.editInstructionEn) lines.push('- **Sonraki QC Revize Komutu (EN):** ' + t.qc.editInstructionEn);
+      }
+
+      if (t.pass2Metrics) {
+        const pm = t.pass2Metrics;
+        lines.push('');
+        lines.push('#### Pass 2 LLM Performans & Token Dökümü');
+        lines.push('- **Süre & Hız:** ' + ((pm.durationMs || 0) / 1000).toFixed(2) + 's (TTFT/Prefill: ' + ((pm.ttftMs || 0) / 1000).toFixed(2) + 's · Gen: ' + ((pm.generationMs || 0) / 1000).toFixed(2) + 's · ' + (pm.tokensPerSecond || '-') + ' tok/sn)');
+        lines.push('- **Model & Bağlam:** ' + (pm.modelActual || '-') + (pm.quantization ? ' (' + pm.quantization + ')' : '') + ' · loadedModels=' + (pm.loadedModelCount ?? '-') + ' · ctx=' + (pm.loadedContextLength ?? '-'));
+        lines.push('- **Tokenlar:** prompt=' + (pm.promptTokens ?? 0) + ' · completion=' + (pm.completionTokens ?? 0) + ' · think=' + (pm.reasoningTokens ?? 0) + ' (' + (pm.totalThinkChars ?? 0) + ' kar) · json=' + (pm.jsonTokens ?? 0) + ' (' + (pm.jsonChars ?? 0) + ' kar)');
+        lines.push('- **Mod & Bastırma:** schema=' + (pm.schemaMode || '-') + ' · reasoningParam=' + (pm.reasoningParamApplied || '-') + ' · retries=' + (pm.retryCount ?? 0) + ' · cardCompacted=' + Boolean(pm.cardCompacted));
+        if (pm.diagnosis?.label) lines.push('- **Otomatik Teşhis:** ' + pm.diagnosis.label + ' — ' + (pm.diagnosis.detail || ''));
       }
 
       const posText = String(t.finalPositivePrompt || '');
@@ -3381,16 +3437,111 @@ function renderLauncherHtml() {
       });
     }
 
+    function buildPass2EvidenceReport(pm) {
+      const targetList = pm ? [pm, ...pass2Traces.filter((x) => x.id !== pm.id).slice(0, 4)] : pass2Traces.slice(0, 5);
+      if (!targetList.length) return '# Pass 2 Teşhis Raporu\\nHenüz Pass 2 kaydı yok.';
+      const lines = [
+        '# Webtoon RPG Studio — Pass 2 LLM Darboğaz & Token Kanıt Raporu',
+        '- **Dışa Aktarım:** ' + new Date().toISOString(),
+        '- **Toplam Kayıt:** ' + pass2Traces.length,
+        '',
+      ];
+      targetList.forEach((m, idx) => {
+        lines.push('## ' + (idx === 0 ? 'Seçili / Son Tur' : 'Önceki Tur #' + idx) + ' (Tur ' + (m.turnNumber || '?') + ' · ' + (m.createdAt || '-') + ')');
+        lines.push('- **Toplam Süre:** ' + ((m.durationMs || 0) / 1000).toFixed(2) + 's (TTFT/Prefill: ' + ((m.ttftMs || 0) / 1000).toFixed(2) + 's · Üretim: ' + ((m.generationMs || 0) / 1000).toFixed(2) + 's)');
+        lines.push('- **Üretim Hızı:** ' + (m.tokensPerSecond || '-') + ' tok/sn');
+        lines.push('- **Model Bilgisi:** requested=' + (m.modelRequested || '-') + ' · actual=' + (m.modelActual || '-') + ' · arch=' + (m.arch || '-') + ' · quant=' + (m.quantization || '-') + ' · ctx=' + (m.loadedContextLength ?? '-') + ' · loadedCount=' + (m.loadedModelCount ?? '-') + ((m.loadedModelIds || []).length ? ' [' + m.loadedModelIds.join(', ') + ']' : ''));
+        lines.push('- **Token Dökümü:** prompt=' + (m.promptTokens ?? 0) + ' tok · completion=' + (m.completionTokens ?? 0) + ' tok · thinking=' + (m.reasoningTokens ?? 0) + ' tok (' + (m.totalThinkChars ?? 0) + ' kar) · json=' + (m.jsonTokens ?? 0) + ' tok (' + (m.jsonChars ?? 0) + ' kar) · finish=' + (m.finishReason || '-'));
+        lines.push('- **İstem Boyutları (Karakter):** toplamPrompt=' + (m.promptChars ?? 0) + ' (system=' + (m.systemChars ?? 0) + ', user=' + (m.userChars ?? 0) + ', card=' + (m.cardCharsSent ?? 0) + ', persona=' + (m.personaCharsSent ?? 0) + ', known=' + (m.knownCharCount ?? 0) + ' kar / ' + (m.knownCharsLen ?? 0) + ' ch, story=' + (m.storyCharsSent ?? 0) + ') · cardCompacted=' + Boolean(m.cardCompacted));
+        lines.push('- **Şema & Bastırma:** schemaMode=' + (m.schemaMode || '-') + ' · maxPanels=' + (m.maxPanelsAllowed ?? '-') + ' · maxTokens=' + (m.maxTokens ?? '-') + ' · fastReasoning=' + Boolean(m.fastReasoningEnabled) + ' · appliedProfile=' + (m.reasoningParamApplied || '-') + ' · retryCount=' + (m.retryCount ?? 0));
+        if (m.diagnosis) lines.push('- **Otomatik Teşhis:** [' + (m.diagnosis.severity || '-') + '] ' + (m.diagnosis.label || '-') + ' — ' + (m.diagnosis.detail || ''));
+        lines.push('');
+      });
+      return lines.join('\\n');
+    }
+
+    function renderPass2Profiler() {
+      const sel = document.getElementById('p2-run-select');
+      const body = document.getElementById('p2-profiler-body');
+      if (!body) return;
+      if (!pass2Traces.length) {
+        if (sel) sel.innerHTML = '<option value="">Henüz kayıt yok</option>';
+        body.innerHTML = '<div class="muted">Henüz kaydedilmiş Pass 2 çalışması yok. SillyTavern üzerinden bir mesaj gönderdiğinizde süre, token, &lt;think&gt; oranı, LM Studio tok/sn ve otomatik darboğaz teşhisi burada canlı listelenir.</div>';
+        return;
+      }
+      if (!selectedPass2Id || !pass2Traces.some((x) => x.id === selectedPass2Id)) {
+        selectedPass2Id = pass2Traces[0].id;
+      }
+      if (sel) {
+        sel.innerHTML = pass2Traces.map((m, idx) => {
+          const sec = ((m.durationMs || 0) / 1000).toFixed(1) + 's';
+          return '<option value="' + esc(m.id) + '"' + (m.id === selectedPass2Id ? ' selected' : '') + '>' + (idx === 0 ? '[SON] ' : '') + 'Tur ' + esc(String(m.turnNumber || '?')) + ' · ' + sec + ' · ' + esc(String(m.tokensPerSecond || '-')) + ' tok/s (' + esc(dbgTimeShort(m.createdAt)) + ')</option>';
+        }).join('');
+      }
+      const m = pass2Traces.find((x) => x.id === selectedPass2Id) || pass2Traces[0];
+      const diag = m.diagnosis || {};
+      const qcBoxCls = diag.severity === 'ok' ? 'passed' : diag.severity === 'err' ? 'failed' : '';
+      const badgeTone = diag.severity === 'ok' ? 'ok-txt' : diag.severity === 'err' ? 'err-txt' : 'warn-txt';
+      const thinkTone = Number(m.reasoningTokens || 0) > 80 ? 'err-txt' : 'ok-txt';
+      const durSec = ((m.durationMs || 0) / 1000).toFixed(2) + 's';
+      const ttftSec = m.ttftMs ? (m.ttftMs / 1000).toFixed(2) + 's' : '-';
+      const genSec = m.generationMs ? (m.generationMs / 1000).toFixed(2) + 's' : '-';
+      body.innerHTML =
+        '<div class="dbg-qc-box ' + qcBoxCls + '">' +
+          '<div><strong class="' + badgeTone + '">Teşhis: ' + esc(diag.label || 'Hazır') + '</strong></div>' +
+          '<div class="muted">' + esc(diag.detail || '') + '</div>' +
+        '</div>' +
+        '<div class="dbg-metrics mono">' +
+          '<div><div class="dbg-metric-k">Toplam Pass 2 Süresi</div><div class="dbg-metric-v">' + esc(durSec) + '</div></div>' +
+          '<div><div class="dbg-metric-k">Prefill / Üretim</div><div class="dbg-metric-v">' + esc(ttftSec) + ' / ' + esc(genSec) + '</div></div>' +
+          '<div><div class="dbg-metric-k">Üretim Hızı</div><div class="dbg-metric-v">' + esc(String(m.tokensPerSecond || '-')) + ' tok/sn</div></div>' +
+          '<div><div class="dbg-metric-k">Prompt / Çıktı Tok</div><div class="dbg-metric-v">' + esc(String(m.promptTokens ?? 0)) + ' / ' + esc(String(m.completionTokens ?? 0)) + '</div></div>' +
+          '<div><div class="dbg-metric-k">&lt;think&gt; / JSON Tok</div><div class="dbg-metric-v"><span class="' + thinkTone + '">' + esc(String(m.reasoningTokens ?? 0)) + '</span> / ' + esc(String(m.jsonTokens ?? 0)) + ' (' + esc(String(m.jsonChars ?? 0)) + ' kar)</div></div>' +
+          '<div><div class="dbg-metric-k">Aktif Model</div><div class="dbg-metric-v">' + esc(m.modelActual || '-') + (m.quantization ? ' (' + esc(m.quantization) + ')' : '') + '</div></div>' +
+          '<div><div class="dbg-metric-k">Yüklü Model / Ctx</div><div class="dbg-metric-v">' + esc(String(m.loadedModelCount ?? '-')) + ' model · ctx ' + esc(String(m.loadedContextLength ?? '-')) + '</div></div>' +
+          '<div><div class="dbg-metric-k">Şema &amp; Bastırma</div><div class="dbg-metric-v">' + esc((m.schemaMode || '-') + ' · ' + (m.reasoningParamApplied || '-')) + (m.retryCount ? ' · retry:' + m.retryCount : '') + '</div></div>' +
+          '<div><div class="dbg-metric-k">İstem Diyeti</div><div class="dbg-metric-v">prompt ' + esc(String(m.promptChars ?? 0)) + ' kar · card:' + esc(String(m.cardCharsSent ?? 0)) + (m.cardCompacted ? ' (özet)' : ' (tam)') + ' · known:' + esc(String(m.knownCharCount ?? 0)) + '</div></div>' +
+          '<div><div class="dbg-metric-k">Bitiş / Panel Limiti</div><div class="dbg-metric-v">' + esc((m.finishReason || '-') + ' · max ' + (m.maxPanelsAllowed ?? 2) + ' panel') + '</div></div>' +
+        '</div>';
+    }
+
     async function loadDebugTraces(showFeedback) {
       try {
-        const res = await api('/api/debug/traces');
+        const [res, p2Res] = await Promise.all([
+          api('/api/debug/traces'),
+          api('/api/debug/pass2-metrics').catch(() => ({ traces: [] })),
+        ]);
         debugTraces = Array.isArray(res.traces) ? res.traces : [];
+        pass2Traces = Array.isArray(p2Res?.traces) ? p2Res.traces : [];
+        renderPass2Profiler();
         renderDebugTimeline();
-        if (showFeedback) notify('Hata ayıklama kayıtları yenilendi (' + debugTraces.length + ' kayıt).', 'ok');
+        if (showFeedback) notify('Hata ayıklama kayıtları yenilendi (' + debugTraces.length + ' görsel · ' + pass2Traces.length + ' Pass 2).', 'ok');
       } catch (e) {
         notify('Hata ayıklama kayıtları okunamadı: ' + (e.message || e), 'err');
       }
     }
+
+    document.getElementById('p2-run-select')?.addEventListener('change', (e) => {
+      selectedPass2Id = e.target.value || '';
+      renderPass2Profiler();
+    });
+
+    document.getElementById('p2-copy-btn')?.addEventListener('click', () => {
+      const m = pass2Traces.find((x) => x.id === selectedPass2Id) || pass2Traces[0] || null;
+      copyTextReliable(buildPass2EvidenceReport(m), 'Pass 2 teşhis & token kanıt raporu panoya kopyalandı.');
+    });
+
+    document.getElementById('p2-clear-btn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/debug/pass2-clear', 'POST', {});
+        pass2Traces = [];
+        selectedPass2Id = '';
+        renderPass2Profiler();
+        notify('Pass 2 teşhis kayıtları temizlendi.', 'ok');
+      } catch (e) {
+        notify('Temizleme hatası: ' + (e.message || e), 'err');
+      }
+    });
 
     document.querySelectorAll('.dbg-filter-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3415,19 +3566,19 @@ function renderLauncherHtml() {
         clearTimeout(debugClearTimer);
         debugClearTimer = setTimeout(() => {
           debugClearArmed = false;
-          if (btn) btn.textContent = 'Geçmişi Temizle';
+          if (btn) btn.textContent = 'Görsel Geçmişi Temizle';
         }, 4200);
         return;
       }
       debugClearArmed = false;
       clearTimeout(debugClearTimer);
-      if (btn) btn.textContent = 'Geçmişi Temizle';
+      if (btn) btn.textContent = 'Görsel Geçmişi Temizle';
       try {
         await api('/api/debug/clear', 'POST', {});
         debugTraces = [];
         selectedDebugId = '';
         renderDebugTimeline();
-        notify('Tüm hata ayıklama kayıtları ve önizlemeleri temizlendi.', 'ok');
+        notify('Tüm görsel hata ayıklama kayıtları ve önizlemeleri temizlendi.', 'ok');
       } catch (e) {
         notify('Temizleme başarısız: ' + (e.message || e), 'err');
       }
@@ -3492,6 +3643,18 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/api/debug/traces' && req.method === 'GET') {
       const data = readLauncherDebugTraces();
       sendJson(res, 200, { ok: true, count: data.traces.length, maxTraces: data.maxTraces, updatedAt: data.updatedAt, traces: data.traces });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/debug/pass2-metrics' && req.method === 'GET') {
+      const data = readLauncherPass2Traces();
+      sendJson(res, 200, { ok: true, count: data.traces.length, maxTraces: data.maxTraces, updatedAt: data.updatedAt, latest: data.traces[0] || null, traces: data.traces });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/debug/pass2-clear' && req.method === 'POST') {
+      clearLauncherPass2Traces();
+      sendJson(res, 200, { ok: true, count: 0 });
       return;
     }
 
