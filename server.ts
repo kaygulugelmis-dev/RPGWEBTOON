@@ -821,7 +821,7 @@ async function startServer() {
 
     appendLog(
       db,
-      'Pass 2 v7.7.0',
+      'Pass 2 v7.9.0',
       imageGenEnabled
         ? `Tur ${nextReg.turn_count}: ${bodySheetPrompts.length} vücut, ${outfitSheetPrompts.length} kıyafet, ${compiledScenes.length} Krea 2 sahnesi derlendi.`
         : `Tur ${nextReg.turn_count}: Sadece LLM modu aktif — görsel üretimi atlandı, durum güncellendi.`,
@@ -996,8 +996,8 @@ async function startServer() {
     }
 
     const readmeText = [
-      'Webtoon RPG Orkestrator v7.7.0 (Tam Platform WebP + Dogrulanmis GPU Offload Bariyeri + Siki Siralama) — Hizli Baslangic',
-      '=========================================================================================================================',
+      'Webtoon RPG Orkestrator v7.9.0 (Hakem Guc Analizi + Zorlayici XP Bari + NSFW LoRA Denetim) — Hizli Baslangic',
+      '==============================================================================================================',
       '',
       '1) Bu ZIP dosyasini bos bir klasore cikartin ve tek_tikla_kurulum.cmd dosyasina cift tiklayin.',
       '   - Mevcut SillyTavern tema, persona ve karakter ayarlariniz BOZULMAZ (yedek alinarak yamalanir).',
@@ -1014,10 +1014,10 @@ async function startServer() {
       '   - ComfyUI\\custom_nodes\\ icine kurun:',
       '     git clone https://github.com/KonokoAz/ComfyUI-Krea2-Reference.git',
       '',
-      '4) YENI (v7.7.0) — Tam Platform WebP, Dogrulanmis GPU Offload & Siki Siralama Kilidi:',
-      '   - Tam Platform Native WebP: Krea 2 sahne, vucut/gardirop kartlari, is ciktilari ve ST sohbet gorselleri varsayilan olarak WebP (kalite 88) uretilir (%85-90 daha kucuk dosya boyutu; V2 karakter kartlari standart geregi PNG kalir).',
-      '   - Dogrulanmis GPU Offload & Otomatik Tam-GPU Geri Yukleme: LLM 0 yuklu model + VRAM temizligi dogrulanmadan Krea 2 asla baslamaz; cizim bitince ComfyUI VRAM iki asamali temizlenir ve LLM otomatik olarak tam GPU VRAM\'e geri yuklenir (Sistem RAM\'e dusme sorunu giderildi).',
-      '   - Siki Siralama & ST Giris Kilidi: Sahne analizi, VRAM offload veya gorsel uretimi surerken SillyTavern uzerinden yeni prompt gonderilemez; islemler asla ust uste binmez.',
+      '4) YENI (v7.9.0) — Hakem Guc Analizi, Zorlayici XP Bari & NSFW LoRA Denetim:',
+      '   - Lore-Analizli Baslangic Guc Seviyesi: Yeni karakter kartlarinda ve hikayeye giren tum karakterlerde Hakem lore/vasif analiziyle Tier 1-5 guc seviyesi ve baslangic yetenekleri belirler (savascilar Tier 3+).',
+      '   - Zorlayici XP & Yetenek Bari (Oyuncu + Yan Karakterler): Egitim ve gercek catismada Sidecar Kasa/Hafiza uzerinden izlenen tecrube bari dolar (100/250/600/1200 esikleri, hizli egitim hilelerine Hakem reddi).',
+      '   - NSFW LoRA Denetim & Tutarlilik: Launcher Hata Ayiklama ve Kanit Paketi artik aktif/atlanan tum LoRA\'lari (loraAudit) gosterir; yari soyunuk/aksesuarli sahnelerde body_ref + CLIP=0 (LoraLoaderModelOnly) ile tutarli cizim saglanir.',
       '',
       '5) Kurulum bitince masaustundeki Webtoon RPG Studio kisayolundan (WebtoonRPG_Launcher.exe) baslatin.',
       '   - Launcher (http://127.0.0.1:3848) LM Studio, ComfyUI, Sidecar ve SillyTavern servislerini tek tikla baslatir.',
@@ -1028,7 +1028,7 @@ async function startServer() {
 
     const zipBuf = buildZipBuffer(entries);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.7.0-paket.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="webtoon-rpg-v7.9.0-paket.zip"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
   });
@@ -1055,14 +1055,14 @@ async function startServer() {
       }
 
       const pkgDir = path.join(__dirname, 'public', 'st-package');
-      let pkgVersion = '7.7.0';
+      let pkgVersion = '7.9.0';
       let pkgNotes = '';
       try {
         const vParsed = JSON.parse(fs.readFileSync(path.join(pkgDir, 'version.json'), 'utf8'));
         if (vParsed?.version) pkgVersion = String(vParsed.version);
         if (vParsed?.notes) pkgNotes = String(vParsed.notes).trim();
       } catch {
-        // default 7.7.0
+        // default 7.9.0
       }
 
       const defaultSummary = pkgNotes

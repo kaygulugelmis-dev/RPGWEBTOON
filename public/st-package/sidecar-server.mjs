@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.7.0)
+// SillyTavern Webtoon RPG — Pure Krea 2 Local Sidecar Orchestrator (v7.9.0)
+// v7.9.0: Hakem Güç Analizi, Zorlayıcı XP/Yetenek İlerleme Sistemi (Oyuncu + Yan Karakterler) & snofs NSFW LoRA/Çıplaklık Doğrulama Düzeltmesi
 // Stack: UNETLoader (krea2_turbo_fp8_scaled · default scaled dtype) + CLIPLoader (qwen3vl_4b bf16, type: krea2)
 //        + VAELoader (qwen_image_vae) + LoraLoaderModelOnly (krea2_identity_edit_v2)
 //        + TextEncodeKrea2Reference (character1..character4) + EmptySD3LatentImage + Native WebP Output
 //        + Strict Serialized Pipeline Mutex, Verified LM/ComfyUI Offload Barriers & Full-GPU LLM Reload
-//        + Universal Gemma 4 Behavioral Engine (Hybrid Threat Referee, Diegetic Injuries, Witness Isolation, Low-Token Key Memory)
+//        + Universal Gemma 4 Behavioral Engine (Warrior Tier 3+ Baseline, Stubborn Refusal, Coercion & Threat Referee, Diegetic Injuries, Witness Isolation)
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -220,7 +221,7 @@ function readPackageVersion() {
       if (p?.version) return (cachedPackageVersion = String(p.version));
     }
   } catch {}
-  return (cachedPackageVersion = '7.7.0');
+  return (cachedPackageVersion = '7.9.0');
 }
 
 const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
@@ -266,14 +267,19 @@ function normalizeActiveLoras(raw) {
   return out;
 }
 
-function shouldApplyLora(lora, scope = 'scene', safetyTag = 'safe', isBodySheet = false) {
-  if (!lora || !lora.enabled) return false;
-  if (scope === 'card' && lora.applyTo === 'scenes_only') return false;
+function explainLoraSkipReason(lora, scope = 'scene', safetyTag = 'safe', isBodySheet = false) {
+  if (!lora) return 'invalid_entry';
+  if (!lora.enabled) return 'disabled';
+  if (scope === 'card' && lora.applyTo === 'scenes_only') return 'scope_card_excluded';
   if (lora.applyTo === 'nsfw_only') {
     const sf = String(safetyTag || 'safe').toLowerCase();
-    return Boolean(isBodySheet || sf === 'nsfw' || sf === 'explicit');
+    if (!isBodySheet && sf !== 'nsfw' && sf !== 'explicit') return `safety_${sf}_not_nsfw`;
   }
-  return true;
+  return '';
+}
+
+function shouldApplyLora(lora, scope = 'scene', safetyTag = 'safe', isBodySheet = false) {
+  return explainLoraSkipReason(lora, scope, safetyTag, isBodySheet) === '';
 }
 
 function collectLoraTriggers(cfg, scope = 'scene', safetyTag = 'safe', isBodySheet = false) {
@@ -443,22 +449,102 @@ function writeDebugTraces(list) {
   } catch {}
 }
 
-function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
+function isGraphNodeLinkedToTarget(graph, startNodeId, targetNodeId, inputField = 'model') {
+  if (!graph || !startNodeId || !targetNodeId) return false;
+  let cur = graph[String(startNodeId)]?.inputs?.[inputField];
+  const visited = new Set();
+  while (Array.isArray(cur) && cur.length >= 1) {
+    const nid = String(cur[0]);
+    if (nid === String(targetNodeId)) return true;
+    if (visited.has(nid)) break;
+    visited.add(nid);
+    cur = graph[nid]?.inputs?.[inputField];
+  }
+  return false;
+}
+
+function extractWorkflowDebugParams(graph, compiled, cfg, seed, caps = {}, executedNodeIds = []) {
   const g = graph || {};
   const ks = g['8']?.inputs || {};
   const pos = g['5'] || {};
   const neg = g['6'] || {};
   const refLora = g['4'] || null;
+  const availableLoras = Array.isArray(caps?.availableLoras) ? caps.availableLoras : [];
+  const execSet = new Set((Array.isArray(executedNodeIds) ? executedNodeIds : []).map(String));
   const customLoras = [];
+  const appliedByName = new Map();
+
   for (const [nid, node] of Object.entries(g)) {
     if (Number(nid) >= 100 && (node?.class_type === 'LoraLoader' || node?.class_type === 'LoraLoaderModelOnly')) {
-      customLoras.push({
-        name: String(node.inputs?.lora_name || ''),
-        strengthModel: Number(node.inputs?.strength_model ?? 0),
-        strengthClip: node.class_type === 'LoraLoader' ? Number(node.inputs?.strength_clip ?? 0) : 0,
-      });
+      const lName = String(node.inputs?.lora_name || '');
+      const sModel = Number(node.inputs?.strength_model ?? 0);
+      const sClip = node.class_type === 'LoraLoader' ? Number(node.inputs?.strength_clip ?? 0) : 0;
+      const modelLinkedToKSampler = isGraphNodeLinkedToTarget(g, '8', nid, 'model');
+      const clipLinkedToTextEncode = node.class_type === 'LoraLoader'
+        ? isGraphNodeLinkedToTarget(g, '5', nid, 'clip')
+        : false;
+      const item = {
+        nodeId: String(nid),
+        nodeType: node.class_type,
+        name: lName,
+        strengthModel: sModel,
+        strengthClip: sClip,
+        modelLinkedToKSampler,
+        clipLinkedToTextEncode,
+        executedByComfy: execSet.size > 0 ? (execSet.has(String(nid)) || execSet.has('8')) : null,
+      };
+      customLoras.push(item);
+      appliedByName.set(lName.toLowerCase(), item);
+      const base = (lName.toLowerCase().split(/[\\/]/).pop() || '');
+      if (base) appliedByName.set(base, item);
     }
   }
+
+  const scope = compiled?.loraScope || (compiled?.isBodySheet || compiled?.isOutfitSheet ? 'card' : 'scene');
+  const safetyTag = compiled?.safetyTag || 'safe';
+  const configuredLoras = normalizeActiveLoras(cfg?.activeLoras);
+  const loraAudit = configuredLoras.map((l) => {
+    const rawLower = String(l.name || '').toLowerCase();
+    const rawBase = rawLower.split(/[\\/]/).pop() || rawLower;
+    const matchAvail = availableLoras.length
+      ? fuzzyMatch(availableLoras, l.name)
+      : { matched: null, resolved: l.name };
+    const resolvedName = matchAvail.resolved || l.name;
+    const graphNode = appliedByName.get(resolvedName.toLowerCase()) || appliedByName.get(rawLower) || appliedByName.get(rawBase) || null;
+    const skipReason = explainLoraSkipReason(l, scope, safetyTag, Boolean(compiled?.isBodySheet));
+    return {
+      name: l.name,
+      resolvedName,
+      applyTo: l.applyTo || 'all',
+      scope,
+      safetyTag,
+      applied: Boolean(graphNode) && !skipReason,
+      skippedReason: graphNode ? '' : (skipReason || 'not_attached_to_graph'),
+      nodeId: graphNode?.nodeId || null,
+      nodeType: graphNode?.nodeType || (l.strengthClip === 0 ? 'LoraLoaderModelOnly' : 'LoraLoader'),
+      strengthModel: graphNode ? graphNode.strengthModel : l.strengthModel,
+      strengthClip: graphNode ? graphNode.strengthClip : l.strengthClip,
+      verifiedInComfy: availableLoras.length > 0 ? Boolean(matchAvail.matched) : null,
+      modelLinkedToKSampler: graphNode ? graphNode.modelLinkedToKSampler : false,
+      clipLinkedToTextEncode: graphNode ? graphNode.clipLinkedToTextEncode : false,
+      executedByComfy: graphNode ? graphNode.executedByComfy : false,
+    };
+  });
+
+  const refLoraName = String(refLora?.inputs?.lora_name || '');
+  const refLoraAudit = refLoraName
+    ? {
+        name: refLoraName,
+        nodeId: '4',
+        nodeType: refLora?.class_type || 'LoraLoaderModelOnly',
+        applied: true,
+        strengthModel: refLora?.inputs?.strength_text_fusion ?? refLora?.inputs?.strength_model ?? 1,
+        verifiedInComfy: availableLoras.length > 0 ? Boolean(fuzzyMatch(availableLoras, refLoraName).matched) : null,
+        modelLinkedToKSampler: isGraphNodeLinkedToTarget(g, '8', '4', 'model'),
+        executedByComfy: execSet.size > 0 ? (execSet.has('4') || execSet.has('8')) : null,
+      }
+    : null;
+
   const accelNodes = [];
   if (g['1']?.inputs?.weight_dtype && g['1'].inputs.weight_dtype !== 'default') accelNodes.push(`dtype:${g['1'].inputs.weight_dtype}`);
   if (g['12']?.class_type) accelNodes.push(g['12'].class_type);
@@ -474,9 +560,10 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
     clipType: String(g['2']?.inputs?.type || 'krea2'),
     vaeName: String(g['3']?.inputs?.vae_name || cfg.vaeName || ''),
     refLoraNode: refLora?.class_type || 'none',
-    refLoraName: String(refLora?.inputs?.lora_name || ''),
+    refLoraName,
     refLoraTextFusion: refLora?.inputs?.strength_text_fusion ?? refLora?.inputs?.strength_model ?? null,
     refLoraDitBody: refLora?.inputs?.strength_dit_body ?? null,
+    refLoraAudit,
     layoutSplit: pos.inputs?.layout_split ?? null,
     samplingShift: g['11']?.inputs?.shift ?? 0,
     steps: Number(ks.steps ?? cfg.steps ?? 8),
@@ -486,6 +573,7 @@ function extractWorkflowDebugParams(graph, compiled, cfg, seed) {
     denoise: Number(ks.denoise ?? 1.0),
     seed: Number(ks.seed ?? seed ?? 0),
     customLoras,
+    loraAudit,
     actualPositiveSent: String(pos.inputs?.prompt ?? pos.inputs?.text ?? compiled?.prompt ?? ''),
     actualNegativeSent:
       neg.class_type === 'ConditioningZeroOut'
@@ -622,11 +710,65 @@ const createEmptyBodySheet = (bodyTags = '') => ({
   updated_at: new Date().toISOString(),
 });
 
+const XP_TIER_THRESHOLDS = { 1: 100, 2: 250, 3: 600, 4: 1200, 5: 0 };
+function getXpThresholdForTier(tier) {
+  const t = Math.round(clampNum(tier, 1, 5, 2));
+  return XP_TIER_THRESHOLDS[t] ?? 0;
+}
+
+const VALID_SKILL_MASTERIES = ['Acemi', 'Temel', 'Yetkin', 'Usta'];
+function normalizeSkillsList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const it of raw) {
+    if (!it) continue;
+    const name = typeof it === 'string' ? normTxt(it).slice(0, 48) : normTxt(it.name || '').slice(0, 48);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    const cat = typeof it === 'object' && ['combat', 'magic', 'stealth', 'craft', 'social', 'survival', 'general'].includes(it.category)
+      ? it.category
+      : 'general';
+    const mast = typeof it === 'object' && VALID_SKILL_MASTERIES.includes(it.mastery) ? it.mastery : 'Temel';
+    out.push({
+      name,
+      category: cat,
+      mastery: mast,
+      practice_xp: typeof it === 'object' ? Math.max(0, Math.round(Number(it.practice_xp) || 0)) : 0,
+      learned_turn: typeof it === 'object' ? Math.max(0, Math.round(Number(it.learned_turn) || 0)) : 0,
+      source: typeof it === 'object' ? normTxt(it.source || '').slice(0, 48) : '',
+    });
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+function normalizeXpLog(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x) => x && typeof x === 'object' && String(x.reason || '').trim())
+    .slice(-24)
+    .map((x) => ({
+      turn: Math.max(0, Math.round(Number(x.turn) || 0)),
+      delta: Math.round(Number(x.delta) || 0),
+      reason: normTxt(x.reason || '').slice(0, 140),
+      category: normTxt(x.category || 'training').slice(0, 32),
+      status: ['awarded', 'rejected', 'level_up', 'skill_up'].includes(x.status) ? x.status : 'awarded',
+    }));
+}
+
 const createEmptyPlayerState = () => ({
   alive: true,
   death_reason: '',
   power_tier: 2,
+  combat_role: 'civilian',
   power_basis: '',
+  xp: 0,
+  xp_next: getXpThresholdForTier(2),
+  skills: [],
+  xp_log: [],
+  last_xp_turn: 0,
+  power_assessed_by_referee: false,
   injuries: [],
   condition: '',
 });
@@ -689,6 +831,77 @@ function findCanonicalCharKey(chars, raw) {
 const computeOutfitSig = (o) =>
   `${[...(o.pieces || [])].map((s) => s.toLowerCase().trim()).filter(Boolean).sort().join('|')}##${[...(o.condition_tags || [])].map((s) => s.toLowerCase().trim()).filter(Boolean).sort().join('|')}`;
 
+const COMBAT_BOSS_RE = /\b(?:archmage|warlord|demon\s+lord|overlord|godlike|demigod|apex\s+predator|elder\s+dragon|dragon|titan|legendary\s+(?:warrior|knight|mage|assassin)|grandmaster|emperor|queen\s+of)\b|efsanevi|ba[şs]b[üu]y[üu]c[üu]|b[üu]y[üu]k\s+usta|ejderha|tanr[ıi]sal|imparator/i;
+const COMBAT_ELITE_RE = /\b(?:elite|veteran|commander|captain|champion|master\s+(?:swordsman|assassin|fighter|mage|hunter)|high\s+knight|royal\s+guard|inquisitor|paladin\s+captain|special\s+forces|black\s+ops|assassin\s+guild)\b|elit|k[ıi]demli|usta\s+(?:sava[şs][çc][ıi]|suikast[çc][ıi]|k[ıi]l[ıi][çc]|b[üu]y[üu]c[üu])|komutan|y[üu]zba[şs][ıi]|[şs]ampiyon|kraliyet\s+muhaf[ıi]z[ıi]|engizisyon/i;
+const COMBAT_TRAINED_RE = /\b(?:warrior|fighter|knight|guard|sentinel|watchman|soldier|mercenary|sellsword|hunter|bounty\s+hunter|ranger|assassin|rogue|thief|bodyguard|gladiator|paladin|samurai|ninja|ronin|mage|wizard|sorcerer|warlock|witch|adventurer|duelist|brawler|commando|operative|agent|officer|detective|enforcer|bandit|pirate|raider|barbarian|monk|templar|slayer|valkyrie|werewolf|vampire|martial\s+artist|trained\s+in\s+combat|armed|leather\s+armor|chest\s*guards?|plate\s+armor|chainmail|cuirass|breastplate|pauldron|shield|sword|greatsword|katana|blade|dagger|knives|spear|halberd|bow|crossbow|rifle|pistol|revolver|shotgun|firearm|holster|weapon)\b|sava[şs][çc][ıi]|d[öo]v[üu][şs][çc][üu]|muhaf[ıi]z|bek[çc]i|asker|paral[ıi]\s+asker|avc[ıi]|kelle\s+avc[ıi]s[ıi]|suikast[çc][ıi]|koruma|gladyat[öo]r|b[üu]y[üu]c[üu]|macerac[ıi]|ajan|haydut|korsan|samuray|ninja|kurtadam|vampir|silahl[ıi]|z[ıi]rh|k[ıi]l[ıi][çc]|han[çc]er|b[ıi][çc]ak|kalkan|m[ıi]zrak|tabanca|t[üu]fek/i;
+const CIVILIAN_ONLY_RE = /\b(?:civilian|unarmed\s+(?:villager|citizen|maid|servant|child|merchant)|peasant|villager|innkeeper|barmaid|merchant|clerk|scholar|beggar|child|elderly|servant|housemaid)\b|sivil|k[öo]yl[üu]|t[üu]ccar|hizmet[çc]i|katip|dilenci|hanc[ıi]|[çc]ocuk/i;
+
+function extractCharacterFocusedSnippet(fullText = '', charName = '') {
+  const txt = String(fullText || '');
+  if (!txt) return '';
+  const cleanName = String(charName || '').replace(/[_-]+/g, ' ').trim();
+  if (!cleanName) return txt.slice(0, 600);
+  const firstWord = cleanName.split(/\s+/)[0];
+  if (!firstWord || firstWord.length < 2) return txt.slice(0, 600);
+  const esc = firstWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lines = txt.split(/(?<=[.!?\n])\s+/).filter((seg) => new RegExp(`\\b${esc}\\b`, 'i').test(seg));
+  return lines.join(' ').slice(0, 800);
+}
+
+function inferNpcPowerProfile(raw = {}, contextText = '') {
+  const savedRole = ['civilian', 'combatant', 'elite', 'boss'].includes(raw?.combat_role) ? raw.combat_role : '';
+  const rawTier = Number(raw?.power_tier);
+  const wearJoined = Array.isArray(raw?.wear) ? raw.wear.join(', ') : (Array.isArray(raw?.wear_set) ? raw.wear_set.join(', ') : '');
+  const propsJoined = Array.isArray(raw?.props) ? raw.props.join(', ') : '';
+  const evidenceText = [
+    raw?.name || '',
+    raw?.combat_role || '',
+    raw?.power_basis || '',
+    raw?.personality || '',
+    raw?.secret || '',
+    raw?.base_tags || '',
+    wearJoined,
+    propsJoined,
+    contextText || '',
+  ].filter(Boolean).join(' ');
+
+  let inferredRole = savedRole || 'civilian';
+  let minTier = 2;
+  let basis = normTxt(raw?.power_basis || '').slice(0, 120);
+
+  if (COMBAT_BOSS_RE.test(evidenceText)) {
+    inferredRole = 'boss';
+    minTier = 5;
+    if (!basis) basis = 'Efsanevi / Usta Üstü Savaşçı';
+  } else if (COMBAT_ELITE_RE.test(evidenceText)) {
+    inferredRole = 'elite';
+    minTier = 4;
+    if (!basis) basis = 'Elit / Kıdemli Savaşçı';
+  } else if (COMBAT_TRAINED_RE.test(evidenceText) || savedRole === 'combatant') {
+    inferredRole = 'combatant';
+    minTier = 3;
+    if (!basis) basis = 'Deneyimli / Eğitimli Savaşçı';
+  } else if (savedRole === 'elite') {
+    minTier = 4;
+  } else if (savedRole === 'boss') {
+    minTier = 5;
+  } else if (CIVILIAN_ONLY_RE.test(evidenceText)) {
+    inferredRole = 'civilian';
+    minTier = /\b(?:child|elderly|beggar|defenseless)\b|[çc]ocuk|ya[şs]l[ıi]|savunmas[ıi]z/i.test(evidenceText) ? 1 : 2;
+    if (!basis) basis = minTier === 1 ? 'Savunmasız / Sivil' : 'Normal Sivil';
+  }
+
+  let powerTier = Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5 ? Math.round(rawTier) : minTier;
+  if (!raw?.power_locked && inferredRole !== 'civilian' && powerTier < minTier) {
+    powerTier = minTier;
+  }
+  return {
+    power_tier: Math.round(clampNum(powerTier, 1, 5, minTier)),
+    combat_role: inferredRole,
+    power_basis: basis || (powerTier >= 3 ? 'Deneyimli / Eğitimli Savaşçı' : 'Normal'),
+  };
+}
+
 function normalizeCharRecord(raw, fallbackName) {
   const name = raw.name || fallbackName;
   const baseTags = normTxt(raw.base_tags || '');
@@ -724,6 +937,7 @@ function normalizeCharRecord(raw, fallbackName) {
       version: Number(v.version) || 0,
       needs_regen: v.needs_regen ?? !(v.current_image_file || v.base_image_file),
       skip_prev_ref: Boolean(v.skip_prev_ref),
+      partial_undressed: Boolean(v.partial_undressed),
       created_at: v.created_at || now,
       updated_at: v.updated_at || now,
     };
@@ -734,7 +948,7 @@ function normalizeCharRecord(raw, fallbackName) {
   if (!isNude && Object.keys(wardrobe).length === 0 && rawWear.length > 0 && !rawWear.every((w) => /^(nude|none|bare)$/i.test(w))) {
     wardrobe.outfit_1 = {
       id: 'outfit_1', label: 'Varsayılan Kıyafet', pieces: rawWear, accessories: [], condition_tags: [],
-      base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0, needs_regen: true, skip_prev_ref: false,
+      base_image_file: null, current_image_file: null, last_rendered_signature: '', version: 0, needs_regen: true, skip_prev_ref: false, partial_undressed: Boolean(raw.partial_undressed),
       created_at: now, updated_at: now,
     };
     activeId = 'outfit_1';
@@ -742,9 +956,13 @@ function normalizeCharRecord(raw, fallbackName) {
   if (activeId && !wardrobe[activeId]) activeId = Object.keys(wardrobe)[0] || null;
   if (!isNude && !activeId && Object.keys(wardrobe).length > 0) activeId = Object.keys(wardrobe)[0];
   const act = activeId ? wardrobe[activeId] : null;
+  const resolvedWear = isNude ? [] : act ? [...act.pieces] : rawWear;
+  const powerProfile = inferNpcPowerProfile({ ...raw, name, wear: resolvedWear });
+  const resolvedTier = powerProfile.power_tier;
+  const resolvedXpNext = getXpThresholdForTier(resolvedTier);
   return {
     name, species: raw.species === 'other' ? 'other' : 'human', gender_tag: genderTag, base_tags: baseTags,
-    wear: isNude ? [] : act ? [...act.pieces] : rawWear,
+    wear: resolvedWear,
     accessories: Array.isArray(raw.accessories) ? raw.accessories.map(normTxt).filter(Boolean) : [],
     marks: Array.isArray(raw.marks) ? raw.marks.map(normTxt).filter(Boolean) : [...bs.permanent_marks],
     props: Array.isArray(raw.props) ? raw.props.map(normTxt).filter(Boolean) : [],
@@ -753,6 +971,17 @@ function normalizeCharRecord(raw, fallbackName) {
     body_sheet: bs, wardrobe, active_outfit_id: isNude ? null : activeId, is_nude: isNude,
     outfit_modified: Boolean(act && act.condition_tags.length > 0), last_loc: raw.last_loc || '',
     status: raw.status === 'offscreen' ? 'offscreen' : 'present',
+    is_player: Boolean(raw.is_player),
+    power_tier: resolvedTier,
+    combat_role: powerProfile.combat_role,
+    power_basis: powerProfile.power_basis,
+    power_locked: Boolean(raw.power_locked),
+    power_assessed_by_referee: Boolean(raw.power_assessed_by_referee),
+    xp: Math.max(0, Math.round(Number(raw.xp) || 0)),
+    xp_next: resolvedXpNext,
+    skills: normalizeSkillsList(raw.skills),
+    xp_log: normalizeXpLog(raw.xp_log),
+    last_xp_turn: Math.max(0, Math.round(Number(raw.last_xp_turn) || 0)),
   };
 }
 
@@ -770,11 +999,22 @@ function normalizePlayerState(raw) {
           turn_added: Number(it.turn_added || 0),
         }))
     : [];
+  const tier = Math.round(clampNum(raw.power_tier, 1, 5, 2));
+  const role = ['civilian', 'combatant', 'elite', 'boss'].includes(raw.combat_role)
+    ? raw.combat_role
+    : (tier >= 5 ? 'boss' : tier >= 4 ? 'elite' : tier >= 3 ? 'combatant' : 'civilian');
   return {
     alive: raw.alive !== false,
     death_reason: normTxt(raw.death_reason || '').slice(0, 180),
-    power_tier: Math.round(clampNum(raw.power_tier, 1, 5, 2)),
+    power_tier: tier,
+    combat_role: role,
     power_basis: normTxt(raw.power_basis || '').slice(0, 120),
+    xp: Math.max(0, Math.round(Number(raw.xp) || 0)),
+    xp_next: getXpThresholdForTier(tier),
+    skills: normalizeSkillsList(raw.skills),
+    xp_log: normalizeXpLog(raw.xp_log),
+    last_xp_turn: Math.max(0, Math.round(Number(raw.last_xp_turn) || 0)),
+    power_assessed_by_referee: Boolean(raw.power_assessed_by_referee),
     injuries,
     condition: normTxt(raw.condition || '').slice(0, 120),
   };
@@ -964,10 +1204,13 @@ function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = ''
   const isFemale = String(genderTag || '').includes('girl');
   const explicitTopless = /\b(?:topless|shirtless|bare\s+chest|bare\s+breasts|no\s+shirt|no\s+top|without\s+(?:a\s+)?shirt)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(condJoined);
   const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
-  const isTopless = clean.length > 0 && (explicitTopless || (Boolean(isPartiallyUndressed) && !hasUpper));
-  const isBottomless = clean.length > 0 && (explicitBottomless || (Boolean(isPartiallyUndressed) && !hasLower));
-  const isAccessoriesOnly = clean.length > 0 && Boolean(isPartiallyUndressed) && !hasUpper && !hasLower;
-  const isSensitiveOnly = clean.length > 0 && Boolean(isPartiallyUndressed) && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
+  const explicitExposedBody = /\b(?:exposed\s+skin|naked|nude|completely\s+bare|unclothed)\b/i.test(condJoined);
+  // Auto-infer partial undressing if character has footwear/accessories ONLY with zero upper and zero lower garments!
+  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || (clean.length > 0 && !hasUpper && !hasLower);
+  const isTopless = clean.length > 0 && (explicitTopless || (effectivePartial && !hasUpper));
+  const isBottomless = clean.length > 0 && (explicitBottomless || (effectivePartial && !hasLower));
+  const isAccessoriesOnly = clean.length > 0 && effectivePartial && !hasUpper && !hasLower;
+  const isSensitiveOnly = clean.length > 0 && effectivePartial && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
   const isExplicitPartial = isTopless || isBottomless || isAccessoriesOnly;
   const isPartial = isExplicitPartial || isSensitiveOnly;
   return { hasUpperFull, hasBra, hasLowerFull, hasPanties, hasUpper, hasLower, isFemale, isTopless, isBottomless, isAccessoriesOnly, isSensitiveOnly, isExplicitPartial, isPartial };
@@ -1083,9 +1326,13 @@ function findMatchingOutfitId(ch, label, pieces = []) {
   return null;
 }
 
-function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
+function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {}) {
   const delta = normalizePass2Delta(rawDelta);
   const reg = JSON.parse(JSON.stringify(prevReg));
+  const cardDescFull = String(userContext?.characterCard?.description || '').trim();
+  const cardNameFull = String(userContext?.characterCard?.name || '').trim();
+  const userNameCandidate = String(userContext?.userPersona?.name || userContext?.userName || '').trim();
+  const userMsgText = String(userContext?.userMsg || '').trim();
   reg.turn_count = (reg.turn_count || 0) + 1;
   if (delta.is_world_setup) {
     reg.lore_initialized = true;
@@ -1324,6 +1571,36 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
       if (ch.is_nude || ch.species === 'other') ch.body_sheet.needs_regen = true;
     }
     ch.outfit_modified = Boolean(ch.active_outfit_id && ch.wardrobe[ch.active_outfit_id]?.condition_tags?.length);
+
+    // v7.8.0: Continuously classify & preserve Power Tier 3+ baseline for warriors/combatants/armed NPCs
+    const isPlayerChar = Boolean(ch.is_player) || (userNameCandidate && !isPlaceholderPersonaName(userNameCandidate) && safeName.toLowerCase().replace(/[\s_-]+/g, '') === userNameCandidate.toLowerCase().replace(/[\s_-]+/g, ''));
+    if (isPlayerChar) {
+      ch.is_player = true;
+      ch.power_tier = normalizePlayerState(reg.player_state).power_tier;
+    } else if (!ch.power_locked) {
+      const charCardHint = cardNameFull && safeName.toLowerCase().includes(cardNameFull.toLowerCase().split(/\s+/)[0] || '')
+        ? `${cardNameFull}: ${cardDescFull}`
+        : extractCharacterFocusedSnippet(cardDescFull, safeName);
+      const storyCharHint = extractCharacterFocusedSnippet(storyContext, safeName);
+      const inferredProf = inferNpcPowerProfile(
+        {
+          ...ch,
+          wear: ch.wear,
+          props: ch.props,
+          posture: item.posture || '',
+        },
+        `${charCardHint} ${storyCharHint} ${item.posture || ''}`
+      );
+      if (inferredProf.power_tier > (ch.power_tier || 2) || (inferredProf.combat_role !== 'civilian' && ch.combat_role === 'civilian')) {
+        ch.power_tier = Math.max(ch.power_tier || 2, inferredProf.power_tier);
+        ch.combat_role = inferredProf.combat_role;
+        ch.power_basis = inferredProf.power_basis;
+      } else if (!ch.combat_role) {
+        ch.combat_role = inferredProf.combat_role;
+        ch.power_tier = ch.power_tier || inferredProf.power_tier;
+        ch.power_basis = ch.power_basis || inferredProf.power_basis;
+      }
+    }
   }
 
   for (const c of Object.values(reg.characters)) if (!seen.has(c.name)) c.status = 'offscreen';
@@ -1401,10 +1678,24 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
 
     if (Array.isArray(nu.npc_updates) && nu.npc_updates.length) {
       for (const np of nu.npc_updates) {
-        const nName = normTxt(np?.name || '').slice(0, 64);
-        if (!nName || isPlaceholderPersonaName(nName)) continue;
-        const prevAtt = reg.social_ledger.npc_attitudes[nName] || {};
-        reg.social_ledger.npc_attitudes[nName] = {
+        const rawNpcName = normTxt(np?.name || '').slice(0, 64);
+        if (!rawNpcName || isPlaceholderPersonaName(rawNpcName)) continue;
+        const canonicalNpcKey = findCanonicalCharKey(reg.characters, rawNpcName) || rawNpcName;
+        const targetChar = reg.characters[canonicalNpcKey] || null;
+        if (targetChar?.is_player) continue;
+        if (targetChar && !targetChar.power_locked) {
+          if (['civilian', 'combatant', 'elite', 'boss'].includes(np?.combat_role)) {
+            targetChar.combat_role = np.combat_role;
+          }
+          if (Number.isFinite(Number(np?.power_tier)) && Number(np.power_tier) >= 1 && Number(np.power_tier) <= 5) {
+            const requestedTier = Math.round(Number(np.power_tier));
+            targetChar.power_tier = targetChar.combat_role && targetChar.combat_role !== 'civilian'
+              ? Math.max(3, requestedTier)
+              : requestedTier;
+          }
+        }
+        const prevAtt = reg.social_ledger.npc_attitudes[canonicalNpcKey] || {};
+        reg.social_ledger.npc_attitudes[canonicalNpcKey] = {
           stance: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'].includes(np?.stance) ? np.stance : (prevAtt.stance || 'neutral'),
           trust_note: normTxt(np?.note || prevAtt.trust_note || '').slice(0, 140),
           grievance_or_debt: normTxt(np?.grievance_or_debt || prevAtt.grievance_or_debt || '').slice(0, 140),
@@ -1463,6 +1754,264 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '') {
         reg.social_ledger.witness_records = reg.social_ledger.witness_records.slice(-45);
       }
     }
+  }
+
+  // v7.8.0: Deterministic Attitude & Coercion Resistance Fallback so NPCs NEVER stay invisible/empty in npc_attitudes
+  const coercedThisTurn = Boolean(userMsgText && COERCION_DOMINATION_RE.test(userMsgText));
+  for (const ch of Object.values(reg.characters || {})) {
+    if (!ch || ch.status === 'offscreen' || ch.is_player || isPlaceholderPersonaName(ch.name)) continue;
+    if (userNameCandidate && !isPlaceholderPersonaName(userNameCandidate) && ch.name.toLowerCase().replace(/[\s_-]+/g, '') === userNameCandidate.toLowerCase().replace(/[\s_-]+/g, '')) {
+      ch.is_player = true;
+      continue;
+    }
+    if (!reg.social_ledger.npc_attitudes[ch.name]) {
+      const charSnippet = `${extractCharacterFocusedSnippet(cardDescFull, ch.name)} ${extractCharacterFocusedSnippet(storyContext, ch.name)} ${ch.personality || ''} ${ch.secret || ''}`;
+      let seededStance = 'wary';
+      let seededNote = ch.combat_role !== 'civilian' ? 'Eğitimli/gururlu savaşçı; emir ve hakarete boyun eğmez.' : 'Yabancıya karşı temkinli; kendi iradesine sahip.';
+      if (/\b(?:hostile|rival|enemy|hate|despise|glare|snarl|loathe|adversary|antagonist)\b|d[üu][şs]man|rakip|nefret|[öo]fke|ters\s+bak|tiksin/i.test(charSnippet)) {
+        seededStance = 'hostile';
+        seededNote = 'Düşmanca/rakip tutum; baskı ve aşağılamaya sert direnir.';
+      } else if (/\b(?:friendly|ally|warm|trusting|devoted|loyal)\b|dost|m[üu]ttefik|sad[ıi]k/i.test(charSnippet)) {
+        seededStance = 'friendly';
+        seededNote = 'Başlangıçta dostane; ancak onur ve sınır ihlalini kabul etmez.';
+      } else if (/\b(?:terrified|frightened|cowering)\b|korkmu[şs]|[üu]rkm[üu][şs]/i.test(charSnippet) && ch.combat_role === 'civilian') {
+        seededStance = 'fearful';
+      }
+      reg.social_ledger.npc_attitudes[ch.name] = {
+        stance: seededStance,
+        trust_note: seededNote,
+        grievance_or_debt: coercedThisTurn && seededStance !== 'friendly' ? 'Oyuncu baskı/aşağılama girişiminde bulundu' : '',
+        last_interaction_turn: reg.turn_count,
+      };
+    } else if (coercedThisTurn) {
+      const att = reg.social_ledger.npc_attitudes[ch.name];
+      if (att.stance !== 'romantic' && att.stance !== 'hostile') {
+        att.stance = att.stance === 'friendly' ? 'wary' : 'hostile';
+      }
+      if (!att.grievance_or_debt) {
+        att.grievance_or_debt = 'Baskı/emir/aşağılama girişimine öfke duyuyor';
+      }
+      att.last_interaction_turn = reg.turn_count;
+    }
+  }
+
+  // v7.9.0: Tough & Fair XP Bar + Skill Learning Progression (Player + Side Characters)
+  const progEvents = Array.isArray(nu?.progression_events) ? nu.progression_events : [];
+  if (progEvents.length) {
+    evaluateAndApplyCharacterXp(reg, progEvents, userMsgText, storyContext, {
+      userNameCandidate,
+      turn: reg.turn_count,
+    });
+  } else {
+    // Keep player_state & player char record synchronized even when no XP event fired
+    const pChar = Object.values(reg.characters || {}).find((c) => c && c.is_player);
+    if (pChar) {
+      pChar.power_tier = reg.player_state.power_tier;
+      pChar.combat_role = reg.player_state.combat_role;
+      pChar.power_basis = reg.player_state.power_basis || pChar.power_basis;
+      pChar.xp = reg.player_state.xp;
+      pChar.xp_next = reg.player_state.xp_next;
+      pChar.skills = normalizeSkillsList(reg.player_state.skills);
+      pChar.xp_log = normalizeXpLog(reg.player_state.xp_log);
+      pChar.last_xp_turn = reg.player_state.last_xp_turn;
+      pChar.power_assessed_by_referee = Boolean(reg.player_state.power_assessed_by_referee || pChar.power_assessed_by_referee);
+    }
+  }
+  return reg;
+}
+
+const INSTANT_TRAINING_CHEESE_RE = /(?:(?:\b(?:5|10|20|50|100|bin)\s+y[ıi]l(?:d[ıi]r|ca)?|bir\s+(?:anda|gecede|g[üu]nde)|an[ıi]nda|tek\s+seferde|hemen|kolayca)\s+(?:[çc]al[ıi][şs]t[ıi]m|[öo][ğg]rendim|ustala[şs]t[ıi]m|uzmanla[şs]t[ıi]m|g[üu][çc]lendim|seviye\s+atlad[ıi]m)|\b(?:years?\s+of\s+training\s+in\s+(?:a\s+second|seconds|moments|one\s+night|overnight)|instant(?:ly)?\s+(?:master(?:ed)?|learn(?:ed)?|level(?:ed)?\s+up)|master(?:ed)?\s+overnight)\b)/i;
+
+function skillMasteryFromPracticeXp(pxp = 0) {
+  const n = Math.max(0, Number(pxp) || 0);
+  if (n >= 220) return 'Usta';
+  if (n >= 90) return 'Yetkin';
+  if (n >= 30) return 'Temel';
+  return 'Acemi';
+}
+
+function roleForPowerTier(tier = 2, currentRole = 'civilian') {
+  const t = Math.round(clampNum(tier, 1, 5, 2));
+  if (t >= 5) return 'boss';
+  if (t >= 4) return 'elite';
+  if (t >= 3) return currentRole === 'civilian' ? 'combatant' : currentRole;
+  return currentRole || 'civilian';
+}
+
+function evaluateAndApplyCharacterXp(reg, events = [], userMsgText = '', aiStoryText = '', opts = {}) {
+  if (!reg || !Array.isArray(events) || !events.length) return reg;
+  const turn = Number(opts.turn || reg.turn_count || 1);
+  reg.player_state = normalizePlayerState(reg.player_state);
+  const userNorm = String(opts.userNameCandidate || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const isCheeseAttempt = Boolean(userMsgText && INSTANT_TRAINING_CHEESE_RE.test(userMsgText));
+
+  const tierXpTable = {
+    1: { trivial: 0, minor: 5, moderate: 12, major: 22 },
+    2: { trivial: 0, minor: 5, moderate: 12, major: 22 },
+    3: { trivial: 0, minor: 3, moderate: 8, major: 16 },
+    4: { trivial: 0, minor: 0, moderate: 5, major: 10 },
+    5: { trivial: 0, minor: 0, moderate: 0, major: 0 },
+  };
+
+  for (const ev of events.slice(0, 4)) {
+    if (!ev || typeof ev !== 'object') continue;
+    const rawCharName = normTxt(ev.char_name || '');
+    if (!rawCharName || isPlaceholderPersonaName(rawCharName)) continue;
+    const rawNorm = rawCharName.toLowerCase().replace(/[\s_-]+/g, '');
+    let cKey = findCanonicalCharKey(reg.characters, rawCharName);
+    let targetChar = cKey ? reg.characters[cKey] : null;
+    const isPlayerTarget = Boolean(
+      targetChar?.is_player ||
+      rawNorm === 'player' ||
+      rawNorm === 'oyuncu' ||
+      rawNorm === 'user' ||
+      (userNorm && rawNorm === userNorm)
+    );
+    if (!targetChar && isPlayerTarget) {
+      targetChar = Object.values(reg.characters || {}).find((c) => c && c.is_player) || null;
+      if (targetChar) cKey = targetChar.name;
+    }
+    if (!targetChar && !isPlayerTarget) continue;
+
+    const curTier = isPlayerTarget
+      ? Math.max(1, Math.min(5, Number(reg.player_state.power_tier || targetChar?.power_tier || 2)))
+      : Math.max(1, Math.min(5, Number(targetChar.power_tier || 2)));
+    const lastXpTurn = isPlayerTarget
+      ? Math.max(0, Number(reg.player_state.last_xp_turn || targetChar?.last_xp_turn || 0))
+      : Math.max(0, Number(targetChar.last_xp_turn || 0));
+
+    // Cooldown: max 1 XP gain per character per turn
+    if (lastXpTurn >= turn) continue;
+
+    const quality = ['trivial', 'minor', 'moderate', 'major'].includes(ev.effort_quality) ? ev.effort_quality : 'trivial';
+    const category = ['training', 'skill_practice', 'combat_experience', 'study', 'trivial'].includes(ev.category) ? ev.category : 'training';
+    const reasonText = normTxt(ev.reason || '').slice(0, 140) || category;
+
+    // Strict anti-generosity & anti-cheese enforcement
+    let earned = Boolean(ev.earned) && quality !== 'trivial' && category !== 'trivial';
+    if (isPlayerTarget && isCheeseAttempt) {
+      earned = false;
+    }
+    const table = tierXpTable[curTier] || tierXpTable[5];
+    let xpDelta = earned ? Math.min(25, Number(table[quality] || 0)) : 0;
+
+    if (curTier >= 5 && earned) {
+      xpDelta = 0;
+    }
+
+    const pushLog = (entry) => {
+      if (isPlayerTarget) {
+        reg.player_state.xp_log = normalizeXpLog([...(reg.player_state.xp_log || []), entry]);
+        if (targetChar) targetChar.xp_log = [...reg.player_state.xp_log];
+      } else if (targetChar) {
+        targetChar.xp_log = normalizeXpLog([...(targetChar.xp_log || []), entry]);
+      }
+    };
+
+    if (xpDelta <= 0) {
+      // Log rejection only when an explicit training/powergaming attempt happened, not background trivial chatter
+      if (ev.earned === false || (isPlayerTarget && isCheeseAttempt) || category === 'training' || category === 'skill_practice') {
+        pushLog({
+          turn,
+          delta: 0,
+          reason: isCheeseAttempt ? 'Tek satırlık/anında ustalık iddiası hakem tarafından reddedildi' : `${reasonText} (tecrübe kazandırmadı)`,
+          category,
+          status: 'rejected',
+        });
+      }
+      continue;
+    }
+
+    // Apply XP + skill practice + strict tier-up threshold check
+    const curXp = isPlayerTarget ? (reg.player_state.xp || 0) : (targetChar.xp || 0);
+    let nextXp = curXp + xpDelta;
+    let nextTier = curTier;
+    let nextReq = getXpThresholdForTier(nextTier);
+    let logStatus = 'awarded';
+
+    const rawSkills = isPlayerTarget
+      ? normalizeSkillsList(reg.player_state.skills)
+      : normalizeSkillsList(targetChar.skills);
+    const skillName = normTxt(ev.skill_name || '').slice(0, 48);
+    if (skillName) {
+      const idx = rawSkills.findIndex((s) => s.name.toLowerCase() === skillName.toLowerCase());
+      if (idx >= 0) {
+        const prevLv = rawSkills[idx].level;
+        const nextPxp = (rawSkills[idx].practice_xp || 0) + xpDelta;
+        const nextLv = skillMasteryFromPracticeXp(nextPxp);
+        rawSkills[idx] = {
+          ...rawSkills[idx],
+          practice_xp: nextPxp,
+          level: nextLv,
+          note: normTxt(ev.skill_note || rawSkills[idx].note || '').slice(0, 120),
+        };
+        if (nextLv !== prevLv) logStatus = 'skill_up';
+      } else if (rawSkills.length < 16) {
+        rawSkills.push({
+          name: skillName,
+          level: skillMasteryFromPracticeXp(xpDelta),
+          practice_xp: xpDelta,
+          note: normTxt(ev.skill_note || reasonText).slice(0, 120),
+        });
+      }
+    }
+
+    while (nextTier < 5 && nextReq > 0 && nextXp >= nextReq) {
+      nextXp -= nextReq;
+      nextTier += 1;
+      nextReq = getXpThresholdForTier(nextTier);
+      logStatus = 'level_up';
+      const who = targetChar?.name || rawCharName;
+      reg.key_memories = normalizeKeyMemories([
+        ...(reg.key_memories || []),
+        {
+          id: `km_lvl_${turn}_${slugifyId(who)}_${Date.now()}`,
+          turn,
+          importance: 'major',
+          summary: `${who} zorlu eğitim ve tecrübe sonucunda Güç Seviyesi ${nextTier}/5 aşamasına ulaştı.`,
+          entities: [who],
+          locations: reg.loc ? [reg.loc] : [],
+          factions: [],
+          visibility: 'local_witnesses',
+        },
+      ]);
+    }
+    if (nextTier >= 5) {
+      nextReq = 0;
+    }
+
+    const logEntry = {
+      turn,
+      delta: xpDelta,
+      reason: skillName ? `${reasonText} (${skillName})` : reasonText,
+      category,
+      status: logStatus,
+    };
+
+    if (isPlayerTarget) {
+      reg.player_state.xp = nextXp;
+      reg.player_state.power_tier = nextTier;
+      reg.player_state.combat_role = roleForPowerTier(nextTier, reg.player_state.combat_role);
+      reg.player_state.xp_next = nextReq;
+      reg.player_state.skills = rawSkills;
+      reg.player_state.last_xp_turn = turn;
+      if (targetChar) {
+        targetChar.xp = nextXp;
+        targetChar.power_tier = nextTier;
+        targetChar.combat_role = reg.player_state.combat_role;
+        targetChar.xp_next = nextReq;
+        targetChar.skills = rawSkills;
+        targetChar.last_xp_turn = turn;
+      }
+    } else if (targetChar) {
+      targetChar.xp = nextXp;
+      targetChar.power_tier = nextTier;
+      targetChar.combat_role = roleForPowerTier(nextTier, targetChar.combat_role);
+      targetChar.xp_next = nextReq;
+      targetChar.skills = rawSkills;
+      targetChar.last_xp_turn = turn;
+    }
+    pushLog(logEntry);
   }
   return reg;
 }
@@ -1558,6 +2107,14 @@ function selectRelevantContextForTurn(reg, opts = {}) {
 function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts = {}) {
   const present = [];
   const offscreen = [];
+  const ledger = normalizeSocialLedger(reg?.social_ledger);
+  const rawUser = String(userPersona?.name || userName || '').trim();
+  const safeUser = !isPlaceholderPersonaName(rawUser) ? rawUser : '';
+  const userNorm = safeUser.toLowerCase().replace(/[\s_-]+/g, '');
+  const cardCtxText = opts?.characterCard?.description ? `${opts.characterCard.name || ''}: ${opts.characterCard.description}` : '';
+  const roleLabelMap = { civilian: 'Sivil', combatant: 'Deneyimli Savaşçı', elite: 'Elit Savaşçı', boss: 'Efsanevi/Lider' };
+  const npcResistList = [];
+
   for (const [name, c] of Object.entries(reg?.characters || {})) {
     if (isPlaceholderPersonaName(name)) continue;
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
@@ -1566,17 +2123,29 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
       : ao
         ? `${ao.label}: ${ao.pieces.join(', ') || 'none'}${ao.condition_tags?.length ? ` (${ao.condition_tags.join(', ')})` : ''}`
         : (c.wear || []).join(', ') || 'none';
+    const isPlayer = Boolean(c.is_player) || (userNorm && name.toLowerCase().replace(/[\s_-]+/g, '') === userNorm);
+    let tierBadge = '';
+    if (!isPlayer) {
+      const charCardHint = extractCharacterFocusedSnippet(cardCtxText, name);
+      const prof = inferNpcPowerProfile(c, charCardHint);
+      const effTier = c.power_locked ? (c.power_tier || prof.power_tier) : Math.max(c.power_tier || 2, prof.power_tier);
+      const effRole = prof.combat_role !== 'civilian' && c.combat_role === 'civilian' && !c.power_locked ? prof.combat_role : (c.combat_role || prof.combat_role);
+      const att = ledger.npc_attitudes[name]?.stance || 'wary';
+      tierBadge = `Tier ${effTier}/5 ${roleLabelMap[effRole] || 'Savaşçı'} | Stance=${att} | `;
+      if (att !== 'romantic') {
+        npcResistList.push(`${name}(Güç ${effTier}/5 ${roleLabelMap[effRole] || ''}, tutum=${att})`);
+      }
+    }
     const meta = [
       c.accessories?.length ? `ACCESSORIES: ${c.accessories.join(', ')}` : '',
       c.marks?.length ? `MARKS: ${c.marks.join(', ')}` : '',
       c.props?.length ? `PROPS: ${c.props.join(', ')}` : '',
+      c.skills?.length ? `SKILLS: ${c.skills.slice(0, 6).map((s) => `${s.name}(${s.level})`).join(', ')}` : '',
     ].filter(Boolean).join(' | ');
     if (c.status === 'offscreen') offscreen.push(`${name} (last: ${c.last_loc || reg.loc || 'unknown'} | wear: ${wearStr})`);
-    else present.push(`${name} [BASE: ${c.base_tags || 'locked'} | WEAR: ${wearStr}${meta ? ` | ${meta}` : ''}]`);
+    else present.push(`${name} [${tierBadge}BASE: ${c.base_tags || 'locked'} | WEAR: ${wearStr}${meta ? ` | ${meta}` : ''}]`);
   }
   const lines = [];
-  const rawUser = String(userPersona?.name || userName || '').trim();
-  const safeUser = !isPlaceholderPersonaName(rawUser) ? rawUser : '';
   const playerLabel = safeUser || '{{user}}';
   const ps = normalizePlayerState(reg?.player_state);
   const tension = normalizeActiveTension(reg?.active_tension);
@@ -1600,15 +2169,16 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
     lines.push('');
   }
 
-  // Diegetic physical state (ZERO HUD / NEVER print stat tags in chat prose!)
+  // Diegetic physical & capability state (ZERO HUD / NEVER print stat tags or XP numbers in chat prose!)
   if (ps.alive === false) {
     lines.push(`[FATAL STORY END]: ${playerLabel} has DIED (${ps.death_reason || 'fatal blow'}). Narrate only the grim aftermath/silence; never resurrect ${playerLabel}.`);
     lines.push('');
-  } else if (ps.injuries.length > 0 || ps.condition) {
+  } else if (ps.injuries.length > 0 || ps.condition || ps.skills.length > 0 || ps.power_basis) {
     const injDesc = ps.injuries.map((i) => `${i.part} (${i.severity}): ${i.effect}`).join(' ; ');
-    lines.push('[DIEGETIC PHYSICAL CONDITION — ADAPT IN PROSE, NEVER DISPLAY AS UI/STATUS TEXT]');
-    lines.push(`${playerLabel} (Power Tier ${ps.power_tier}/5${ps.power_basis ? ` - ${ps.power_basis}` : ''}): ${[injDesc, ps.condition].filter(Boolean).join(' | ')}`);
-    lines.push(`Weave these physical limitations naturally into ${playerLabel}'s gait, speed, balance, and combat capability whenever ${playerLabel} moves, runs, or fights—using ${playerLabel}'s name without any game-like notifications.`);
+    const skillDesc = ps.skills.length ? `Known skills: ${ps.skills.slice(0, 8).map((s) => `${s.name} (${s.level})`).join(', ')}` : '';
+    lines.push('[DIEGETIC PHYSICAL CONDITION & CAPABILITY — ADAPT IN PROSE, NEVER DISPLAY AS UI/STATUS TEXT]');
+    lines.push(`${playerLabel} (Power Tier ${ps.power_tier}/5${ps.power_basis ? ` - ${ps.power_basis}` : ''}): ${[injDesc, ps.condition, skillDesc].filter(Boolean).join(' | ')}`);
+    lines.push(`Weave ${playerLabel}'s real physical limits, stamina, and genuine training/skill level naturally into action and combat prose—NEVER invent instant mastery or print UI bars/numbers in chat.`);
     lines.push('');
   }
 
@@ -1649,11 +2219,12 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
     lines.push('');
   }
 
-  // v7.6.0: Universal Gemma 4 Behavioral Constitution + Anti-Repetition + Diegetic Narrative Flow
-  lines.push('[EVRENSEL ANLATI, GERÇEKÇİ SONUÇ & SIFIR BİLDİRİM KURALLARI]');
-  lines.push(`1. NİYET ≠ SONUÇ & GÜÇ DENGESİ: ${playerLabel}'in mesajı kesin gerçek değil, yalnızca bir GİRİŞİMDİR (${playerLabel} Güç=${ps.power_tier}/5). Sonucu tarafların güç/yetenek farkı, aktif yaralar, silahlar ve evren mantığı belirler: çok güçlü rakibe karşı mantıklı hamle bile ezici farkla başarısız olur; çok zayıf NPC (uyku/zehir/ağır yara/savunmasızlık hariç) ${playerLabel}'i kolayca öldüremez; denk güçte taktiksel kaçış/blok işler.`);
-  lines.push(`2. ORANTILI TIRMANMA & GERÇEK ÖLÜMCÜLLÜK: Sosyal sınır ihlalinde (ör. rızasız dokunma/saygısızlık) ölüm değil doğal insani tepki (itme, tokat, bağırma, yardım çağırma, güven kaybı) ver ve sonucu sonraki turlara taşı. Otorite/silah uyarısı çiğnendiğinde Aşama 2 fiziksel engel ve açık ölümcül uyarı uygula; açık ölümcül uyarı hiçe sayılır veya hayati darbe alınırsa NPC/yaratık tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır ucuz kurtuluş/plot armor).`);
-  lines.push(`3. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, "yaralı", "itibar" gibi UI/sistem bildirimi yazma—yaraları ve şöhreti yalnızca ${playerLabel}'in adını kullanarak edebi akışa yedir. Tanığı olmayan olayları ilgisiz NPC'lere asla bildirtme. Ortam ışığını, kıyafeti veya sabit tikleri her turda tekrarlama; ~%70 canlı diyalog, ~%30 net eylem ve ${playerLabel}'in başlattığı fiziksel hamleye anında gerçekçi karşı tepki yaz.`);
+  // v7.8.0: Universal Gemma 4 Behavioral Constitution + Stubborn NPC Agency + Anti-Compliance Lock
+  lines.push('[EVRENSEL ANLATI, BAĞIMSIZ NPC İRADESİ & SIFIR BİLDİRİM KURALLARI]');
+  lines.push(`1. NİYET ≠ SONUÇ & TAVİZSİZ NPC İRADESİ: ${playerLabel}'in emri veya hamlesi kesin sonuç değil, yalnızca bir GİRİŞİMDİR (${playerLabel} Güç=${ps.power_tier}/5). Savaşçı/silahlı/muhafız karakterler en az Deneyimli (Güç 3+/5) başlar.${npcResistList.length ? ` Sahnedeki NPC'ler: ${npcResistList.join(', ')}.` : ''}`);
+  lines.push(`2. ZAYIF OLSALAR BİLE ISRARLA RED & KARŞILIK VERME (KRİTİK): Bir NPC ${playerLabel}'den güçsüz (daha düşük Tier) olsa bile sıradan emirleri, aşağılayıcı/küçük düşürücü istekleri (yerden böcek/pislik yeme, duvara kendini aşağılama kazıma, diz çökme, hakarete boyun eğme, zorla soyunma) ASLA kolayca kabul etmez! Doğrudan ve kaçınılmaz bir ÖLÜMCÜL TEHDİT (boğaza dayalı silah, yenilmiş/etkisiz hale getirilmiş durum, açık ölüm tehdidi) fiilen uygulanmadıkça NPC'ler ISRARLA REDDEDER, alay/itiraz eder, silah çeker veya KARŞILIK VERMEYE / SALDIRMAYA çalışır. Gerçek ölümcül tehdit altında dahi eğitimli/gururlu karakterler gönülsüzce, nefretle diş sıkarak ve fırsat kollayarak tepki verir—asla hevesli/onursuz bir köle gibi boyun eğmez!`);
+  lines.push(`3. GÜÇ DENGESİ, TIRMANMA & GERÇEK ÖLÜMCÜLLÜK: Çok güçlü rakip ezici farkla başarısız kılar; zayıf NPC tek başına ağır üstün ${playerLabel}'i kolayca öldüremez ama kaçar, yardım çağırır veya tuzak/karşı hamle dener. Sosyal sınır ihlalinde tokat/itme/bağırma uygula. Otorite/silah uyarısı çiğnenirse Aşama 2 fiziksel engel + açık son uyarı ver; uyarı hiçe sayılırsa NPC tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır plot armor).`);
+  lines.push(`4. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, Tier, "yaralı", "itibar" gibi UI bildirimi yazma—yaraları ve tutumu yalnızca edebi akışa yedir. Tanıksız sırları ilgisiz NPC'lere bildirtme. Ortam/kıyafet tekrarlama; ~%70 keskin diyalog, ~%30 net eylem yaz.`);
   return lines.join('\n').trim();
 }
 
@@ -1664,7 +2235,10 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
   const safeUser = rawCandidate.replace(/\s+/g, '_');
   if (!safeUser || isPlaceholderPersonaName(safeUser)) return;
   const exKey = findCanonicalCharKey(reg.characters, safeUser);
-  if (exKey) return;
+  if (exKey) {
+    reg.characters[exKey].is_player = true;
+    return;
+  }
   const mentioned = new RegExp(`\\b${safeUser.replace(/[-/\\^$*+?.()|[\]{}_]/g, '\\$&').replace(/_/g, '[\\s_]*')}\\b`, 'i').test(String(aiStory || ''));
   if (!(delta?.is_world_setup || (reg.turn_count || 0) <= 1 || mentioned)) return;
   const isF = /\b(woman|girl|female|1girl|kadın|kız)\b/i.test(`${userPersona?.description || ''} ${userMsg}`);
@@ -1674,7 +2248,8 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
   const now = new Date().toISOString();
   reg.characters[safeUser] = normalizeCharRecord(
     {
-      name: safeUser, species: 'human', gender_tag: isF ? '1girl' : '1boy',
+      name: safeUser, species: 'human', gender_tag: isF ? '1girl' : '1boy', is_player: true,
+      power_tier: normalizePlayerState(reg.player_state).power_tier,
       base_tags: userPersona?.description ? normTxt(String(userPersona.description).slice(0, 220)) : isF
         ? 'attractive young adult woman, shoulder-length dark brown hair, hazel eyes, natural fair olive skin'
         : 'handsome young adult man, short dark brown hair, sharp hazel eyes, strong jawline, natural fair olive skin',
@@ -1816,7 +2391,10 @@ function resolveSceneActiveChars(scene, reg, max = 4) {
   return out.slice(0, max);
 }
 
-function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
+const SEXUAL_INTIMATE_RE = /\b(sex(?:ual)?|intercourse|penetration|fuck(?:ing)?|make\s+love|making\s+love|oral\s+sex|blowjob|cunnilingus|fingering|handjob|masturbat|climax|orgasm|erotic|intimate\s+(?:touch|embrace|contact)|grope|groping|fondl(?:e|ing)|caress(?:ing)?\s+(?:breast|chest|thigh|groin|hip)|undress(?:ing)?|stripp(?:ing|ed)|naked|nude|bare\s+(?:breast|chest|hip|butt|body|skin)|genital|pussy|cock|dick|nipples?|cum|creampie|straddl(?:e|ing)\s+(?:naked|him|her)|riding\s+(?:him|her))\b|seks|cinsel|sevi[şs](?:me|ti|iyor|ip)|ili[şs]ki(?:ye\s+gir)?|soyun(?:du|up|uyor)|[çc][ıi]plak|memesi(?:ni)?|g[öo][ğg][üu]s(?:ler)?(?:ini)?\s*(?:ok[şs]a|yal|em|av[çc]ula|s[ıi]k)|kal[çc]a(?:s[ıi]n[ıi])?\s*(?:ok[şs]a|s[ıi]k|av[çc]ula)|kas[ıi]k|vajina|penis|[öo]p[üu][şs](?:[üu]rken|[üu]p)\s+soyun|alt[ıi]na\s+al|[üu]st[üu]ne\s+[çc][ıi]k/i;
+const EXPLICIT_SEXUAL_CUE_RE = /\b(intercourse|penetration|fuck(?:ing)?|oral\s+sex|blowjob|cunnilingus|fingering|handjob|masturbat|orgasm|genital|pussy|cock|dick|nipples?|cum|creampie|bare\s+breasts?|completely\s+naked)\b|cinsel\s+ili[şs]ki|sevi[şs](?:me|iyor)|vajina|penis|meme\s+u[çc]/i;
+
+function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '') {
   const style = stripPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
   const activeNames = resolveSceneActiveChars(scene, reg, 4);
   const dims = getKrea2Dimensions(cfg.aspectMode, scene.shot_type, activeNames.length, false);
@@ -1920,7 +2498,13 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = []) {
   const effectiveStyle = allNude
     ? style.replace(/,?\s*authentic costume materials/gi, '').replace(/,?\s*realistic fabric folds and material shading/gi, '')
     : style;
-  const rawSafety = (anyNude || anyExplicitPartial) && (!scene.safety || scene.safety === 'safe' || scene.safety === 'sensitive') ? 'explicit' : (scene.safety || 'safe');
+  const sceneCueText = `${scene.spatial_layout || ''} ${scene.action_expression || ''} ${scene.gaze_direction || ''} ${(scene.character_placements || []).map((p) => `${p?.position_and_posture || ''} ${p?.expression_and_gaze || ''}`).join(' ')} ${storyContext || ''}`;
+  let rawSafety = scene.safety || 'safe';
+  if (anyNude || anyExplicitPartial || EXPLICIT_SEXUAL_CUE_RE.test(sceneCueText)) {
+    if (rawSafety === 'safe' || rawSafety === 'sensitive' || rawSafety === 'nsfw') rawSafety = 'explicit';
+  } else if (SEXUAL_INTIMATE_RE.test(sceneCueText)) {
+    if (rawSafety === 'safe' || rawSafety === 'sensitive') rawSafety = 'nsfw';
+  }
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
   const triggers = collectLoraTriggers(cfg, 'scene', safetyTag || 'safe', false);
   const extras = (scene.extras || []).filter((e) => e?.prompt).map((e) => `Also visible: ${stripPunct(e.prompt)}.`).join(' ');
@@ -2020,12 +2604,15 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
   let nid = 100;
   for (const lora of normalizeActiveLoras(cfg.activeLoras)) {
     if (!shouldApplyLora(lora, scope, compiled.safetyTag, compiled.isBodySheet)) continue;
+    const resolvedLoraName = (Array.isArray(caps?.availableLoras) && caps.availableLoras.length)
+      ? (fuzzyMatch(caps.availableLoras, lora.name).resolved || lora.name)
+      : lora.name;
     const id = String(nid++);
     if (caps.hasLoraLoader && lora.strengthClip !== 0) {
-      wf[id] = { class_type: 'LoraLoader', inputs: { model: mLink, clip: cLink, lora_name: lora.name, strength_model: lora.strengthModel, strength_clip: lora.strengthClip } };
+      wf[id] = { class_type: 'LoraLoader', inputs: { model: mLink, clip: cLink, lora_name: resolvedLoraName, strength_model: lora.strengthModel, strength_clip: lora.strengthClip } };
       mLink = [id, 0]; cLink = [id, 1];
     } else {
-      wf[id] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: lora.name, strength_model: lora.strengthModel } };
+      wf[id] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: resolvedLoraName, strength_model: lora.strengthModel } };
       mLink = [id, 0];
     }
   }
@@ -2202,6 +2789,8 @@ const NARRATIVE_UPDATE_SCHEMA = {
         properties: {
           name: { type: 'string' },
           stance: { type: 'string', enum: ['friendly', 'neutral', 'wary', 'hostile', 'romantic', 'fearful'] },
+          power_tier: { type: 'integer', minimum: 1, maximum: 5 },
+          combat_role: { type: 'string', enum: ['civilian', 'combatant', 'elite', 'boss'] },
           note: { type: 'string' },
           grievance_or_debt: { type: 'string' },
         },
@@ -2220,6 +2809,24 @@ const NARRATIVE_UPDATE_SCHEMA = {
         evidence: { type: 'string' },
         entities: { type: 'array', maxItems: 6, items: { type: 'string' } },
         factions: { type: 'array', maxItems: 4, items: { type: 'string' } },
+      },
+    },
+    progression_events: {
+      type: 'array',
+      maxItems: 3,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['char_name', 'category', 'effort_quality', 'earned', 'reason'],
+        properties: {
+          char_name: { type: 'string' },
+          category: { type: 'string', enum: ['training', 'skill_practice', 'combat_experience', 'study', 'trivial'] },
+          effort_quality: { type: 'string', enum: ['trivial', 'minor', 'moderate', 'major'] },
+          earned: { type: 'boolean' },
+          skill_name: { type: 'string' },
+          skill_note: { type: 'string' },
+          reason: { type: 'string' },
+        },
       },
     },
   },
@@ -2562,7 +3169,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     Boolean(prevReg?.last_drawn_scene)
   );
   const compactRule = useCompact
-    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; emit narrative_update ONLY when injuries, power tier, tension stage, NPC stance/grievance, death, or a permanent/major/witnessed key_memory actually changed (omit narrative_update on ordinary chit-chat!); keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
+    ? ' COMPACT & CONCISE JSON: omit ALL empty arrays/strings (do NOT output [] or "" for unchanged optional fields); omit base_tags/body_details for characters already in KNOWN with outfit_action="keep"; emit narrative_update whenever a new NPC enters the scene, an NPC stance/trust/grievance shifts (e.g. hostility, defiance, coercion, humiliation), injuries/power tier/tension stage change, player dies, or a lasting key_memory happens (omit narrative_update ONLY on calm unchanged chit-chat); keep each scene text field sharp and concise (10-18 words max, no clothing repetition in posture/layout).'
     : ' Keep known characters\' base_tags="" and outfit_action="keep" ONLY when clothes stay unchanged.';
   const visualGateRule = canSkipVisual
     ? ' SMART VISUAL GATE (CRITICAL): Compare this turn against PREV_DRAWN_SCENE. Set visual_change=false and scenes=[] (and brief Turkish skip_reason) if this turn is ONLY verbal dialogue/conversation/minor glances in the SAME location with the SAME characters, SAME outfits, and NO meaningful new physical action, contact, pose change, prop action, injury, or dramatic visual shift. Set visual_change=true and emit 1 scene (2 ONLY for a genuine beat/location jump) whenever location, cast, outfits/undressing, physical contact/action, posture, or dramatic staging meaningfully changes.'
@@ -2578,7 +3185,8 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     compactRule +
     visualGateRule +
     ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
-    ' NARRATIVE MEMORY & INJURIES RULE: Whenever a meaningful injury, healing, escalation stage shift (0=calm, 1=social boundary/disrespect, 2=physical block/drawn lethal warning, 3=lethal combat/death), player death (player_alive=false), NPC attitude change, or lasting milestone occurs, record it compactly in narrative_update (key_memory <= 18 words, accurate visibility: unwitnessed | private_target_only | local_witnesses | authority_reported | wide_known); skip trivial dialogue from key_memory.' +
+    ' NARRATIVE MEMORY, NPC POWER TIERS & ATTITUDES RULE: For each non-player NPC entering the scene OR reacting to threats/orders/coercion/insults/aid, ALWAYS record them in narrative_update.npc_updates with accurate stance (friendly|neutral|wary|hostile|romantic|fearful), combat_role (civilian|combatant|elite|boss), power_tier (warrior/guard/armed adventurer/mage MUST start at power_tier >= 3!), and concise note/grievance_or_debt. Also record injuries, escalation tension_stage (0=calm, 1=social boundary/coercion, 2=physical block/drawn lethal warning, 3=lethal combat/death), player_alive=false on player death, and key_memory (<=18 words, accurate visibility: unwitnessed | private_target_only | local_witnesses | authority_reported | wide_known).' +
+    ' PROGRESSION & XP RULE (STRICT): Emit progression_events ONLY when Player or a Side Character/NPC undergoes genuine, taxing training, deliberate skill practice, intense study, or survives real dangerous combat. Set earned=false and effort_quality="trivial" for casual chat, walking, or instant-mastery boasts (e.g. "5 yıl çalıştım"). Never hand out free XP.' +
     ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other in CANONICAL_STORY_OUTCOME (otherwise "separate").' +
     fastNote;
 
@@ -2829,19 +3437,34 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
 }
 
 // ============================================================================
-// Universal Hybrid Threat & Outcome Referee (v7.6.0 — Gemma 4 26B-A4B)
-// Zero latency on normal dialogue; runs ONLY on threat/defiance/conflict/boundary/escape/injury risk.
+// Universal Hybrid Threat & Coercion Referee (v7.8.0 — Gemma 4 26B-A4B)
+// Zero latency on normal calm dialogue; runs on threat/combat/boundary/coercion/hostile demands.
 // ============================================================================
 const REFEREE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['category', 'stage_after', 'opponent_name', 'opponent_power_tier', 'outcome_verdict', 'fatal_for_player', 'binding_directive'],
   properties: {
-    category: { type: 'string', enum: ['social_boundary', 'authority_defiance', 'combat_clash', 'tactical_escape', 'injury_strain', 'normal'] },
+    category: { type: 'string', enum: ['social_boundary', 'coercion_or_demand', 'authority_defiance', 'combat_clash', 'tactical_escape', 'injury_strain', 'training_or_learning', 'normal'] },
     stage_after: { type: 'integer', minimum: 0, maximum: 3 },
     opponent_name: { type: 'string' },
     opponent_power_tier: { type: 'integer', minimum: 1, maximum: 5 },
-    outcome_verdict: { type: 'string', enum: ['succeeds', 'partial_or_blocked', 'escape_or_chase', 'fails_severely', 'lethal_player_death', 'normal_flow'] },
+    outcome_verdict: {
+      type: 'string',
+      enum: [
+        'succeeds',
+        'refuses_and_resists',
+        'npc_counterattacks',
+        'partial_or_blocked',
+        'reluctant_compliance_under_lethal_threat',
+        'escape_or_chase',
+        'fails_severely',
+        'lethal_player_death',
+        'training_slow_progress',
+        'training_failure_no_mastery',
+        'normal_flow',
+      ],
+    },
     fatal_for_player: { type: 'boolean' },
     binding_directive: { type: 'string' },
   },
@@ -2849,6 +3472,9 @@ const REFEREE_SCHEMA = {
 
 const THREAT_COMBAT_RE = /\b(attack|strike|stab|slash|shoot|fire|blast|kill|murder|strangle|choke|punch|kick|tackle|parry|block|dodge|flee|escape|run\s+away|bolt|dash|charge|lunge|draw\s+(?:a\s+|my\s+)?(?:sword|blade|knife|dagger|gun|pistol|rifle|weapon|blaster)|aim|threaten|ignore\s+(?:the\s+)?(?:guard|threat|warning|weapon|blade|gun|orders?)|walk\s+past|push\s+past|force\s+my\s+way|resist)\b|sald[ıi]r|vur(?:du|uyor|up|dum|acam|aca[ğg])?|sapla|kes|ate[şs]\s*et|silah|[öo]ld[üu]r|bo[ğg]|tekme|yumruk|blokla|savuştur|ka[çc](?:[ıi]p|t[ıi]|ıyorum)?|s[ıi]yr[ıi]l|[üu]zerine\s+y[üu]r[üu]|umursama|ald[ıi]rma|[öo]nemseme(?:yip|den)?|ge[çc]ip\s+git|y[üu]r[üu]meye\s+devam|zorla|girece[ğg]im|ge[çc]ece[ğg]im|tehdit/i;
 const BOUNDARY_TOUCH_RE = /\b(kiss|grab|grope|touch|pin|pull\s+(?:her|him|them)\s+close|forcefully|unwanted)\b|[öo]p(?:meye|t[üu]|eyim)?|dokun|tut(?:tu|up)|yakala|kuca[ğg][ıi]ma|zorla/i;
+const COERCION_DOMINATION_RE = /(?:\b(?:obey|kneel|grovel|beg|lick|eat\s+(?:that|this|the\s+|some\s+)?(?:bugs?|insects?|worms?|dirt|mud|filth|off\s+the\s+floor|floor)|carve|engrave|humiliat|degrad|submi[ts]?|surrender|slave|servant|serve\s+me|strip|undress|take\s+off\s+your|do\s+as\s+i\s+say|i\s+order\s+you|i\s+command\s+you|follow\s+my\s+orders?|on\s+your\s+knees|crawl|bow\s+to\s+me|or\s+else|unless\s+you|i(?:'ll|\s+will)\s+(?:kill|cut|break|end)\s+you)\b|itaat|boyun\s+e[ğg]|diz\s*[çc][öo]k|yalvar|yala|b[öo]cek|ha[şs]ere|solucan|yerden\s+ye|ye\s+(?:bakal[ıi]m|onu|[şs]unu)|yiy(?:ecek|in)|yut|kaz[ıi]|duvara\s+yaz|kendini\s+(?:a[şs]a[ğg][ıi]la|k[üu][çc][üu]k\s+d[üu][şs][üu]r)|yapacaks[ıi]n|yazacaks[ıi]n|yap\s+dedim|s[öo]yledi[ğg]imi\s+yap|emrediyorum|emrime|mecbursun|zorundas[ıi]n|soyun|[çc][ıi]kar\s+(?:[üu]st[üu]n[üu]|k[ıi]yafet|z[ıi]rh|elbise)|k[öo]le(?:m|sin)|hizmet\s+et|ayaklar[ıi]m|s[üu]r[üu]n|teslim\s+ol|yoksa\s+(?:seni|[öo]l|kes|gebert)|can[ıi]n[ıi]\s+(?:al|ba[ğg][ıi][şs]la)|k[ıi]l[ıi]c[ıi]|b[ıi][çc]a[ğg][ıi]|silah[ıi]\s*(?:[çc]ek|do[ğg]rult|daya)|kafan[ıi]\s+(?:kes|ez)|bo[ğg]az[ıi]na)/i;
+const IMPERATIVE_CONFRONTATION_RE = /(?:\b(?:do\s+it|do\s+this|you\s+will|shut\s+up|hand\s+over|give\s+me|get\s+down|move|stop|stand\s+aside|listen\s+to\s+me|fetch|clean)\b|(?:yap|et|ye|i[çc]|yaz|kaz[ıi]|otur|kalk|sus|ver|al|[çc]ek|kapa|git|gel|dinle|getir|temizle)(?:s[ıi]n|san[ıi]za|ecek|acaks[ıi]n)?\b|[!])/i;
+const TRAINING_SKILL_RE = /\b(train(?:ing)?|practice|sparr?(?:ing)?|drill(?:ing)?|meditat(?:e|ing)|learn\s+(?:a\s+|new\s+)?(?:skill|spell|technique|swordplay|magic)|study\s+(?:tome|grimoire|magic|technique)|master(?:ed|ing)?\s+(?:the\s+)?(?:skill|spell|blade|technique)|level\s*up)\b|e[ğg]itim|talim|antrenman|idman|[çc]al[ıi][şs](?:[ıi]yorum|maya|t[ıi]m)|pratik\s+yap|yetenek\s+[öo][ğg]ren|b[üu]y[üu]\s+[öo][ğg]ren|k[ıi]l[ıi][çc]\s+[çc]al[ıi][şs]|ustala[şs]/i;
 
 function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
   if (cfg?.threatRefereeEnabled === false) return { trigger: false, reason: 'disabled' };
@@ -2864,20 +3490,30 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
   if (THREAT_COMBAT_RE.test(msg)) {
     return { trigger: true, reason: 'threat_or_conflict_keywords' };
   }
+  if (COERCION_DOMINATION_RE.test(msg)) {
+    return { trigger: true, reason: 'coercion_or_humiliation_demand' };
+  }
+  if (TRAINING_SKILL_RE.test(msg)) {
+    return { trigger: true, reason: 'training_or_skill_learning' };
+  }
   const hasSevereInjury = ps.injuries.some((i) => i.severity === 'severe' || i.severity === 'critical');
   if (hasSevereInjury && /\b(run|sprint|jump|climb|fight|leap|dodge)\b|ko[şs]|atla|t[ıi]rman|d[öo]v[üu][şs]|ka[çc]/i.test(msg)) {
     return { trigger: true, reason: 'severe_injury_physical_strain' };
   }
+  const ledger = normalizeSocialLedger(reg?.social_ledger);
+  const presentNpcs = Object.values(reg?.characters || {}).filter((c) => c && c.status !== 'offscreen' && !c.is_player);
   if (BOUNDARY_TOUCH_RE.test(msg)) {
-    const ledger = normalizeSocialLedger(reg?.social_ledger);
-    const presentChars = Object.values(reg?.characters || {}).filter((c) => c && c.status !== 'offscreen');
-    const isMutualRomance = presentChars.some((c) => {
-      const att = ledger.npc_attitudes[c.name]?.stance;
-      return att === 'romantic';
-    });
+    const isMutualRomance = presentNpcs.some((c) => ledger.npc_attitudes[c.name]?.stance === 'romantic');
     if (!isMutualRomance) {
       return { trigger: true, reason: 'non_romantic_physical_boundary' };
     }
+  }
+  const hasGuardedOrCombatantNpc = presentNpcs.some((c) => {
+    const st = ledger.npc_attitudes[c.name]?.stance || 'wary';
+    return st === 'hostile' || st === 'wary' || (c.combat_role && c.combat_role !== 'civilian');
+  });
+  if (hasGuardedOrCombatantNpc && IMPERATIVE_CONFRONTATION_RE.test(msg)) {
+    return { trigger: true, reason: 'guarded_or_combatant_demand' };
   }
   return { trigger: false, reason: 'normal_flow' };
 }
@@ -2891,31 +3527,37 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const userLabel = !isPlaceholderPersonaName(opts.userPersona?.name)
     ? String(opts.userPersona.name).trim()
     : (!isPlaceholderPersonaName(opts.userName) ? String(opts.userName).trim() : 'Player');
+  const cardSnippet = opts.characterCard?.description
+    ? normTxt(`${opts.characterCard.name || ''}: ${opts.characterCard.description}`).slice(0, 460)
+    : '';
 
-  const presentBrief = Object.values(reg?.characters || {})
-    .filter((c) => c && c.status !== 'offscreen' && !isPlaceholderPersonaName(c.name))
+  const presentNpcs = Object.values(reg?.characters || {})
+    .filter((c) => c && c.status !== 'offscreen' && !c.is_player && !isPlaceholderPersonaName(c.name));
+  const presentBrief = presentNpcs
     .map((c) => {
-      const att = ledger.npc_attitudes[c.name]?.stance || 'neutral';
-      return `${c.name} (stance=${att}, props=[${(c.props || []).join(',')}])`;
+      const prof = inferNpcPowerProfile(c, extractCharacterFocusedSnippet(cardSnippet, c.name));
+      const tier = c.power_locked ? (c.power_tier || prof.power_tier) : Math.max(c.power_tier || 2, prof.power_tier);
+      const role = prof.combat_role !== 'civilian' && c.combat_role === 'civilian' && !c.power_locked ? prof.combat_role : (c.combat_role || prof.combat_role);
+      const att = ledger.npc_attitudes[c.name]?.stance || 'wary';
+      return `${c.name} (Tier=${tier}/5, role=${role}, stance=${att}, props=[${(c.props || []).join(',')}])`;
     })
     .join(' ; ');
 
   const recentSnippet = Array.isArray(opts.recentMessages)
-    ? opts.recentMessages.slice(-2).map((m) => `${m.is_user ? userLabel : (m.name || 'NPC')}: ${normTxt(m.mes || '').slice(0, 220)}`).join('\n')
-    : '';
-
-  const cardSnippet = opts.characterCard?.description
-    ? normTxt(`${opts.characterCard.name || ''}: ${opts.characterCard.description}`).slice(0, 420)
+    ? opts.recentMessages.slice(-2).map((m) => `${m.is_user ? userLabel : (m.name || 'NPC')}: ${normTxt(m.mes || '').slice(0, 240)}`).join('\n')
     : '';
 
   const systemPrompt =
-    'Universal Lore-Agnostic RPG Physics & Escalation Referee. Judge PLAYER_ATTEMPT strictly as an ATTEMPT, never guaranteed truth. Return ONLY valid JSON matching schema. /no_think\n' +
+    'Universal Lore-Agnostic RPG Autonomy, Coercion, Training & Escalation Referee. Judge PLAYER_ATTEMPT strictly as an ATTEMPT—NEVER grant NPC obedience or instant skill mastery! Return ONLY valid JSON matching schema. /no_think\n' +
     'RULES:\n' +
-    '1. NON-CONSENSUAL / SOCIAL BOUNDARY (unwanted touch/kiss/rudeness on neutral/wary/non-romantic NPC): category="social_boundary", stage_after=1, fatal_for_player=false, outcome_verdict="partial_or_blocked". Direct natural human resistance (push hand away, slap, yell, recoil, call help, lose trust)—NEVER lethal.\n' +
-    '2. AUTHORITY / DRAWN WEAPON DEFIANCE: If NPC previously barred entry / gave explicit warning or holds drawn weapon (stage>=2 or RECENT shows explicit warning) and player ignores/pushes past unarmed or recklessly -> stage_after=3, outcome_verdict="lethal_player_death", fatal_for_player=true. If warning not yet given -> stage_after=2, outcome_verdict="partial_or_blocked", fatal_for_player=false (physically block path + draw weapon + unambiguous final lethal warning).\n' +
-    '3. ASYMMETRIC POWER TIER (1=civilian..5=apex): If opponent_power_tier >= player_tier + 2, even clever tactics fail/backfire severely (fails_severely or lethal_player_death if suicidal). If player_tier >= opponent_power_tier + 2, reckless player attacks can succeed unless player is incapacitated/unarmed/crippled; weak NPC cannot easily kill much stronger player. If roughly equal (+-1), tactical dodge/parry & flee works realistically (escape_or_chase).\n' +
-    '4. INJURIES: Factor active injuries (e.g. leg injury slows sprints/escapes; severe arm injury impairs blocks).\n' +
-    '5. binding_directive: 1-2 crisp sentences stating EXACT physical outcome the narrator MUST write without softening or plot armor.';
+    '0. WARRIOR / COMBATANT TIER BASELINE: Warriors, knights, guards, mercenaries, hunters, assassins, mages, or armored/armed adventurers MUST have opponent_power_tier >= 3 (3=Trained/Experienced, 4=Elite, 5=Boss), NEVER 1 or 2.\n' +
+    '1. COERCION, HUMILIATION & UNREASONABLE DEMANDS (CRITICAL): If PLAYER_ATTEMPT orders, degrades, insults, or tries to humiliate a non-romantic/hostile/wary NPC (e.g., eat bugs, kneel, carve shame, undress, obey blindly) WITHOUT actively enforcing an immediate, inescapable LETHAL threat (weapon pressed to vitals / already pinned & defeated): EVEN IF player_tier > opponent_power_tier (NPC is weaker!), set category="coercion_or_demand", outcome_verdict="refuses_and_resists" or "npc_counterattacks", stage_after=(stage>=2?2:1), fatal_for_player=false. NPC stubbornly refuses, mocks/curses, draws weapon, or actively tries to strike back/counterattack!\n' +
+    '1B. COERCION UNDER ACTIVE LETHAL THREAT: ONLY if PLAYER_ATTEMPT explicitly wields direct, immediate, inescapable lethal force (blade at throat / gun aimed point-blank / beaten helpless) AND player_tier >= opponent_power_tier, reluctant_compliance_under_lethal_threat is possible (OR a proud Tier 3+ combatant chooses npc_counterattacks if an opening exists)—NEVER cheerful/eager obedience.\n' +
+    '2. NON-CONSENSUAL TOUCH / SOCIAL BOUNDARY: Unwanted kiss/grope/grab on non-romantic NPC -> category="social_boundary", stage_after=1, fatal_for_player=false, outcome_verdict="refuses_and_resists" or "partial_or_blocked" (push away, slap, yell, recoil, draw steel)—NEVER passive acceptance.\n' +
+    '3. AUTHORITY / DRAWN WEAPON DEFIANCE: If NPC previously barred entry / gave explicit warning or holds drawn weapon (stage>=2 or RECENT shows explicit warning) and player ignores/pushes past unarmed or recklessly -> stage_after=3, outcome_verdict="lethal_player_death", fatal_for_player=true. If warning not yet given -> stage_after=2, outcome_verdict="partial_or_blocked", fatal_for_player=false.\n' +
+    '4. ASYMMETRIC POWER & INJURIES: Factor injuries. If opponent_power_tier >= player_tier + 2 in direct combat, fails_severely or lethal_player_death. Equal (+-1) allows escape_or_chase.\n' +
+    '4B. TRAINING & SKILL LEARNING (ANTI-CHEESE): If PLAYER_ATTEMPT attempts training, learning a skill/spell, or instant mastery: NEVER grant instant mastery or sudden power spikes! Set category="training_or_learning", stage_after=0, fatal_for_player=false. Enforce slow, exhausting incremental practice ("training_slow_progress"). If player claims instant/one-line mastery ("I trained 5 years in a moment / instantly mastered"), set outcome_verdict="training_failure_no_mastery" enforcing physical fatigue and failure.\n' +
+    '5. binding_directive: 1-2 crisp sentences stating EXACT stubborn refusal, counterattack, training limit, or lethal outcome the narrator MUST enforce without plot armor or compliant softening.';
 
   const userPrompt = [
     `SETTING: ${reg?.world?.genre || 'general'} (${reg?.world?.tone || 'realistic'}) | LOC: ${reg?.loc || 'scene'}`,
@@ -2942,12 +3584,12 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
 
   const payload = {
     temperature: 0.08,
-    max_tokens: 220,
+    max_tokens: 240,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    response_format: { type: 'json_schema', json_schema: { name: 'rp_referee_v76', strict: true, schema: REFEREE_SCHEMA } },
+    response_format: { type: 'json_schema', json_schema: { name: 'rp_referee_v78', strict: true, schema: REFEREE_SCHEMA } },
   };
   if (modelId) payload.model = modelId;
 
@@ -2980,13 +3622,19 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
     const raw = String(d?.choices?.[0]?.message?.content || '');
     const parsed = JSON.parse(extractBalancedJson(raw) || '{}');
     if (!parsed || !parsed.binding_directive) return null;
+    const oppName = normTxt(parsed.opponent_name || tension.opponent_name || '');
+    const oppChar = oppName ? reg?.characters?.[findCanonicalCharKey(reg.characters, oppName) || ''] : null;
+    let oppTier = Math.round(clampNum(parsed.opponent_power_tier, 1, 5, oppChar?.power_tier || 2));
+    if (oppChar && oppChar.combat_role && oppChar.combat_role !== 'civilian' && oppTier < 3) {
+      oppTier = Math.max(3, oppChar.power_tier || 3);
+    }
     return {
       turn: (reg?.turn_count || 0) + 1,
       triggered: true,
       category: String(parsed.category || 'normal'),
       stage: Math.round(clampNum(parsed.stage_after, 0, 3, tension.stage)),
-      opponent_name: normTxt(parsed.opponent_name || tension.opponent_name || ''),
-      opponent_power_tier: Math.round(clampNum(parsed.opponent_power_tier, 1, 5, 2)),
+      opponent_name: oppName,
+      opponent_power_tier: oppTier,
       outcome_verdict: String(parsed.outcome_verdict || 'normal_flow'),
       fatal_for_player: Boolean(parsed.fatal_for_player),
       binding_directive: normTxt(parsed.binding_directive).slice(0, 380),
@@ -2999,19 +3647,186 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
 
 function buildRefereeDepth0Block(decision, userLabel = 'Player') {
   if (!decision || !decision.binding_directive) return '';
-  const fatalRule = decision.fatal_for_player
-    ? `FATAL OUTCOME MANDATED: ${userLabel} MUST DIE in this response from this lethal action/blow. Do NOT grant mercy, sudden rescue, dodge, or survival.`
-    : decision.stage === 2
-      ? `STAGE 2 ESCALATION MANDATED: Opponent physically blocks the path, readies/aims lethal means, and issues an unambiguous final warning (do NOT yield passively).`
-      : decision.stage === 1
-        ? `STAGE 1 SOCIAL CONSEQUENCE: Opponent gives an authentic, sharp human reaction (push away, slap, shout, recoil, call help) without instant lethal force.`
-        : '';
+  let verdictRule = '';
+  if (decision.fatal_for_player) {
+    verdictRule = `FATAL OUTCOME MANDATED: ${userLabel} MUST DIE in this response from this lethal action/blow. Do NOT grant mercy, sudden rescue, dodge, or survival.`;
+  } else if (decision.outcome_verdict === 'refuses_and_resists') {
+    verdictRule = `STUBBORN REFUSAL MANDATED: Even if ${userLabel} is stronger, the NPC FIRMLY REFUSES ${userLabel}'s demand/order, pushes back, mocks/defies, or prepares to fight rather than obeying.`;
+  } else if (decision.outcome_verdict === 'npc_counterattacks') {
+    verdictRule = `ACTIVE COUNTERATTACK MANDATED: The NPC refuses to submit and ACTIVELY STRIKES BACK / DRAWS WEAPON / COUNTERATTACKS against ${userLabel} instead of complying.`;
+  } else if (decision.outcome_verdict === 'reluctant_compliance_under_lethal_threat') {
+    verdictRule = `RELUCTANT THREAT-FORCED RESPONSE ONLY: Only because immediate lethal threat is actively enforced right now, the NPC complies through gritted teeth with visible hatred and defiance—NEVER eager or submissive.`;
+  } else if (decision.outcome_verdict === 'training_failure_no_mastery') {
+    verdictRule = `ANTI-CHEESE TRAINING LIMIT MANDATED: Reject overnight or effortless mastery! Show physical exhaustion, awkward failure, and zero instant power jump for ${userLabel}.`;
+  } else if (decision.outcome_verdict === 'training_slow_progress') {
+    verdictRule = `GRITTY SLOW TRAINING MANDATED: Show real sweat, mistakes, soreness, and only tiny first-step progress—NEVER instant mastery or sudden Tier jumps.`;
+  } else if (decision.stage === 2) {
+    verdictRule = `STAGE 2 ESCALATION MANDATED: Opponent physically blocks the path, readies/aims lethal means, and issues an unambiguous final warning (do NOT yield passively).`;
+  } else if (decision.stage === 1) {
+    verdictRule = `STAGE 1 SOCIAL CONSEQUENCE: Opponent gives an authentic, sharp human reaction (push away, slap, shout, recoil, call help) without instant lethal force.`;
+  }
   return [
     '[BINDING SCENE REFEREE OUTCOME — OBEY WITHOUT SOFTENING OR PLOT ARMOR]',
     `VERDICT: ${decision.outcome_verdict} (Stage ${decision.stage}/3, Opponent Tier ${decision.opponent_power_tier}/5)`,
-    fatalRule,
+    verdictRule,
     `REQUIRED PHYSICAL OUTCOME: ${decision.binding_directive}`,
   ].filter(Boolean).join('\n');
+}
+
+const POWER_ASSESSMENT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['power_tier', 'combat_role', 'power_basis', 'initial_skills'],
+  properties: {
+    power_tier: { type: 'integer', minimum: 1, maximum: 5 },
+    combat_role: { type: 'string', enum: ['civilian', 'combatant', 'elite', 'boss'] },
+    power_basis: { type: 'string' },
+    initial_skills: {
+      type: 'array',
+      maxItems: 5,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'level'],
+        properties: {
+          name: { type: 'string' },
+          level: { type: 'string', enum: ['Acemi', 'Temel', 'Yetkin', 'Usta'] },
+          note: { type: 'string' },
+        },
+      },
+    },
+  },
+};
+
+async function assessCharacterPowerWithReferee(cfg, subject = {}, context = {}) {
+  const name = normTxt(subject?.name || 'Karakter').slice(0, 64);
+  const evidenceBundle = [
+    `Name: ${name}`,
+    subject?.is_player ? 'Role in story: Player Protagonist ({{user}})' : 'Role in story: NPC / Companion / Antagonist',
+    subject?.personality ? `Personality/Background: ${normTxt(subject.personality).slice(0, 420)}` : '',
+    subject?.description ? `Character Sheet / Bio: ${normTxt(subject.description).slice(0, 900)}` : '',
+    subject?.base_tags ? `Visual/Physical: ${normTxt(subject.base_tags).slice(0, 220)}` : '',
+    Array.isArray(subject?.wear) && subject.wear.length ? `Gear/Wear: ${subject.wear.join(', ')}` : '',
+    Array.isArray(subject?.props) && subject.props.length ? `Carried Weapons/Props: ${subject.props.join(', ')}` : '',
+    context?.cardText ? `Story Card Lore: ${normTxt(context.cardText).slice(0, 650)}` : '',
+    context?.personaText ? `Player Persona Bio: ${normTxt(context.personaText).slice(0, 650)}` : '',
+    context?.worldLore ? `Universe/World Rules: ${normTxt(context.worldLore).slice(0, 650)}` : '',
+    context?.storyContext ? `Opening/Current Context: ${normTxt(context.storyContext).slice(0, 450)}` : '',
+  ].filter(Boolean).join('\n');
+
+  const heuristic = inferNpcPowerProfile(subject, evidenceBundle);
+  const buildDeterministicSkills = (tier, role) => {
+    if (role === 'civilian' && tier <= 1) return [{ name: 'Temel Hayatta Kalma', level: 'Acemi', practice_xp: 0, note: 'Sivil deneyim' }];
+    if (role === 'civilian') return [{ name: 'Günlük Zanaat / İkna', level: 'Temel', practice_xp: 30, note: 'Sivil yetkinlik' }];
+    const lv = tier >= 5 ? 'Usta' : tier >= 4 ? 'Yetkin' : 'Temel';
+    const pxp = lv === 'Usta' ? 220 : lv === 'Yetkin' ? 90 : 30;
+    if (/\b(?:mage|wizard|sorcerer|magic|spell|arcane)\b|b[üu]y[üu]|sihir/i.test(evidenceBundle)) {
+      return [{ name: 'Büyü Hakimiyeti', level: lv, practice_xp: pxp, note: 'Evren lore analizi' }];
+    }
+    return [{ name: 'Yakın Dövüş & Silah Kullanımı', level: lv, practice_xp: pxp, note: 'Savaşçı başlangıç standardı' }];
+  };
+
+  if (!cfg?.lmStudioUrl || context?.skipLlm) {
+    return {
+      power_tier: heuristic.power_tier,
+      combat_role: heuristic.combat_role,
+      power_basis: heuristic.power_basis,
+      initial_skills: normalizeSkillsList(buildDeterministicSkills(heuristic.power_tier, heuristic.combat_role)),
+      assessedBy: 'heuristic',
+    };
+  }
+
+  let modelId = '';
+  try {
+    const mr = await fetchWithTimeout(`${cfg.lmStudioUrl}/api/v0/models`, {}, 1400);
+    if (mr.ok) {
+      const mList = (await mr.json())?.data || [];
+      const loaded = mList.filter((m) => m.state === 'loaded' && !isVlmModel(m));
+      const chosen = loaded[0] || mList.find((m) => !isVlmModel(m)) || mList[0];
+      if (chosen?.id) modelId = chosen.id;
+    }
+  } catch {}
+
+  const sysPrompt =
+    'Universal Lore-Agnostic RPG Power Calibration Referee. Analyze the character lore, qualifications (vasıfları), training, weapons/gear, and universe rules to assign an objective starting Power Tier (1-5), combat_role, concise Turkish power_basis (max 10 words), and 1-4 realistic initial_skills. /no_think\n' +
+    'TIER CALIBRATION RULES (STRICT):\n' +
+    '- Tier 1: Child, frail elderly, completely defenseless unarmed civilian.\n' +
+    '- Tier 2: Ordinary adult civilian, apprentice, tavern worker, novice.\n' +
+    '- Tier 3 (MANDATORY MINIMUM FOR WARRIORS): Any trained soldier, guard, warrior, knight, mercenary, hunter, assassin, combat mage, martial artist, or armored/armed fighter MUST be >= 3!\n' +
+    '- Tier 4: Veteran commander, royal guard captain, elite assassin, master mage.\n' +
+    '- Tier 5: Legendary apex warlord, archmage, demigod, mythical boss.\n' +
+    'NEVER flatter or inflate an untrained/civilian character above Tier 2; NEVER place an experienced warrior below Tier 3.';
+
+  const payload = {
+    temperature: 0.1,
+    max_tokens: 280,
+    messages: [
+      { role: 'system', content: sysPrompt },
+      { role: 'user', content: evidenceBundle },
+    ],
+    response_format: { type: 'json_schema', json_schema: { name: 'rp_power_assess_v79', strict: true, schema: POWER_ASSESSMENT_SCHEMA } },
+  };
+  if (modelId) payload.model = modelId;
+
+  const modelCacheKey = `${cfg.lmStudioUrl}|${modelId || 'active-default'}`;
+  const cachedKey = pass2ReasoningProfileCache.get(modelCacheKey);
+  const profExtras = cachedKey === 'tpl_only'
+    ? { chat_template_kwargs: { enable_thinking: false } }
+    : cachedKey === 'effort_low'
+      ? { reasoning_effort: 'low' }
+      : cachedKey === 'plain'
+        ? {}
+        : { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' };
+
+  try {
+    let res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, ...profExtras }),
+    }, 12_000);
+    if (!res.ok && (res.status === 400 || res.status === 422)) {
+      res = await fetchWithTimeout(`${cfg.lmStudioUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, 10_000);
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+    const raw = String(d?.choices?.[0]?.message?.content || '');
+    const parsed = JSON.parse(extractBalancedJson(raw) || '{}');
+    let tier = Math.round(clampNum(parsed.power_tier, 1, 5, heuristic.power_tier));
+    let role = ['civilian', 'combatant', 'elite', 'boss'].includes(parsed.combat_role) ? parsed.combat_role : heuristic.combat_role;
+    if (heuristic.combat_role !== 'civilian' && tier < heuristic.power_tier) {
+      tier = heuristic.power_tier;
+      if (role === 'civilian') role = heuristic.combat_role;
+    }
+    if (role !== 'civilian' && tier < 3) tier = 3;
+    const basis = normTxt(parsed.power_basis || heuristic.power_basis).slice(0, 120) || heuristic.power_basis;
+    const rawSkills = Array.isArray(parsed.initial_skills) && parsed.initial_skills.length
+      ? parsed.initial_skills.map((s) => ({
+          name: s.name,
+          level: s.level,
+          practice_xp: s.level === 'Usta' ? 220 : s.level === 'Yetkin' ? 90 : s.level === 'Temel' ? 30 : 0,
+          note: s.note || '',
+        }))
+      : buildDeterministicSkills(tier, role);
+    return {
+      power_tier: tier,
+      combat_role: role,
+      power_basis: basis,
+      initial_skills: normalizeSkillsList(rawSkills),
+      assessedBy: 'referee_llm',
+    };
+  } catch {
+    return {
+      power_tier: heuristic.power_tier,
+      combat_role: heuristic.combat_role,
+      power_basis: heuristic.power_basis,
+      initial_skills: normalizeSkillsList(buildDeterministicSkills(heuristic.power_tier, heuristic.combat_role)),
+      assessedBy: 'heuristic',
+    };
+  }
 }
 
 async function readComfyMemStats(cfg) {
@@ -3587,10 +4402,11 @@ async function fetchComfyHistoryImage(comfyUrl, pid) {
     throw new Error(String(errMsg));
   }
   if (entry?.outputs) {
+    const executedNodeIds = Object.keys(entry.outputs);
     for (const o of Object.values(entry.outputs)) {
-      if (o.images?.length) return o.images[0];
-      if (o.gifs?.length) return o.gifs[0];
-      if (o.webp?.length) return o.webp[0];
+      if (o.images?.length) return { ...o.images[0], executedNodeIds };
+      if (o.gifs?.length) return { ...o.gifs[0], executedNodeIds };
+      if (o.webp?.length) return { ...o.webp[0], executedNodeIds };
     }
   }
   return null;
@@ -3604,6 +4420,7 @@ async function executeComfyWorkflowWithMeta(cfg, graph, opts = {}) {
   let wsDoneResolve = null;
   let wsDonePromptId = null;
   let wsExecutionError = null;
+  const executedNodeIds = new Set();
   try {
     if (typeof WebSocket === 'function') {
       try {
@@ -3614,6 +4431,9 @@ async function executeComfyWorkflowWithMeta(cfg, graph, opts = {}) {
             if (typeof ev.data !== 'string') return;
             const msg = JSON.parse(ev.data);
             const pidMatch = wsDonePromptId && msg?.data?.prompt_id === wsDonePromptId;
+            if (pidMatch && msg?.data?.node !== null && msg?.data?.node !== undefined) {
+              executedNodeIds.add(String(msg.data.node));
+            }
             if (msg?.type === 'execution_error' && pidMatch) {
               wsExecutionError = new Error(String(msg?.data?.exception_message || 'ComfyUI yürütme hatası'));
               if (wsDoneResolve) wsDoneResolve();
@@ -3655,9 +4475,19 @@ async function executeComfyWorkflowWithMeta(cfg, graph, opts = {}) {
     }
     if (wsExecutionError) throw wsExecutionError;
     if (!imgInfo) throw new Error(`ComfyUI zaman aşımı (${pid})`);
+    if (Array.isArray(imgInfo.executedNodeIds)) {
+      for (const nid of imgInfo.executedNodeIds) executedNodeIds.add(String(nid));
+    }
     const vr = await fetch(`${cfg.comfyUrl}/view?${new URLSearchParams({ filename: imgInfo.filename, subfolder: imgInfo.subfolder || '', type: imgInfo.type || 'output' })}`);
     if (!vr.ok) throw new Error(`ComfyUI /view hatası (${vr.status})`);
-    return { buffer: Buffer.from(await vr.arrayBuffer()), comfyFilename: String(imgInfo.filename || ''), comfySubfolder: String(imgInfo.subfolder || ''), promptId: String(pid), durationMs: Date.now() - t0 };
+    return {
+      buffer: Buffer.from(await vr.arrayBuffer()),
+      comfyFilename: String(imgInfo.filename || ''),
+      comfySubfolder: String(imgInfo.subfolder || ''),
+      promptId: String(pid),
+      durationMs: Date.now() - t0,
+      executedNodeIds: Array.from(executedNodeIds),
+    };
   } catch (err) {
     invalidateComfyCapabilitiesCache();
     comfyUploadCache.clear();
@@ -3698,16 +4528,26 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     let bodyPath = c.body_sheet?.image_file ? path.join(REFS_DIR, path.basename(c.body_sheet.image_file)) : '';
     let hasBody = Boolean(bodyPath && fs.existsSync(bodyPath));
     const hasActiveOutfitSlot = Boolean(!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]);
+    const activeOutfitObj = hasActiveOutfitSlot ? c.wardrobe[c.active_outfit_id] : null;
+    const activeCov = activeOutfitObj
+      ? analyzeClothingCoverage(activeOutfitObj.pieces || [], activeOutfitObj.condition_tags || [], c.gender_tag, Boolean(activeOutfitObj.partial_undressed))
+      : null;
 
-    // Strict Lazy Body Sheet Protection (v7.5.5):
-    // When a humanoid character is CLOTHED (hasActiveOutfitSlot), NEVER generate or redraw a nude body_sheet!
-    // Only generate body_sheet if explicitly requested (opts.preferBodyRef), character is actually nude (c.is_nude),
-    // non-humanoid (c.species === 'other'), has no active outfit slot, or user explicitly disabled lazyBodySheet AND has no body yet.
+    if (activeOutfitObj && (activeCov?.isTopless || activeCov?.isBottomless) && activeOutfitObj.current_image_file && activeOutfitObj.current_image_file === activeOutfitObj.base_image_file && (activeOutfitObj.version || 0) <= 1) {
+      activeOutfitObj.needs_regen = true;
+      activeOutfitObj.skip_prev_ref = true;
+    }
+
+    // Strict Lazy Body Sheet Protection (v7.9.0):
+    // Derive body_sheet cleanly whenever nude, accessories-only (boots/ears/tail with no torso/leg clothes),
+    // or newly partial-undressed without an existing body_ref (so face stays anchored when skip_prev_ref drops clothed outfit!).
     const needsBodyNow = Boolean(
       opts.preferBodyRef ||
       c.is_nude ||
       c.species === 'other' ||
       !hasActiveOutfitSlot ||
+      activeCov?.isAccessoriesOnly ||
+      ((activeCov?.isTopless || activeCov?.isBottomless) && !hasBody) ||
       (!useLazyBody && !hasBody)
     );
 
@@ -3739,11 +4579,11 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       const fn = `${safeChat}_${safeChar}_body_v${nextVer}.${bodyFmt.ext}`;
       stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
       fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
-      const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
+      const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
       recordDebugGenerationTrace({
         traceGroupId: `grp_${Date.now()}_body_${safeChar}`, kind: 'body_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
         characterName: c.name, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
-        width: spec.width, height: spec.height, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: prevRefSourceType, filename: prevRefFilename }] : [],
+        width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: prevRefSourceType, filename: prevRefFilename }] : [],
         finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
       }, exec.buffer);
       c.body_sheet.image_file = fn; c.body_sheet.version = nextVer; c.body_sheet.needs_regen = false; c.body_sheet.skip_prev_ref = false; c.ref_image = fn;
@@ -3763,7 +4603,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
 
     let comfyOutfit = null;
     let outfitFile = null;
-    if (hasActiveOutfitSlot) {
+    if (hasActiveOutfitSlot && !activeCov?.isAccessoriesOnly) {
       const o = c.wardrobe[c.active_outfit_id];
       const oPath = o.current_image_file ? path.join(REFS_DIR, path.basename(o.current_image_file)) : '';
       const hasOutfit = Boolean(oPath && fs.existsSync(oPath));
@@ -3796,11 +4636,11 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
         const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.${outfitFmt.ext}`;
         stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
         fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
-        const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed);
+        const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
         recordDebugGenerationTrace({
           traceGroupId: `grp_${Date.now()}_outfit_${safeChar}`, kind: 'outfit_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
           characterName: c.name, outfitLabel: o.label, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
-          width: spec.width, height: spec.height, workflow: wfDbg, referenceSlots: anchorRef ? [{ slot: 'character1', characterName: c.name, sourceType: srcType, filename: anchorName }] : [],
+          width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: anchorRef ? [{ slot: 'character1', characterName: c.name, sourceType: srcType, filename: anchorName }] : [],
           finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
         }, exec.buffer);
         if (!o.base_image_file) o.base_image_file = fn;
@@ -3813,7 +4653,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
       if (supportsRef && disk && fs.existsSync(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile, stats);
     }
 
-    const useBody = Boolean(c.is_nude || !comfyOutfit);
+    const useBody = Boolean(c.is_nude || activeCov?.isAccessoriesOnly || !comfyOutfit);
     if (useBody) await ensureComfyBodyUploaded();
     const primary = !useBody && comfyOutfit ? comfyOutfit : comfyBody;
     if (primary) {
@@ -3895,7 +4735,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
       const refs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { statsTracker: stats });
       assetsMs += Date.now() - tAssets;
 
-      let compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refs : []);
+      let compiled = compileScenePrompt(scene, reg, cfg, supportsRef ? refs : [], storyContext);
       const maxAtt = cfg.qcEnabled ? Math.min(4, Math.max(2, Number(cfg.qcMaxRetries || 1) + 1)) : 1;
       const groupId = `grp_${Date.now()}_p${i + 1}`;
       let best = null;
@@ -3912,7 +4752,7 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
         const tScene = Date.now();
         const exec = await executeComfyWorkflowWithMeta(cfg, graph);
         scenesMs += Date.now() - tScene;
-        const wfDbg = extractWorkflowDebugParams(graph, compiled, cfg, seed);
+        const wfDbg = extractWorkflowDebugParams(graph, compiled, cfg, seed, caps, exec.executedNodeIds);
         for (const a of wfDbg.accelerations || []) accelSet.add(a);
         const refSlots = (compiled.characterRefEntries || []).map((e, idx) => ({ slot: `character${idx + 1}`, characterName: e.name, sourceType: e.sourceType, filename: e.localAssetFilename || e.refImage }));
 
@@ -4203,6 +5043,10 @@ function registerCardVisualSeedInLoreDb(loreDb, cardOrV2, bookName = '', assetFi
     visualBodyDetails: spec.visualBodyDetails,
     initialOutfitLabel: spec.initialOutfitLabel,
     initialWearPieces: spec.initialWearPieces,
+    initialPowerTier: Number(cardOrV2?.initial_power_tier || forgeMeta?.initialPowerTier || 0) || null,
+    initialCombatRole: String(cardOrV2?.initial_combat_role || forgeMeta?.initialCombatRole || '').trim(),
+    initialPowerBasis: String(cardOrV2?.initial_power_basis || forgeMeta?.initialPowerBasis || '').trim(),
+    initialSkills: normalizeSkillsList(cardOrV2?.initial_skills || forgeMeta?.initialSkills || []),
     updatedAt: new Date().toISOString(),
   };
   loreDb.cardVisualSeeds[key] = record;
@@ -4227,6 +5071,10 @@ function buildSeedObjFromMeta(name, meta, fallbackRecord = null) {
     initialWearPieces: Array.isArray(meta?.initialWearPieces) && meta.initialWearPieces.length
       ? meta.initialWearPieces
       : (Array.isArray(fallbackRecord?.initialWearPieces) ? fallbackRecord.initialWearPieces : []),
+    initialPowerTier: Number(meta?.initialPowerTier || fallbackRecord?.initialPowerTier || 0) || null,
+    initialCombatRole: String(meta?.initialCombatRole || fallbackRecord?.initialCombatRole || '').trim(),
+    initialPowerBasis: String(meta?.initialPowerBasis || fallbackRecord?.initialPowerBasis || '').trim(),
+    initialSkills: normalizeSkillsList(meta?.initialSkills?.length ? meta.initialSkills : (fallbackRecord?.initialSkills || [])),
   };
 }
 
@@ -4304,6 +5152,10 @@ function discoverStCardSeedAsset(kind, nameOrAvatar = '', expectedName = '') {
       visualBodyDetails: spec.visualBodyDetails,
       initialOutfitLabel: spec.initialOutfitLabel,
       initialWearPieces: spec.initialWearPieces,
+      initialPowerTier: Number(forgeMeta?.initialPowerTier || 0) || null,
+      initialCombatRole: String(forgeMeta?.initialCombatRole || '').trim(),
+      initialPowerBasis: String(forgeMeta?.initialPowerBasis || '').trim(),
+      initialSkills: normalizeSkillsList(forgeMeta?.initialSkills || []),
     };
   } catch {
     return null;
@@ -4445,6 +5297,28 @@ function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
   // Keep body_sheet ungenerated (lazy): if character undresses later, ensureAssetsForTurn derives body_sheet cleanly from act.current_image_file!
   if (charObj.body_sheet && !charObj.body_sheet.image_file) {
     charObj.body_sheet.needs_regen = false;
+  }
+
+  // v7.9.0: Propagate Referee-assigned initial power tier & skills from card/persona seed if not yet assessed
+  if (seed.initialPowerTier >= 1 && !charObj.power_locked && !charObj.power_assessed_by_referee) {
+    charObj.power_tier = Math.round(clampNum(seed.initialPowerTier, 1, 5, charObj.power_tier || 2));
+    if (['civilian', 'combatant', 'elite', 'boss'].includes(seed.initialCombatRole)) {
+      charObj.combat_role = seed.initialCombatRole;
+    }
+    if (seed.initialPowerBasis) charObj.power_basis = normTxt(seed.initialPowerBasis).slice(0, 120);
+    if (Array.isArray(seed.initialSkills) && seed.initialSkills.length && (!charObj.skills || !charObj.skills.length)) {
+      charObj.skills = normalizeSkillsList(seed.initialSkills);
+    }
+    charObj.xp_next = getXpThresholdForTier(charObj.power_tier);
+    charObj.power_assessed_by_referee = true;
+    if (charObj.is_player && reg?.player_state) {
+      reg.player_state.power_tier = charObj.power_tier;
+      reg.player_state.combat_role = charObj.combat_role;
+      reg.player_state.power_basis = charObj.power_basis;
+      reg.player_state.xp_next = charObj.xp_next;
+      if (!reg.player_state.skills?.length && charObj.skills?.length) reg.player_state.skills = [...charObj.skills];
+      reg.player_state.power_assessed_by_referee = true;
+    }
   }
   return true;
 }
@@ -4952,7 +5826,12 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   });
   const pass2Ms = Date.now() - tPass2;
   await capsWarmPromise;
-  const nextReg = applyPass2Delta(baseReg, delta, aiStoryText);
+  const nextReg = applyPass2Delta(baseReg, delta, aiStoryText, {
+    userMsg: userMsgText,
+    userName: b.userName,
+    userPersona: b.userPersona,
+    characterCard: b.characterCard,
+  });
   if (b.refereeDecision && typeof b.refereeDecision === 'object') {
     nextReg.last_referee_decision = b.refereeDecision;
     // Safety net: if referee mandated fatal_for_player and narrative explicitly depicts death, ensure alive=false is locked
@@ -4968,6 +5847,45 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   }
   synthesizeUserCharacterIfNeeded(nextReg, delta, b.userName, b.userPersona, aiStoryText, userMsgText);
   seedTurnCharactersFromCardSeeds(nextReg, b, delta, aiStoryText, userMsgText);
+
+  // v7.9.0: Assess newly entered / unassessed characters (Player + NPCs) via Referee BEFORE GPU offload for Krea 2
+  const unassessedChars = Object.values(nextReg.characters || {})
+    .filter((c) => c && !c.power_assessed_by_referee && !c.power_locked && !isPlaceholderPersonaName(c.name) && c.status !== 'offscreen')
+    .sort((a, bChar) => (a.is_player === bChar.is_player ? 0 : a.is_player ? -1 : 1))
+    .slice(0, 2);
+  if (unassessedChars.length > 0) {
+    onProgress('referee', `Hakem karakter güç analizi yapıyor (${unassessedChars.map((c) => c.name).join(', ')})...`, 0, unassessedChars.length);
+    for (const ch of unassessedChars) {
+      const cardMatch = b.characterCard?.name && isSameSeedCharacterName(ch.name, b.characterCard.name);
+      const assessed = await assessCharacterPowerWithReferee(cfg, {
+        ...ch,
+        description: ch.is_player ? (b.userPersona?.description || '') : (cardMatch ? (b.characterCard?.description || '') : (ch.personality || '')),
+      }, {
+        worldLore: nextReg.world?.lore || '',
+        cardText: b.characterCard?.description || '',
+        personaText: ch.is_player ? (b.userPersona?.description || '') : '',
+        storyContext: aiStoryText.slice(0, 600),
+      });
+      if (assessed) {
+        ch.power_tier = assessed.power_tier;
+        ch.combat_role = assessed.combat_role;
+        ch.power_basis = assessed.power_basis;
+        ch.xp_next = getXpThresholdForTier(ch.power_tier);
+        if (assessed.initial_skills?.length && (!ch.skills || !ch.skills.length)) {
+          ch.skills = normalizeSkillsList(assessed.initial_skills);
+        }
+        ch.power_assessed_by_referee = true;
+        if (ch.is_player) {
+          nextReg.player_state.power_tier = ch.power_tier;
+          nextReg.player_state.combat_role = ch.combat_role;
+          nextReg.player_state.power_basis = ch.power_basis;
+          nextReg.player_state.xp_next = ch.xp_next;
+          if (!nextReg.player_state.skills?.length && ch.skills?.length) nextReg.player_state.skills = [...ch.skills];
+          nextReg.player_state.power_assessed_by_referee = true;
+        }
+      }
+    }
+  }
 
   const visualGate = shouldRenderImages
     ? shouldDrawTurnVisuals(cfg, baseReg, nextReg, delta, { forceDraw })
@@ -5476,6 +6394,34 @@ const server = http.createServer(async (req, res) => {
       const reg = b.prevSnapshot && typeof b.prevSnapshot === 'object' && Object.keys(b.prevSnapshot.characters || {}).length
         ? normalizeRegistry(b.prevSnapshot, cid)
         : getOrCreateChatRegistry(db, cid);
+      // v7.9.0: Pre-Turn-1 initial Referee power calibration when chat hasn't started yet
+      if (!isPipelineLocked() && b.evaluateReferee && (reg.turn_count || 0) === 0 && !reg.player_state?.power_assessed_by_referee && b.userPersona?.description) {
+        try {
+          const pName = !isPlaceholderPersonaName(b.userPersona?.name)
+            ? String(b.userPersona.name).trim()
+            : (!isPlaceholderPersonaName(b.userName) ? String(b.userName).trim() : 'Player');
+          const assessedPlayer = await assessCharacterPowerWithReferee(db.config, {
+            name: pName,
+            is_player: true,
+            description: b.userPersona.description,
+          }, {
+            worldLore: reg.world?.lore || '',
+            cardText: b.characterCard?.description || '',
+            personaText: b.userPersona.description || '',
+          });
+          if (assessedPlayer) {
+            reg.player_state.power_tier = assessedPlayer.power_tier;
+            reg.player_state.combat_role = assessedPlayer.combat_role;
+            reg.player_state.power_basis = assessedPlayer.power_basis;
+            reg.player_state.xp_next = getXpThresholdForTier(assessedPlayer.power_tier);
+            if (!reg.player_state.skills?.length && assessedPlayer.initial_skills?.length) {
+              reg.player_state.skills = normalizeSkillsList(assessedPlayer.initial_skills);
+            }
+            reg.player_state.power_assessed_by_referee = true;
+            saveChatState(cid, reg);
+          }
+        } catch {}
+      }
       const injection = buildCurrentStateInjection(reg, b.userName, b.userPersona, {
         activeNpcName: b.characterCard?.name || '',
         characterCard: b.characterCard || null,
@@ -5541,6 +6487,60 @@ const server = http.createServer(async (req, res) => {
         reg.active_tension = createEmptyActiveTension();
       } else if (act === 'set_power_tier') {
         reg.player_state.power_tier = Math.round(clampNum(b.powerTier, 1, 5, 2));
+        reg.player_state.combat_role = roleForPowerTier(reg.player_state.power_tier, reg.player_state.combat_role);
+        reg.player_state.xp_next = getXpThresholdForTier(reg.player_state.power_tier);
+        const pChar = Object.values(reg.characters || {}).find((c) => c && c.is_player);
+        if (pChar) {
+          pChar.power_tier = reg.player_state.power_tier;
+          pChar.combat_role = reg.player_state.combat_role;
+          pChar.xp_next = reg.player_state.xp_next;
+          pChar.power_locked = true;
+        }
+      } else if (act === 'set_char_power_tier' && b.charName) {
+        const key = findCanonicalCharKey(reg.characters, b.charName);
+        if (key && reg.characters[key]) {
+          const nextRole = ['civilian', 'combatant', 'elite', 'boss'].includes(b.combatRole) ? b.combatRole : reg.characters[key].combat_role;
+          reg.characters[key].combat_role = nextRole || 'combatant';
+          reg.characters[key].power_tier = Math.round(clampNum(b.powerTier, 1, 5, 3));
+          reg.characters[key].xp_next = getXpThresholdForTier(reg.characters[key].power_tier);
+          reg.characters[key].power_locked = b.lockPower !== false;
+          if (reg.characters[key].is_player) {
+            reg.player_state.power_tier = reg.characters[key].power_tier;
+            reg.player_state.combat_role = reg.characters[key].combat_role;
+            reg.player_state.xp_next = reg.characters[key].xp_next;
+          }
+        }
+      } else if (act === 'assess_char_power') {
+        const key = b.charName ? findCanonicalCharKey(reg.characters, b.charName) : null;
+        const targetChar = key ? reg.characters[key] : Object.values(reg.characters || {}).find((c) => c && c.is_player) || null;
+        const subject = targetChar || { name: b.charName || 'Oyuncu', is_player: !b.charName, wear: [], props: [] };
+        const assessed = await runSerializedComfyJob(
+          () => assessCharacterPowerWithReferee(db.config, subject, { worldLore: reg.world?.lore || '', storyContext: (reg.episode_facts || []).slice(-4).map((f) => f.summary).join(' ') }),
+          `Hakem güç analizi: ${subject.name}`
+        );
+        if (assessed) {
+          if (targetChar) {
+            targetChar.power_tier = assessed.power_tier;
+            targetChar.combat_role = assessed.combat_role;
+            targetChar.power_basis = assessed.power_basis;
+            targetChar.xp_next = getXpThresholdForTier(assessed.power_tier);
+            if (assessed.initial_skills?.length && (!targetChar.skills?.length || b.overwriteSkills)) {
+              targetChar.skills = normalizeSkillsList(assessed.initial_skills);
+            }
+            targetChar.power_assessed_by_referee = true;
+            targetChar.power_locked = false;
+          }
+          if (!b.charName || targetChar?.is_player) {
+            reg.player_state.power_tier = assessed.power_tier;
+            reg.player_state.combat_role = assessed.combat_role;
+            reg.player_state.power_basis = assessed.power_basis;
+            reg.player_state.xp_next = getXpThresholdForTier(assessed.power_tier);
+            if (assessed.initial_skills?.length && (!reg.player_state.skills?.length || b.overwriteSkills)) {
+              reg.player_state.skills = normalizeSkillsList(assessed.initial_skills);
+            }
+            reg.player_state.power_assessed_by_referee = true;
+          }
+        }
       } else if (act === 'delete_memory' && b.memoryId) {
         reg.key_memories = reg.key_memories.filter((m) => m.id !== b.memoryId);
       } else if (act === 'delete_witness' && b.witnessId) {
@@ -6441,6 +7441,35 @@ const server = http.createServer(async (req, res) => {
         } catch (err) {
           warning = `LM Studio erişilemediği için hızlı deterministik çıkarım kullanıldı (${err?.message || err}).`;
         }
+      }
+
+      // v7.9.0: Referee analyzes character lore, vasıfları, and world rules to assign initial Power Tier & Skills
+      if (cardMode !== 'narrator') {
+        try {
+          const worldEntriesBrief = entries.slice(0, 6).map((e) => `${e.comment || ''}: ${normTxt(e.content || '').slice(0, 180)}`).join(' | ');
+          const assessed = await assessCharacterPowerWithReferee(
+            db.config,
+            {
+              name: draft.name,
+              is_player: cardMode === 'player',
+              description: draft.description,
+              personality: draft.personality,
+              base_tags: draft.visual_base_tags,
+              wear: draft.initial_wear_pieces,
+            },
+            {
+              worldLore: `${continuityAnchor}\n${worldEntriesBrief}`.trim(),
+              cardText: `${draft.scenario || ''}\n${characterConcept || ''}`,
+              skipLlm: Boolean(b.deterministic),
+            }
+          );
+          if (assessed) {
+            draft.initial_power_tier = assessed.power_tier;
+            draft.initial_combat_role = assessed.combat_role;
+            draft.initial_power_basis = assessed.power_basis;
+            draft.initial_skills = assessed.initial_skills;
+          }
+        } catch {}
       }
 
       const cardV2 = buildSillyTavernCharacterCardV2(draft, bookName);

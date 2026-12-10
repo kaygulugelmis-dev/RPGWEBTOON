@@ -44,7 +44,7 @@ function readVersionMeta() {
     return JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
   } catch {
     return {
-      version: '7.7.0',
+      version: '7.9.0',
       releasedAt: '2026-12-10',
       defaultRepoOwner: 'kaygulugelmis-dev',
       defaultRepoName: 'RPGWEBTOON',
@@ -3046,8 +3046,11 @@ function renderLauncherHtml() {
         lines.push('- **Kaydedilen Kart Dosyası:** ' + t.savedAssetFilename);
       }
       lines.push('- **Çözünürlük & Çerçeve:** ' + (t.width || 0) + 'x' + (t.height || 0) + (t.shotType ? ' · shot=' + t.shotType : '') + (t.cameraAngle ? ' · angle=' + t.cameraAngle : '') + (t.interactionMode ? ' · interaction=' + t.interactionMode : '') + (t.safetyTag ? ' · safety=' + t.safetyTag : ''));
-      const loraStr = Array.isArray(wf.activeLoras) && wf.activeLoras.length
-        ? ' · LoRAs=' + wf.activeLoras.map((l) => (l.name || l.loraName || '') + '(' + (l.strengthModel ?? 0.8) + '/' + (l.strengthClip ?? 0.8) + ')').join('+')
+      const appliedLoras = Array.isArray(wf.customLoras) && wf.customLoras.length
+        ? wf.customLoras
+        : (Array.isArray(wf.activeLoras) ? wf.activeLoras : []);
+      const loraStr = appliedLoras.length
+        ? ' · LoRAs=' + appliedLoras.map((l) => (l.name || l.loraName || '') + '(' + (l.strengthModel ?? 0.8) + '/' + (l.strengthClip ?? 0.8) + ')').join('+')
         : '';
       const refLoraDetail = wf.refLoraName
         ? (wf.refLoraNode === 'LoraLoaderModelOnly'
@@ -3055,6 +3058,25 @@ function renderLauncherHtml() {
           : ' · RefLoRA=' + wf.refLoraName + ' (text=' + (wf.refLoraTextFusion ?? 1) + ', dit=' + (wf.refLoraDitBody ?? 1) + ')')
         : '';
       lines.push('- **Motor & Örnekleme:** engine=krea2 · encoder=' + (wf.encoderNode || '-') + ' · unet=' + (wf.unetName || '-') + ' · clip=' + (wf.clipName || '-') + ' · seed=' + (wf.seed ?? '-') + ' · steps=' + (wf.steps ?? '-') + ' · cfg=' + (wf.cfg ?? '-') + (wf.samplingShift ? ' · shift=' + wf.samplingShift : '') + ' · sampler=' + (wf.samplerName || '-') + '/' + (wf.scheduler || '-') + refLoraDetail + loraStr);
+
+      if (wf.refLoraAudit || (Array.isArray(wf.loraAudit) && wf.loraAudit.length) || appliedLoras.length) {
+        lines.push('');
+        lines.push('#### LoRA & Kimlik Enjeksiyon Denetimi');
+        if (wf.refLoraAudit) {
+          const ra = wf.refLoraAudit;
+          lines.push('- **Identity/Ref LoRA:** ' + ra.name + ' · [' + (ra.applied ? 'DEVREDE' : 'ATLANDI') + '] · node=' + (ra.nodeType || '-') + ' #' + (ra.nodeId || '-') + ' · model=' + (ra.strengthModel ?? '-') + ' · comfyMatch=' + (ra.verifiedInComfy === null ? '-' : ra.verifiedInComfy) + ' · ksamplerLink=' + Boolean(ra.modelLinkedToKSampler) + ' · executed=' + (ra.executedByComfy === null ? '-' : Boolean(ra.executedByComfy)));
+        }
+        if (Array.isArray(wf.loraAudit) && wf.loraAudit.length) {
+          for (const la of wf.loraAudit) {
+            const st = la.applied ? 'DEVREDE' : ('ATLANDI: ' + (la.skippedReason || 'bilinmiyor'));
+            lines.push('- **LoRA:** ' + (la.resolvedName || la.name) + ' · [' + st + '] · applyTo=' + (la.applyTo || 'all') + ' · scope=' + (la.scope || '-') + ' · safety=' + (la.safetyTag || '-') + ' · node=' + (la.nodeType || '-') + (la.nodeId ? ' #' + la.nodeId : '') + ' · M=' + (la.strengthModel ?? 0) + '/C=' + (la.strengthClip ?? 0) + ' · comfyMatch=' + (la.verifiedInComfy === null ? '-' : la.verifiedInComfy) + ' · ksamplerLink=' + Boolean(la.modelLinkedToKSampler) + ' · clipLink=' + Boolean(la.clipLinkedToTextEncode) + ' · executed=' + (la.executedByComfy === null ? '-' : Boolean(la.executedByComfy)));
+          }
+        } else {
+          for (const l of appliedLoras) {
+            lines.push('- **LoRA (Graf):** ' + (l.name || l.loraName || '-') + ' · node=' + (l.nodeType || '-') + (l.nodeId ? ' #' + l.nodeId : '') + ' · M=' + (l.strengthModel ?? 0) + '/C=' + (l.strengthClip ?? 0) + ' · ksamplerLink=' + Boolean(l.modelLinkedToKSampler) + ' · executed=' + (l.executedByComfy === null ? '-' : Boolean(l.executedByComfy)));
+          }
+        }
+      }
 
       if (Array.isArray(t.referenceSlots) && t.referenceSlots.length) {
         lines.push('');
@@ -3317,6 +3339,74 @@ function renderLauncherHtml() {
         '</div>';
       }
 
+      const appliedLoras = Array.isArray(wf.customLoras) && wf.customLoras.length
+        ? wf.customLoras
+        : (Array.isArray(wf.activeLoras) ? wf.activeLoras : []);
+      const skipReasonLabel = (code) => ({
+        disabled: 'Devre dışı',
+        strength_zero: 'Güç = 0',
+        scope_card_only: 'Yalnızca Kart üretimi (scope=' + (t.kind || 'scene') + ')',
+        scope_scene_only: 'Yalnızca Sahne üretimi (scope=card)',
+        scope_body_only: 'Yalnızca Çıplak Gövde Kartı',
+        safety_safe_not_nsfw: 'Sahne safe etiketli (NSFW LoRA atlandı)',
+        not_attached_to_graph: 'Grafa bağlanmadı',
+      }[code] || code || '-');
+      let loraAuditHtml = '';
+      const hasAuditRows = Boolean(wf.refLoraAudit) || (Array.isArray(wf.loraAudit) && wf.loraAudit.length > 0) || appliedLoras.length > 0;
+      if (hasAuditRows) {
+        const auditRows = [];
+        if (wf.refLoraAudit) {
+          const ra = wf.refLoraAudit;
+          const comfyBadge = ra.verifiedInComfy === true ? 'Comfy: Var' : ra.verifiedInComfy === false ? 'Comfy: BULUNAMADI' : 'Comfy: ?';
+          const execBadge = ra.executedByComfy === true ? ' · Çalıştı' : ra.executedByComfy === false ? ' · Çalışmadı' : '';
+          auditRows.push(
+            '<tr>' +
+              '<td><div>' + esc(ra.name || '-') + '</div><div class="dim">Identity / TextFusion LoRA</div></td>' +
+              '<td><span class="' + (ra.applied ? 'ok-txt' : 'warn-txt') + '">' + (ra.applied ? 'DEVREDE' : 'ATLANDI') + '</span></td>' +
+              '<td>' + esc((ra.nodeType || '-') + ' #' + (ra.nodeId || '-')) + '<div class="dim">M:' + esc(String(ra.strengthModel ?? 1)) + '</div></td>' +
+              '<td>' + esc(comfyBadge) + '<div class="dim">KSampler:' + (ra.modelLinkedToKSampler ? 'Bağlı' : 'Yok') + execBadge + '</div></td>' +
+              '<td class="muted">core · ' + esc(t.safetyTag || 'safe') + '</td>' +
+            '</tr>'
+          );
+        }
+        if (Array.isArray(wf.loraAudit) && wf.loraAudit.length) {
+          for (const la of wf.loraAudit) {
+            const comfyBadge = la.verifiedInComfy === true ? 'Comfy: Var' : la.verifiedInComfy === false ? 'Comfy: BULUNAMADI' : 'Comfy: ?';
+            const execBadge = la.executedByComfy === true ? ' · Çalıştı' : la.executedByComfy === false ? ' · Çalışmadı' : '';
+            const statusHtml = la.applied
+              ? '<span class="ok-txt">DEVREDE</span>'
+              : '<span class="warn-txt">ATLANDI</span><div class="dim">' + esc(skipReasonLabel(la.skippedReason)) + '</div>';
+            auditRows.push(
+              '<tr>' +
+                '<td><div>' + esc(la.resolvedName || la.name || '-') + '</div>' + (la.resolvedName && la.resolvedName !== la.name ? '<div class="dim">Ayar: ' + esc(la.name) + '</div>' : '') + '</td>' +
+                '<td>' + statusHtml + '</td>' +
+                '<td>' + esc((la.nodeType || '-') + (la.nodeId ? ' #' + la.nodeId : '')) + '<div class="dim">M:' + esc(String(la.strengthModel ?? 0)) + ' · C:' + esc(String(la.strengthClip ?? 0)) + '</div></td>' +
+                '<td>' + esc(comfyBadge) + '<div class="dim">KSampler:' + (la.modelLinkedToKSampler ? 'Bağlı' : 'Yok') + ' · CLIP:' + (la.clipLinkedToTextEncode ? 'Bağlı' : 'Pasif') + execBadge + '</div></td>' +
+                '<td class="muted">' + esc((la.applyTo || 'all') + ' · ' + (la.scope || '-') + ' · ' + (la.safetyTag || '-')) + '</td>' +
+              '</tr>'
+            );
+          }
+        } else {
+          for (const l of appliedLoras) {
+            auditRows.push(
+              '<tr>' +
+                '<td>' + esc(l.name || l.loraName || '-') + '</td>' +
+                '<td><span class="ok-txt">DEVREDE (Graf)</span></td>' +
+                '<td>' + esc((l.nodeType || '-') + (l.nodeId ? ' #' + l.nodeId : '')) + '<div class="dim">M:' + esc(String(l.strengthModel ?? 0)) + ' · C:' + esc(String(l.strengthClip ?? 0)) + '</div></td>' +
+                '<td><div class="dim">KSampler:' + (l.modelLinkedToKSampler ? 'Bağlı' : '?') + '</div></td>' +
+                '<td class="muted">' + esc(t.safetyTag || 'safe') + '</td>' +
+              '</tr>'
+            );
+          }
+        }
+        loraAuditHtml = '<div class="dbg-section">' +
+          '<div class="dbg-sec-title"><span>LoRA &amp; Identity Enjeksiyon Denetimi</span><span class="dim mono">' + auditRows.length + ' kayıt · safety=' + esc(t.safetyTag || 'safe') + '</span></div>' +
+          '<table class="dbg-table mono"><thead><tr><th>LoRA Dosyası</th><th>Durum</th><th>Düğüm &amp; Güç</th><th>ComfyUI / Bağlantı</th><th>Kural / Kapsam</th></tr></thead><tbody>' +
+          auditRows.join('') +
+          '</tbody></table>' +
+        '</div>';
+      }
+
       let qcEditHtml = '';
       if (t.qcEditMeta) {
         qcEditHtml = '<div class="dbg-section">' +
@@ -3408,15 +3498,16 @@ function renderLauncherHtml() {
               '<div><div class="dbg-metric-k">Steps / CFG' + (wf.samplingShift ? ' / Shift' : '') + '</div><div class="dbg-metric-v">' + esc(String(wf.steps ?? '-')) + ' / ' + esc(String(wf.cfg ?? '-')) + (wf.samplingShift ? ' / ' + wf.samplingShift : '') + '</div></div>' +
               '<div><div class="dbg-metric-k">Sampler / Sched</div><div class="dbg-metric-v">' + esc((wf.samplerName || '-') + ' · ' + (wf.scheduler || '-')) + '</div></div>' +
               '<div><div class="dbg-metric-k">Motor / Encoder</div><div class="dbg-metric-v">' + esc('krea2 · ' + (wf.encoderNode || '-')) + '</div></div>' +
-              (Array.isArray(wf.activeLoras) && wf.activeLoras.length
-                ? '<div><div class="dbg-metric-k">Aktif LoRA (' + wf.activeLoras.length + ')</div><div class="dbg-metric-v">' + esc(wf.activeLoras.map((l) => String(l.name || l.loraName || '').split(/[\\/]/).pop() + ' (' + (l.strengthModel ?? 0.8) + ')').join(', ')) + '</div></div>'
-                : '') +
+              (appliedLoras.length
+                ? '<div><div class="dbg-metric-k">Aktif LoRA (' + appliedLoras.length + ')</div><div class="dbg-metric-v">' + esc(appliedLoras.map((l) => String(l.name || l.loraName || '').split(/[\\/]/).pop() + ' (' + (l.strengthModel ?? 0.8) + '/' + (l.strengthClip ?? 0) + ')').join(', ')) + '</div></div>'
+                : '<div><div class="dbg-metric-k">Aktif LoRA</div><div class="dbg-metric-v dim">Yok (0)</div></div>') +
               (t.shotType || t.cameraAngle ? '<div><div class="dbg-metric-k">Çerçeve / Açı</div><div class="dbg-metric-v">' + esc((t.shotType || '-') + ' · ' + (t.cameraAngle || '-')) + '</div></div>' : '') +
               '<div><div class="dbg-metric-k">Saat</div><div class="dbg-metric-v">' + esc(dbgTimeShort(t.createdAt)) + '</div></div>' +
             '</div>' +
           '</div>' +
         '</div>' +
         refHtml +
+        loraAuditHtml +
         qcEditHtml +
         qcReportHtml +
         '<div class="dbg-section">' +

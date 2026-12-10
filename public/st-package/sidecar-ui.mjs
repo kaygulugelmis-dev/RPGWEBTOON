@@ -1,6 +1,6 @@
 /**
  * Sidecar Canlı Vücut, Gardırop Kasası, Krea 2 Motor & Lore Stüdyo Paneli (http://127.0.0.1:3847/vault)
- * v7.7.0 — Tam Platform WebP, Doğrulanmış GPU Offload Bariyeri, Otomatik Tam-GPU LLM Yükleme & Sıkı Sıralama Kilidi
+ * v7.9.0 — Hakem Lore Güç Analizi, Zorlayıcı Tecrübe (XP) & Yetenek Çubuğu, NSFW LoRA Audit & CLIP=0 Koruması
  */
 export function renderSidecarHtml() {
   return `<!doctype html>
@@ -63,13 +63,20 @@ export function renderSidecarHtml() {
     .tabs { overflow-x: auto; white-space: nowrap; }
   }
   details summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 12px; }
+  .xp-box { border: 1px solid var(--border); border-radius: 7px; padding: 8px 9px; background: rgba(11,14,20,0.68); display: flex; flex-direction: column; gap: 6px; }
+  .xp-bar-track { width: 100%; height: 8px; border-radius: 99px; background: #0f172a; border: 1px solid #1e293b; overflow: hidden; }
+  .xp-bar-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8, #34d399); transition: width 0.25s ease; }
+  .skill-chip { font-size: 11px; padding: 2px 7px; border-radius: 5px; border: 1px solid #1e3a5f; background: rgba(14,165,233,0.09); color: #bae6fd; display: inline-flex; align-items: center; gap: 4px; }
+  .skill-chip .lv { font-size: 10px; color: #34d399; font-weight: 700; }
+  .xp-log-list { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
+  .xp-log-item { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
     <h1>Webtoon RPG Studio · Krea 2</h1>
-    <span class="tag ok" id="hdrVersion">v7.7.0</span>
+    <span class="tag ok" id="hdrVersion">v7.9.0</span>
     <span class="tag" id="hdrJob">Hazır</span>
     <button type="button" id="btnQuickImgToggle" class="tag ok" style="cursor:pointer;" title="Görsel üretimini tek tıkla aç/kapat (kapatıldığında sadece LLM ile ilerlenir)">Görsel: Açık</button>
   </div>
@@ -246,7 +253,7 @@ async function loadLoreData(opts = {}) {
 
 async function loadAll() {
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '7.7.0' })),
+    api('/health').catch(() => ({ version: '7.9.0' })),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
@@ -296,6 +303,44 @@ function renderActiveTab() {
   else renderSettings();
 }
 
+function renderXpBarBlock(entity, opts = {}) {
+  if (!entity || typeof entity !== 'object') return '';
+  const tier = Math.max(1, Math.min(5, Number(entity.power_tier || 2)));
+  const xp = Math.max(0, Number(entity.xp || 0));
+  const fallbackNext = tier >= 5 ? 0 : ({ 1: 100, 2: 250, 3: 600, 4: 1200 }[tier] || 250);
+  const xpNext = entity.xp_next !== undefined && entity.xp_next !== null ? Number(entity.xp_next) : fallbackNext;
+  const pct = xpNext > 0 ? Math.min(100, Math.round((xp / xpNext) * 100)) : 100;
+  const roleMap = { civilian: 'Sivil', combatant: 'Savaşçı', elite: 'Elit', boss: 'Efsanevi' };
+  const roleLabel = opts.isPlayer ? 'Ana Karakter' : (roleMap[entity.combat_role || 'civilian'] || 'Savaşçı');
+  const skills = Array.isArray(entity.skills) ? entity.skills : [];
+  const xpLog = Array.isArray(entity.xp_log) ? entity.xp_log.slice(-3).reverse() : [];
+  const charAttr = esc(opts.charName ?? entity.name ?? '');
+  return '<div class="xp-box">' +
+    '<div class="row" style="justify-content:space-between;align-items:center;">' +
+      '<div class="row" style="gap:6px;align-items:center;">' +
+        '<span class="tag ' + (tier >= 3 ? 'warn' : '') + '">Güç ' + esc(tier) + '/5 · ' + esc(roleLabel) + '</span>' +
+        (entity.power_assessed_by_referee ? '<span class="tag ok">Hakem Analizli</span>' : '<span class="tag">Analiz Bekliyor</span>') +
+      '</div>' +
+      '<div class="row" style="gap:6px;align-items:center;">' +
+        '<span class="mono" style="font-size:11px;color:#7dd3fc;">' + (xpNext > 0 ? (esc(xp) + ' / ' + esc(xpNext) + ' XP (' + pct + '%)') : 'MAKS. SEVİYE (5/5)') + '</span>' +
+        (!opts.hideAssessBtn ? '<button type="button" class="btnAssessCharPower" data-char="' + charAttr + '" title="Hakeme lore ve vasıfları yeniden analiz ettir">Hakem Analizi</button>' : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="xp-bar-track"><div class="xp-bar-fill" style="width:' + pct + '%;"></div></div>' +
+    (entity.power_basis ? '<div class="muted" style="font-size:11px;">Vasıf / Dayanak: <span style="color:var(--text);">' + esc(entity.power_basis) + '</span></div>' : '') +
+    (skills.length
+      ? '<div class="row" style="gap:5px;flex-wrap:wrap;">' +
+          skills.map((s) => '<span class="skill-chip" title="' + esc(s.note || '') + '">' + esc(s.name) + ' <span class="lv">' + esc(s.level || 'Acemi') + '</span></span>').join('') +
+        '</div>'
+      : '<div class="muted" style="font-size:11px;">Kayıtlı özel yetenek henüz yok (zorlu eğitim/pratikle kazanılır).</div>') +
+    (opts.showLog && xpLog.length
+      ? '<div class="xp-log-list">' +
+          xpLog.map((lg) => '<div class="xp-log-item"><span>T' + esc(lg.turn || 0) + ' · ' + esc(lg.reason || '') + '</span><span style="color:' + (lg.status === 'rejected' ? 'var(--danger)' : (lg.status === 'level_up' ? 'var(--ok)' : 'var(--accent)')) + ';">' + (lg.delta > 0 ? '+' + esc(lg.delta) + ' XP' : '0 XP (Red)') + '</span></div>').join('') +
+        '</div>'
+      : '') +
+  '</div>';
+}
+
 function renderVault() {
   const root = document.getElementById('tab-vault');
   const reg = state.chats[state.chatId];
@@ -326,17 +371,30 @@ function renderVault() {
     html += '<div class="panel muted">Bu sohbette henüz karakter kaydı yok.</div>';
   } else {
     html += '<div class="grid">';
+    const vaultRoleLabels = { civilian: 'Sivil', combatant: 'Savaşçı', elite: 'Elit', boss: 'Efsanevi' };
     for (const ch of chars) {
       const bs = ch.body_sheet || {};
       const bodyUrl = bs.image_file ? '/v1/assets/' + encodeURIComponent(bs.image_file) + '?v=' + (bs.version || 0) : '';
       const outfits = Object.values(ch.wardrobe || {});
+      const charTier = Number(ch.power_tier || 2);
+      const charRole = vaultRoleLabels[ch.combat_role || 'civilian'] || 'Sivil';
       html += '<div class="card">' +
         '<div class="row" style="justify-content:space-between;">' +
           '<div><strong>' + esc(ch.name) + '</strong> <span class="tag">' + esc(ch.gender_tag || '') + '</span> ' +
+          '<span class="tag ' + (charTier >= 3 ? 'warn' : '') + '">Güç ' + esc(charTier) + '/5 · ' + esc(ch.is_player ? 'Oyuncu' : charRole) + '</span> ' +
           (ch.is_nude ? '<span class="tag warn">Çıplak Mod</span>' : '<span class="tag ok">Giyinik</span>') + '</div>' +
           '<button type="button" class="btnNude" data-char="' + esc(ch.name) + '">Çıplak Mod</button>' +
         '</div>' +
         '<div class="muted">' + esc(ch.base_tags || '') + '</div>' +
+        renderXpBarBlock(ch, { isPlayer: Boolean(ch.is_player), charName: ch.name, showLog: true }) +
+        (!ch.is_player
+          ? '<div class="row" style="gap:6px;align-items:center;">' +
+              '<select class="selCharPowerTier" data-char="' + esc(ch.name) + '" style="flex:1;min-width:150px;">' +
+                [1, 2, 3, 4, 5].map((n) => '<option value="' + n + '"' + (charTier === n ? ' selected' : '') + '>Güç ' + n + '/5' + (n === 3 ? ' (Deneyimli Savaşçı)' : n === 4 ? ' (Elit)' : n === 5 ? ' (Efsanevi)' : n === 1 ? ' (Sivil/Zayıf)' : ' (Normal)') + '</option>').join('') +
+              '</select>' +
+              '<button type="button" class="btnSaveCharPower" data-char="' + esc(ch.name) + '">Gücü Kilitle</button>' +
+            '</div>'
+          : '') +
         (bodyUrl ? '<img class="thumb" src="' + bodyUrl + '" alt="Body sheet" />' : '<div class="panel muted" style="text-align:center;">Vücut sayfası henüz üretilmedi (640×1152)</div>') +
         '<div class="row">' +
           '<button type="button" class="primary btnRegenBody" data-char="' + esc(ch.name) + '">Vücut Sayfasını Yenile (v' + (bs.version || 0) + ')</button>' +
@@ -441,6 +499,33 @@ function bindVaultEvents() {
     } catch (e) { toast('Hata: ' + e.message, 5000); }
   }));
 
+  document.querySelectorAll('.btnSaveCharPower').forEach((btn) => btn.addEventListener('click', async () => {
+    const ch = btn.dataset.char;
+    const tier = Number(document.querySelector('.selCharPowerTier[data-char="' + CSS.escape(ch) + '"]')?.value || 3);
+    const combatRole = tier >= 5 ? 'boss' : (tier >= 4 ? 'elite' : (tier >= 3 ? 'combatant' : 'civilian'));
+    try {
+      await api('/v1/chat/memory-action', {
+        method: 'POST',
+        body: JSON.stringify({ chatId: cid, action: 'set_char_power_tier', charName: ch, powerTier: tier, combatRole, lockPower: true }),
+      });
+      toast(ch + ' gücü ' + tier + '/5 olarak kilitlendi.');
+      await loadAll();
+    } catch (e) { toast('Hata: ' + (e.message || e), 5000); }
+  }));
+
+  document.querySelectorAll('.btnAssessCharPower').forEach((btn) => btn.addEventListener('click', async () => {
+    const ch = btn.dataset.char || '';
+    try {
+      toast((ch || 'Ana karakter') + ' için hakem güç & vasıf analizi başlatılıyor...');
+      await api('/v1/chat/memory-action', {
+        method: 'POST',
+        body: JSON.stringify({ chatId: cid, action: 'assess_char_power', charName: ch }),
+      });
+      toast('Hakem güç analizi güncellendi.');
+      await loadAll();
+    } catch (e) { toast('Analiz hatası: ' + (e.message || e), 5000); }
+  }));
+
   document.querySelectorAll('.btnCreateOutfit').forEach((btn) => btn.addEventListener('click', async () => {
     const ch = btn.dataset.char;
     const label = document.querySelector('.inOutfitLabel[data-char="' + CSS.escape(ch) + '"]')?.value.trim() || '';
@@ -531,10 +616,9 @@ function renderMemory() {
       '</div>' +
       '<button type="button" id="btnMemSetPower">Kaydet</button>' +
     '</div>' +
-    '<div class="muted" style="margin-bottom:8px;">Genel durum: <strong style="color:var(--text);">' + esc(ps.condition || 'sağlıklı') + '</strong>' +
-      (ps.power_basis ? ' · Dayanak: ' + esc(ps.power_basis) : '') +
-    '</div>' +
-    '<div class="row" style="justify-content:space-between;margin-bottom:6px;">' +
+    '<div class="muted" style="margin-bottom:8px;">Genel durum: <strong style="color:var(--text);">' + esc(ps.condition || 'sağlıklı') + '</strong></div>' +
+    renderXpBarBlock(ps, { isPlayer: true, charName: playerChar?.name || '', showLog: true }) +
+    '<div class="row" style="justify-content:space-between;margin:8px 0 6px;">' +
       '<strong style="font-size:12px;">Aktif Yaralar (' + activeInjuries.length + ')</strong>' +
       (activeInjuries.length ? '<button type="button" class="danger" id="btnMemClearInjuries">Tümünü İyileştir</button>' : '') +
     '</div>' +
@@ -618,24 +702,44 @@ function renderMemory() {
         ).join('')
       : '<div class="muted">Henüz tanık veya sosyal itibar kaydı yok.</div>') +
     '<div style="border-top:1px solid var(--border);margin-top:10px;padding-top:8px;">' +
-      '<strong style="font-size:12px;">NPC Tutum &amp; Güven Kayıtları (' + npcEntries.length + ')</strong>' +
-      (npcEntries.length
-        ? '<div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">' +
-            npcEntries.map(([npcName, n]) =>
-              '<div class="outfit-row" style="padding:6px 8px;flex-direction:column;gap:2px;">' +
-                '<div class="row" style="justify-content:space-between;width:100%;">' +
-                  '<strong>' + esc(npcName) + '</strong>' +
-                  '<div class="row" style="gap:4px;">' +
-                    '<span class="tag ' + (n.stance === 'hostile' ? 'err' : (n.stance === 'wary' || n.stance === 'fearful' ? 'warn' : (n.stance === 'friendly' || n.stance === 'romantic' ? 'ok' : ''))) + '">' + esc(n.stance || 'neutral') + '</span>' +
-                    (n.last_interaction_turn ? '<span class="muted" style="font-size:11px;">Tur #' + esc(n.last_interaction_turn) + '</span>' : '') +
-                  '</div>' +
+      '<strong style="font-size:12px;">Yan Karakter / NPC Güç, Tecrübe (XP) &amp; Tutum Kayıtları</strong>' +
+      ((() => {
+        const npcChars = Object.values(reg.characters || {}).filter((c) => c && !c.is_player);
+        const attMap = new Map(npcEntries.map(([k, v]) => [String(k).toLowerCase(), { name: k, att: v }]));
+        const renderedNames = new Set();
+        const rows = [];
+        for (const ch of npcChars) {
+          renderedNames.add(String(ch.name || '').toLowerCase());
+          const attEntry = attMap.get(String(ch.name || '').toLowerCase())?.att || null;
+          rows.push({ ch, name: ch.name, att: attEntry });
+        }
+        for (const [npcName, att] of npcEntries) {
+          if (!renderedNames.has(String(npcName).toLowerCase())) {
+            rows.push({ ch: null, name: npcName, att });
+          }
+        }
+        if (!rows.length) return '<div class="muted" style="margin-top:4px;">Henüz kaydedilmiş yan karakter / NPC yok.</div>';
+        return '<div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">' +
+          rows.map(({ ch, name, att }) => {
+            const npcTier = ch?.power_tier ? Number(ch.power_tier) : null;
+            const roleMap = { civilian: 'Sivil', combatant: 'Savaşçı', elite: 'Elit', boss: 'Efsanevi' };
+            const npcRoleLabel = ch?.combat_role ? (roleMap[ch.combat_role] || '') : '';
+            return '<div class="outfit-row" style="padding:7px 9px;flex-direction:column;gap:5px;">' +
+              '<div class="row" style="justify-content:space-between;width:100%;">' +
+                '<strong>' + esc(name) + '</strong>' +
+                '<div class="row" style="gap:4px;">' +
+                  (npcTier ? '<span class="tag ' + (npcTier >= 3 ? 'warn' : '') + '">Güç ' + esc(npcTier) + '/5' + (npcRoleLabel ? ' · ' + esc(npcRoleLabel) : '') + '</span>' : '') +
+                  (att ? '<span class="tag ' + (att.stance === 'hostile' ? 'err' : (att.stance === 'wary' || att.stance === 'fearful' ? 'warn' : (att.stance === 'friendly' || att.stance === 'romantic' ? 'ok' : ''))) + '">' + esc(att.stance || 'neutral') + '</span>' : '') +
+                  (att?.last_interaction_turn ? '<span class="muted" style="font-size:11px;">Tur #' + esc(att.last_interaction_turn) + '</span>' : '') +
                 '</div>' +
-                (n.trust_note ? '<div class="muted" style="font-size:11px;">Güven: ' + esc(n.trust_note) + '</div>' : '') +
-                (n.grievance_or_debt ? '<div class="muted" style="font-size:11px;color:var(--warn);">Kırgınlık/Borç: ' + esc(n.grievance_or_debt) + '</div>' : '') +
-              '</div>'
-            ).join('') +
-          '</div>'
-        : '<div class="muted" style="margin-top:4px;">Henüz kaydedilmiş NPC tutumu yok.</div>') +
+              '</div>' +
+              (ch ? renderXpBarBlock(ch, { isPlayer: false, charName: ch.name, showLog: true }) : '') +
+              (att?.trust_note ? '<div class="muted" style="font-size:11px;">Güven: ' + esc(att.trust_note) + '</div>' : '') +
+              (att?.grievance_or_debt ? '<div class="muted" style="font-size:11px;color:var(--warn);">Kırgınlık/Borç: ' + esc(att.grievance_or_debt) + '</div>' : '') +
+            '</div>';
+          }).join('') +
+        '</div>';
+      })()) +
     '</div>' +
   '</div>';
 
@@ -662,7 +766,12 @@ function renderMemory() {
     (facts.length
       ? '<details style="margin-top:10px;"><summary>Son Sahne Akışı Notları (' + facts.length + ')</summary>' +
           '<ul style="padding-left:18px;margin:6px 0 0;">' +
-            facts.slice(-12).reverse().map((f) => '<li style="margin-bottom:4px;" class="muted">' + esc(f) + '</li>').join('') +
+            facts.slice(-12).reverse().map((f) => {
+              const line = f && typeof f === 'object'
+                ? ((f.turn ? '[Tur #' + f.turn + '] ' : '') + (f.summary || f.text || '') + (Array.isArray(f.characters) && f.characters.length ? ' (' + f.characters.join(', ') + ')' : ''))
+                : String(f || '');
+              return '<li style="margin-bottom:4px;" class="muted">' + esc(line || '-') + '</li>';
+            }).join('') +
           '</ul></details>'
       : '') +
   '</div>';
@@ -705,6 +814,9 @@ function bindMemoryEvents() {
   );
   document.querySelectorAll('.btnMemDelKey').forEach((btn) =>
     btn.addEventListener('click', () => runMemAction({ action: 'delete_memory', memoryId: btn.dataset.id }, 'Kilit olay anısı silindi.'))
+  );
+  document.querySelectorAll('.btnAssessCharPower').forEach((btn) =>
+    btn.addEventListener('click', () => runMemAction({ action: 'assess_char_power', charName: btn.dataset.char || '' }, (btn.dataset.char || 'Ana karakter') + ' hakem güç analizi güncellendi.'))
   );
 }
 
@@ -960,7 +1072,7 @@ function renderSettings() {
         '</div>' +
       '</div>' +
       '<div class="alert info" style="margin-bottom:10px;">' +
-        '<strong>VRAM İpucu (RTX 5080 · 16 GB):</strong> <span class="mono">snofs_krea</span> ve <span class="mono">ExpressiveH</span> gibi yüksek boyutlu NSFW LoRA&#39;ları <strong>&quot;Sadece NSFW / Açık&quot;</strong> olarak işaretleyin. Böylece normal giyinik sahnelerde ve portre kartlarında VRAM&#39;e hiç yüklenmez, yalnızca çıplaklık/NSFW sahnelerinde otomatik devreye girer.' +
+        '<strong>VRAM &amp; Kalite İpucu (RTX 5080 · 16 GB):</strong> <span class="mono">snofs_krea</span> ve <span class="mono">ExpressiveH</span> gibi NSFW LoRA&#39;ları <strong>&quot;Sadece NSFW / Açık&quot;</strong> ve <strong>CLIP = 0 (<span class="mono">LoraLoaderModelOnly</span>)</strong> yapın (<span class="mono">RTX 5080 LoRA VRAM Optimize Et</span> bunu otomatik uygular). Böylece <span class="mono">Qwen3-VL</span> CLIP + <span class="mono">Capitan01R</span> referans kodlaması bozulmaz; normal sahnelerde VRAM&#39;e yüklenmez, cinsel/çıplak sahnelerde ise güvenle devreye girer.' +
       '</div>' +
       '<div class="row" style="margin-bottom:10px;">' +
         '<select id="selAddLora" style="flex:1;min-width:220px;">' +
@@ -1185,10 +1297,7 @@ function bindSettingsEvents() {
     const optimized = current.map((l) => {
       const n = String(l.name || '').toLowerCase();
       const next = { ...l };
-      if (/snofs|nsfw|explicit|nudity|nude|hentai|sex|uncensor/i.test(n)) {
-        if (next.applyTo !== 'nsfw_only') { next.applyTo = 'nsfw_only'; changed++; }
-        if (Number(next.strengthClip) > 0.5) { next.strengthClip = 0.5; changed++; }
-      } else if (/expressiveh|shadow.*expressive/i.test(n)) {
+      if (/snofs|expressiveh|shadow.*expressive|nsfw|explicit|nudity|nude|hentai|sex|uncensor/i.test(n)) {
         if (next.applyTo !== 'nsfw_only') { next.applyTo = 'nsfw_only'; changed++; }
         if (Number(next.strengthClip) !== 0) { next.strengthClip = 0; changed++; }
       } else if (/refusal|abliterat/i.test(n)) {
@@ -1203,8 +1312,8 @@ function bindSettingsEvents() {
       const saved = await api('/v1/config', { method: 'PUT', body: JSON.stringify({ activeLoras: optimized }) });
       state.config = saved.config || state.config;
       toast(changed > 0
-        ? 'RTX 5080 VRAM LoRA optimizasyonu kaydedildi (' + changed + ' ayar güncellendi — NSFW LoRA\\\'lar artık sadece açık sahnelerde yüklenir).'
-        : 'LoRA ayarlarınız zaten RTX 5080 VRAM için optimize durumda.');
+        ? 'RTX 5080 LoRA optimizasyonu kaydedildi (' + changed + ' ayar güncellendi — NSFW LoRA\\\'lar CLIP=0 ile yalnızca açık sahnelerde yüklenir).'
+        : 'LoRA ayarlarınız zaten RTX 5080 VRAM & Krea 2 CLIP için optimize durumda.');
     } catch (e) {
       toast('Kaydetme hatası: ' + (e.message || e), true);
     }
@@ -1227,8 +1336,8 @@ function bindSettingsEvents() {
         id: 'lora_' + Date.now(),
         name,
         enabled: true,
-        strengthModel: 0.7,
-        strengthClip: /expressiveh|refusal/i.test(name) ? 0 : (isNsfwLora ? 0.5 : 0.7),
+        strengthModel: 0.75,
+        strengthClip: (isNsfwLora || /refusal/i.test(name)) ? 0 : 0.7,
         triggerWords: '',
         applyTo: isNsfwLora ? 'nsfw_only' : 'all',
       });
@@ -1780,6 +1889,22 @@ function renderLore() {
             '<div><label>Karakter / Oyuncu Adı (SillyTavern listesinde görünür)</label><input type="text" id="cfName" value="' + esc(draft.name || '') + '" /></div>' +
             '<div><label>Etiketler (virgülle)</label><input type="text" id="cfTags" value="' + esc((draft.tags || []).join(', ')) + '" /></div>' +
           '</div>' +
+          (curMode !== 'narrator' && draft.initial_power_tier ? (
+            '<div class="xp-box" style="margin-bottom:2px;">' +
+              '<div class="row" style="justify-content:space-between;align-items:center;">' +
+                '<div class="row" style="gap:6px;">' +
+                  '<span class="tag ' + (Number(draft.initial_power_tier) >= 3 ? 'warn' : '') + '">Hakem Başlangıç Gücü: ' + esc(draft.initial_power_tier) + '/5 (' + esc(draft.initial_combat_role || 'civilian') + ')</span>' +
+                  '<span class="tag ok">Lore &amp; Vasıf Analizli</span>' +
+                '</div>' +
+                (draft.initial_power_basis ? '<span class="muted" style="font-size:11px;">' + esc(draft.initial_power_basis) + '</span>' : '') +
+              '</div>' +
+              (Array.isArray(draft.initial_skills) && draft.initial_skills.length
+                ? '<div class="row" style="gap:5px;flex-wrap:wrap;">' +
+                    draft.initial_skills.map((s) => '<span class="skill-chip">' + esc(s.name) + ' <span class="lv">' + esc(s.level || 'Temel') + '</span></span>').join('') +
+                  '</div>'
+                : '') +
+            '</div>'
+          ) : '') +
           (curMode !== 'narrator' ? (
             '<div style="border:1px solid #1e3a5f;background:rgba(14,165,233,0.06);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">' +
               '<strong style="color:#7dd3fc;font-size:12px;">Krea 2 Görsel Kimlik &amp; Başlangıç Giyinik Gardırop (İngilizce · Tur 1 İle Paylaşımlı)</strong>' +
@@ -2293,6 +2418,10 @@ function bindLoreEvents() {
         initial_wear_pieces: existing.initialWearPieces || [],
         clothed_ref_asset_file: existing.clothedRefAssetFile || '',
         visual_portrait_prompt: existing.visualPortraitPrompt || '',
+        initial_power_tier: existing.initialPowerTier || null,
+        initial_combat_role: existing.initialCombatRole || '',
+        initial_power_basis: existing.initialPowerBasis || '',
+        initial_skills: existing.initialSkills || [],
       };
     } else {
       state.cardDraft = null;
@@ -2473,6 +2602,10 @@ function bindLoreEvents() {
       initial_wear_pieces: found.initialWearPieces || [],
       clothed_ref_asset_file: found.clothedRefAssetFile || '',
       visual_portrait_prompt: found.visualPortraitPrompt || '',
+      initial_power_tier: found.initialPowerTier || null,
+      initial_combat_role: found.initialCombatRole || '',
+      initial_power_basis: found.initialPowerBasis || '',
+      initial_skills: found.initialSkills || [],
     };
     state.cardLastSaved = { name: found.name, avatarFilename: found.avatarFilename, linkedWorld: found.linkedWorld, cardMode: nextMode };
     renderLore();

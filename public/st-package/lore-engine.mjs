@@ -1033,6 +1033,23 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
   const clothedRefAssetFile = cardMode === 'narrator'
     ? ''
     : path.basename(String(fields.clothed_ref_asset_file || fields.clothedRefAssetFile || '').trim());
+  const rawTier = Number(fields.initial_power_tier ?? fields.initialPowerTier ?? 0);
+  const initialPowerTier = Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5 ? Math.round(rawTier) : 0;
+  const rawRole = String(fields.initial_combat_role ?? fields.initialCombatRole ?? '').trim();
+  const initialCombatRole = ['civilian', 'combatant', 'elite', 'boss'].includes(rawRole) ? rawRole : '';
+  const initialPowerBasis = String(fields.initial_power_basis ?? fields.initialPowerBasis ?? '').trim().slice(0, 140);
+  const rawSkills = Array.isArray(fields.initial_skills ?? fields.initialSkills)
+    ? (fields.initial_skills ?? fields.initialSkills)
+        .filter((s) => s && (typeof s === 'string' || s.name))
+        .slice(0, 8)
+        .map((s) => typeof s === 'string'
+          ? { name: s.trim().slice(0, 48), category: 'general', mastery: 'Temel' }
+          : {
+              name: String(s.name || '').trim().slice(0, 48),
+              category: String(s.category || 'general').trim().slice(0, 24),
+              mastery: String(s.mastery || 'Temel').trim().slice(0, 24),
+            })
+    : [];
 
   const nowIso = new Date().toISOString();
   return {
@@ -1083,6 +1100,10 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
           initialOutfitLabel,
           initialWearPieces,
           clothedRefAssetFile,
+          initialPowerTier,
+          initialCombatRole,
+          initialPowerBasis,
+          initialSkills: rawSkills,
           generatedAt: nowIso,
         },
       },
@@ -1154,7 +1175,7 @@ export function buildCharacterCardMessages({
           '- ÖNEMLİ MİMARİ İLKE: Verilen Lorebook yalnızca EVRENİ/DÜNYAYI tanımlar (içinde hazır kahraman olmayabilir). Senin görevin bu evrenin kurallarına, ırklarına, isimlendirme kültürüne, giyim kodlarına ve fraksiyonlarına uygun canlı bir KARAKTER yaratmak ve ona bu evrende somut bir ROL tanımlamaktır. (NOT: {{user}} yani oyuncu değil, oyuncunun etkileşime gireceği odak karakter!)',
           '- "name": Evrenin isimlendirme geleneklerine uygun (veya konseptte belirtilmiş) tam kanonik ad.',
           '- "description": Karakterin (1) Evrendeki rolü, mesleği, fraksiyon/lonca bağı, güncel statüsü ve amacı; (2) Eksiksiz fiziksel anatomisi (yaş, ırk, boy, yapı, yüz hatları, saç, göz, ten, belirgin yara/izler); (3) Evrenin iklimine ve statüsüne uygun başlangıç gardırobu, ayakkabısı, silahı ve üzerindeki eşyalar/para; (4) Psikolojisi, zaafları, mizah/flört/çatışma refleksleri, konuşma tarzı ve kırmızı çizgileri (sürekli donuk duvar gibi durmayan, dinamik tepki verebilen canlı karakter); (5) Bu karakterin çevresindeki 3-5 evren temelli yerel bağlantı/NPC (alacaklı, patron, rakip, muhbir vb.).',
-          '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, merakları, proaktif hamle eğilimi ve {{user}}\'a karşı yaşayan/değişken tutumu (ne itaatkâr kukla ne de statik savunma duvarı).',
+          '- "personality": Karakterin temel kişilik özellikleri, iç çelişkileri, merakları, proaktif hamle eğilimi ve {{user}}\'a karşı yaşayan/değişken tutumu (ne itaatkâr kukla ne de statik savunma duvarı; özellikle savaşçı/eğitimli/silahlı rollerde güçsüz olsa bile emir ve aşağılamayı ısrarla reddeder, yalnızca doğrudan ölümcül tehdit altında isteksizce direnir veya karşılık vermeye çalışır).',
           '- "scenario": Evrenin adı, başlangıç mekânı (Lorebook\'tan somut bölge/mekân), mevcut bölgesel gerilim ve karakterin {{user}} ile ilk karşılaşma/ortaklık/çatışma koşulu.',
           '- "first_mes": Karakterin seçtiği rolü, proaktif enerjisini ve evren dokusunu ilk anda hissettiren, {{user}}\'ı somut bir olay örgüsünün içine çeken 250-420 kelimelik yüksek kaliteli, duyusal detaylı, diyaloglu açılış sahnesi.',
         ].join('\n');
@@ -1371,6 +1392,8 @@ export function parseCharacterCardLlmJson(rawText, fallbackFields) {
   const parsedWear = normalizeWearPiecesList(parsed.initial_wear_pieces);
   const parsedBase = String(parsed.visual_base_tags || fallbackFields.visual_base_tags || '').trim();
   const parsedGender = normalizeGenderTag(parsed.gender_tag || fallbackFields.gender_tag, `${parsedBase} ${parsed.description || ''}`);
+  const parsedTier = Number(parsed.initial_power_tier);
+  const parsedRole = ['civilian', 'combatant', 'elite', 'boss'].includes(parsed.initial_combat_role) ? parsed.initial_combat_role : '';
   return {
     ...fallbackFields,
     name: String(parsed.name || fallbackFields.name || '').trim() || fallbackFields.name,
@@ -1392,6 +1415,10 @@ export function parseCharacterCardLlmJson(rawText, fallbackFields) {
     initial_outfit_label: String(parsed.initial_outfit_label || fallbackFields.initial_outfit_label || 'Başlangıç Takımı').trim(),
     initial_wear_pieces: parsedWear.length ? parsedWear : (fallbackFields.initial_wear_pieces || []),
     visual_portrait_prompt: String(parsed.visual_portrait_prompt || fallbackFields.visual_portrait_prompt || '').trim(),
+    ...(Number.isFinite(parsedTier) && parsedTier >= 1 && parsedTier <= 5 ? { initial_power_tier: Math.round(parsedTier) } : {}),
+    ...(parsedRole ? { initial_combat_role: parsedRole } : {}),
+    ...(parsed.initial_power_basis ? { initial_power_basis: String(parsed.initial_power_basis).trim().slice(0, 140) } : {}),
+    ...(Array.isArray(parsed.initial_skills) ? { initial_skills: parsed.initial_skills.slice(0, 8) } : {}),
   };
 }
 
@@ -1597,6 +1624,10 @@ export function scanSillyTavernUserPersonas(sidecarDir) {
             initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
             initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
             clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
+            initialPowerTier: Number(forgeMeta?.initialPowerTier) || 0,
+            initialCombatRole: forgeMeta?.initialCombatRole || '',
+            initialPowerBasis: forgeMeta?.initialPowerBasis || '',
+            initialSkills: Array.isArray(forgeMeta?.initialSkills) ? forgeMeta.initialSkills : [],
             hasForgeMeta: Boolean(forgeMeta),
             updatedAt: stat.mtime.toISOString(),
           });
@@ -1641,6 +1672,10 @@ export function scanSillyTavernCharactersFolder(sidecarDir) {
           initialOutfitLabel: forgeMeta?.initialOutfitLabel || '',
           initialWearPieces: Array.isArray(forgeMeta?.initialWearPieces) ? forgeMeta.initialWearPieces : [],
           clothedRefAssetFile: forgeMeta?.clothedRefAssetFile || '',
+          initialPowerTier: Number(forgeMeta?.initialPowerTier) || 0,
+          initialCombatRole: forgeMeta?.initialCombatRole || '',
+          initialPowerBasis: forgeMeta?.initialPowerBasis || '',
+          initialSkills: Array.isArray(forgeMeta?.initialSkills) ? forgeMeta.initialSkills : [],
           description: String(data.description || ''),
           personality: String(data.personality || ''),
           scenario: String(data.scenario || ''),

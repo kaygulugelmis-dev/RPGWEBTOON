@@ -104,7 +104,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'tek_tikla_kurulum.cmd',
     url: '/st-package/tek_tikla_kurulum.cmd',
     targetRelative: 'ZIP klasöründe çift tıkla (Hasarsız Kurulum)',
-    role: 'Tek Tıkla Windows Kurulum CMD v7.7.0 (Tam Platform WebP + Doğrulanmış GPU Offload + Sıkı Sıralama)',
+    role: 'Tek Tıkla Windows Kurulum CMD v7.9.0 (Hakem Güç Analizi + Zorlayıcı XP Barı + NSFW LoRA Denetim)',
     changed: true,
   },
   {
@@ -128,7 +128,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'launcher.mjs',
     url: '/st-package/launcher.mjs',
     targetRelative: 'sidecar\\launcher.mjs',
-    role: 'Masaüstü Launcher Arayüzü v7.7.0 (RTX 5080 --reserve-vram 1.2 + Pass 2 Müfettişi · :3848)',
+    role: 'Masaüstü Launcher Arayüzü v7.9.0 (LoRA & Identity Denetim Tablosu + Kanıt Paketi · :3848)',
     changed: true,
   },
   {
@@ -136,7 +136,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'sidecar-server.mjs',
     url: '/st-package/sidecar-server.mjs',
     targetRelative: 'sidecar\\sidecar-server.mjs',
-    role: 'Yerel Sidecar v7.7.0 (Native WebP + Doğrulanmış GPU Offload Bariyeri + Tam-GPU LLM Yükleme + Sıkı Sıralama · :3847)',
+    role: 'Yerel Sidecar v7.9.0 (Hakem Güç Analizi · Zorlayıcı XP Barı · NSFW LoRA Audit & body_ref Düzeltmesi · :3847)',
     changed: true,
   },
   {
@@ -144,15 +144,15 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'lore-engine.mjs',
     url: '/st-package/lore-engine.mjs',
     targetRelative: 'sidecar\\lore-engine.mjs',
-    role: 'Saf Evren Lore, Özlü Anti-Tekrar Anayasası, Oyuncu Persona & Kart (.png V2) Motoru v7.7.0',
-    changed: false,
+    role: 'Saf Evren Lore, Hakem Güç Seviyesi & Başlangıç Yetenekleri (.png V2) Motoru v7.9.0',
+    changed: true,
   },
   {
     id: 'sidecar-ui',
     filename: 'sidecar-ui.mjs',
     url: '/st-package/sidecar-ui.mjs',
     targetRelative: 'sidecar\\sidecar-ui.mjs',
-    role: 'Sidecar Canlı Kasa, WebP Kalite & GPU Offload Sağlık Paneli v7.7.0 (:3847)',
+    role: 'Sidecar Canlı Kasa, Oyuncu & Yan Karakter XP Barı, Hakem Analizi & CLIP=0 LoRA Paneli v7.9.0 (:3847)',
     changed: true,
   },
   {
@@ -161,7 +161,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/krea2.json',
     targetRelative: 'sidecar\\krea2.json',
     role: 'ComfyUI Krea 2 Native WebP İş Akışı (SaveAnimatedWEBP Q88 + Qwen3-VL 4B BF16 · 8 Adım)',
-    changed: true,
+    changed: false,
   },
   {
     id: 'merge-st',
@@ -176,7 +176,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'github_yayinla.cmd',
     url: '/st-package/github_yayinla.cmd',
     targetRelative: 'sidecar\\github_yayinla.cmd',
-    role: 'Kendi GitHub Depona Dinamik Sürümlü Tek Adımda Yayınla',
+    role: 'Kendi GitHub Depona Dinamik Sürümlü Tek Adımda Yayınla (v7.9.0)',
     changed: true,
   },
   {
@@ -184,7 +184,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'version.json',
     url: '/st-package/version.json',
     targetRelative: 'sidecar\\version.json',
-    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.7.0 · RPGWEBTOON)',
+    role: 'Sürüm ve GitHub Güncelleme Bildirimi (v7.9.0 · RPGWEBTOON)',
     changed: true,
   },
   {
@@ -208,7 +208,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'index.js',
     url: '/st-package/index.js',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\index.js',
-    role: 'SillyTavern Eklentisi v7.7.0 (Sıkı Sıralama Giriş Kilidi + Native WebP Sohbet Yükleme + Ölüm Kilidi)',
+    role: 'SillyTavern Eklentisi v7.9.0 (Sıkı Sıralama Giriş Kilidi + Native WebP + Ölüm Kilidi)',
     changed: true,
   },
   {
@@ -216,7 +216,7 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'manifest.json',
     url: '/st-package/manifest.json',
     targetRelative: 'public\\scripts\\extensions\\third-party\\state-img-injector\\manifest.json',
-    role: 'Eklenti Bildirimi v7.7.0',
+    role: 'Eklenti Bildirimi v7.9.0',
     changed: true,
   },
   {
@@ -224,8 +224,8 @@ const PACKAGE_FILES: PackageFile[] = [
     filename: 'RPG.json',
     url: '/st-package/RPG.json',
     targetRelative: 'data\\default-user\\OpenAI Settings\\RPG.json',
-    role: 'Aktif LLM Preseti v7.7.0 (Niyet≠Sonuç + Aşamalı Tepki + Asimetrik Güç + Diegetik Anlatı + Anti-Tekrar)',
-    changed: false,
+    role: 'Aktif LLM Preseti v7.9.0 (Zorlayıcı Eğitim & Yetenek Kuralı + Tavizsiz NPC İradesi + Diegetik Anlatı)',
+    changed: true,
   },
   {
     id: 'qr',
@@ -241,7 +241,7 @@ const PACKAGE_FILES: PackageFile[] = [
     url: '/st-package/settings.json',
     targetRelative: 'sidecar\\settings.json',
     role: 'SillyTavern Yedek Şablon Ayarları (Krea 2 · Mevcut ayarları ezmez)',
-    changed: true,
+    changed: false,
   },
 ];
 
@@ -991,7 +991,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'webtoon-rpg-v7.7.0-paket.zip';
+      a.download = 'webtoon-rpg-v7.9.0-paket.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1240,7 +1240,7 @@ export default function App() {
             <div>
               <span className="text-slate-400">Yerel Sidecar &amp; Kasa (3847)</span>
               <p className={`mt-1 font-medium ${diagnostics.localSidecar.reachable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {diagnostics.localSidecar.reachable ? 'Aktif (v7.7.0 · Native WebP + GPU Offload Bariyeri + Sıkı Sıralama)' : 'http://127.0.0.1:3847'}
+                {diagnostics.localSidecar.reachable ? 'Aktif (v7.9.0 · Hakem Güç Analizi + XP Barı + NSFW LoRA Denetim)' : 'http://127.0.0.1:3847'}
               </p>
             </div>
             <div>
@@ -1264,7 +1264,7 @@ export default function App() {
             <section className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-6">
               <div>
                 <p className="text-xs text-slate-400">
-                  v7.7.0 Tam Platform WebP + Doğrulanmış GPU Offload Bariyeri + Sıkı Sıralama · Launcher (:3848)
+                  v7.9.0 Hakem Güç Analizi, Zorlayıcı XP Barı &amp; NSFW LoRA Denetim Sistemi · Launcher (:3848)
                 </p>
                 <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
                   Tek ZIP Kurulum Paketi, Launcher ve Krea 2 Tur Simülatörü
@@ -1500,7 +1500,7 @@ export default function App() {
                       ✓ Entegre Token Aktif
                     </span>
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                      v7.0.1
+                      v7.9.0
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
@@ -1556,7 +1556,7 @@ export default function App() {
                     <input
                       id="gh-commit-msg-input"
                       type="text"
-                      placeholder="Release v7.7.0 — Tam Platform WebP, Doğrulanmış GPU Offload Bariyeri & Sıkı Sıralama"
+                      placeholder="Release v7.9.0 — Hakem Güç Analizi, XP Barı & NSFW LoRA Denetim"
                       value={ghCommitMsg}
                       onChange={(e) => setGhCommitMsg(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
@@ -1577,7 +1577,7 @@ export default function App() {
                       ) : (
                         <>
                           <UploadCloud className="h-3.5 w-3.5" />
-                          GitHub&apos;a Pushla (v7.7.0)
+                          GitHub&apos;a Pushla (v7.9.0)
                         </>
                       )}
                     </button>
