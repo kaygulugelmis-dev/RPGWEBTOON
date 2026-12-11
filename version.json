@@ -1,8 +1,8 @@
 {
-  "version": "8.0.5",
+  "version": "8.0.6",
   "releasedAt": "2026-12-11",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.5 (Kapsamlı Çok-Senaryo & Sistem Dayanıklılığı Güncellemesi): Tüm Sidecar, Lore Engine, Eklenti (index.js) ve UI katmanları çoklu senaryo (fantezi, bilimkurgu, modern, yarı-insan/robot, Türkçe/İngilizce isimler) için denetlenip düzeltildi. 1) Beceri mastery/level şema uyumu düzeltildi (Skill(undefined) ve XP kaybı giderildi). 2) İsim eşleştirme unvan çakışması, Türkçe ek/harf sınırları ve 'Light/Ash' gibi İngilizce kelime çarpışmaları çözüldü. 3) Bikini/okul üniforması/uzay giysisi ayrıştırma, isBottomless ayakkabı dışlaması, isSensitiveOnly desteği ve Türkçe 'altın' çakışma koruması eklendi. 4) Hakem sisteminde dostane talim (sparring), silahlı sivil, süper-güçlü oyuncu dengesi, ölü NPC dışlama ve yalnızca hedef NPC tutum düşürme eklendi. 5) index.js swipe izole hafıza/görsel kaydı, regenerate snapshot sınırı, grup sohbeti/persona önceliği, sonsuz polling kilidi açma ve yetim iş temizliği düzeltildi. 6) lore-engine Türkçe 'her' cinsiyet hatası, Roma rakamlı bölümleme ve null->0 zorlaması giderildi. 7) sidecar-ui toast süre hatası, çift tıklama kilidi ve bağlantı hata bildirimi düzeltildi."
+  "notes": "v8.0.6 (Dinamik Kural Enjeksiyonu, Anlamsal & Hızlı Pass 2 Şeması + Modüler Core Mimari): 1) Çekirdek yardımcılar sidecar/core/{utils,garments,identity}.mjs modüllerine ayrıştırıldı. 2) buildCurrentStateInjection sakin/romantik turlarda ağır savunma kurallarını gizleyip ~500 token tasarruf sağlar; gerilim/baskı/çatışma anında otomatik etkinleştirir. 3) Pass 2 şemasına alive, did_coercion_occur, targeted_npc ve çok-panelli turlar için sahne bazlı character_outfit_overrides eklendi; hybrid_compact Tur 2+ zorunlu alanları sadeleştirildi."
 }

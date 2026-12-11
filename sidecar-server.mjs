@@ -16,6 +16,67 @@ import { execFile } from 'node:child_process';
 import { URL, fileURLToPath } from 'node:url';
 import { renderSidecarHtml } from './sidecar-ui.mjs';
 import {
+  normTxt,
+  stripPunct,
+  clampNum,
+  slugifyId,
+  escapeRegex,
+  buildUnicodeWordRe,
+  HONORIFIC_PREFIX_RE,
+  isClipFp8,
+  isPlaceholderPersonaName,
+  extractBalancedJson,
+  fetchWithTimeout,
+} from './core/utils.mjs';
+import {
+  mergeAdd,
+  mergeRem,
+  GARMENT_FAMILIES,
+  UPPER_FULL_RE,
+  BRA_RE,
+  LOWER_FULL_RE,
+  PANTIES_RE,
+  ANY_GARMENT_RE,
+  COMPOUND_SET_RE,
+  SINGLE_GARMENT_PART_RE,
+  splitCompoundGarmentPieces,
+  mergeRemGarments,
+  inferRemovedGarmentsFromText,
+  analyzeClothingCoverage,
+  FOOTWEAR_RE,
+  BAREFOOT_RE,
+  OUTFIT_CHANGE_RE,
+  PUT_ON_CLOTHES_RE,
+  PARTIAL_UNDRESS_RE,
+  OUTFIT_DAMAGE_RE,
+  COLLECTIVE_ALL_NUDE_RE,
+  SCENE_ALL_NUDE_RE,
+  CHAR_NUDE_RE,
+  RESTRAINT_ACC_RE,
+  isStandaloneAccessory,
+  ensureFootwear,
+} from './core/garments.mjs';
+import {
+  inferGenderTag,
+  inferNoun,
+  XP_TIER_THRESHOLDS,
+  getXpThresholdForTier,
+  VALID_SKILL_MASTERIES,
+  normalizeSkillsList,
+  normalizeXpLog,
+  findCanonicalCharKey,
+  extractCharacterFocusedSnippet,
+  buildCharNameMatcher,
+  isCharExplicitlyNudeInText,
+  didCharacterExplicitlyLeave,
+  extractHairPhrase,
+  extractEyePhrase,
+  extractIdentityAnchorTags,
+  getHeightProfile,
+  extractFantasyProfile,
+  isSameSeedCharacterName,
+} from './core/identity.mjs';
+import {
   activatePlayerPersonaInSillyTavern,
   buildCharacterCardMessages,
   buildCompilePartToWorldInfoMessages,
@@ -224,18 +285,7 @@ function readPackageVersion() {
   return (cachedPackageVersion = '8.0.1');
 }
 
-const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;]+|[\s,;]+$/g, '').trim();
-const stripPunct = (t) => normTxt(t).replace(/[.!?]+$/, '').trim();
-const clampNum = (v, min, max, fb) => (Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Number(v))) : fb);
-const slugifyId = (s, fb = 'item') => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 36) || fb;
-const escapeRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const buildUnicodeWordRe = (pattern, flags = 'giu') => new RegExp(`(?<![\\p{L}\\p{N}_])${pattern}(?![\\p{L}\\p{N}_])`, flags);
-const HONORIFIC_PREFIX_RE = /^(?:captain|kaptan|sir|lady|lord|guard|muhaf[ıi]z|dr|doctor|prof|professor|unit|birim|dark|komutan|commander|kral|king|krali[çc]e|queen|general|agent|ajan|master|usta|elder|chief|saint|aziz|azize|bay|bayan|mr|mrs|ms|miss|detective|officer|lieutenant|sergeant|major|colonel)$/i;
-const isClipFp8 = (n) => /(?:^|[-_.\s])(fp8|e4m3|e5m2|int8|nf4|nvfp4|q4|q5|q6|q8)(?:$|[-_.\s])/i.test(String(n || ''));
-const isPlaceholderPersonaName = (raw) => {
-  const s = String(raw || '').replace(/[\[\]()]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
-  return !s || /^(unnamed persona|unnamed|default persona|player|user|oyuncu|assistant|system|none|null|unknown)$/.test(s);
-};
+// Utility helpers imported from ./core/utils.mjs
 
 function normalizeActiveLoras(raw) {
   if (!Array.isArray(raw)) return [];
@@ -686,26 +736,8 @@ function clearPass2Traces() {
 }
 
 // ============================================================================
-// Character Registry & Domain Helpers
+// Character Registry & Domain Helpers (core helpers imported from ./core/identity.mjs)
 // ============================================================================
-function inferGenderTag(baseTags, explicit = '') {
-  if (explicit) {
-    const g = String(explicit).trim().toLowerCase();
-    if (['1girl', '1boy', '1other'].includes(g)) return g;
-    if (/female|woman|girl|kad[ıi]n|k[ıi]z/.test(g)) return '1girl';
-    if (/male|man|boy|erkek|adam/.test(g)) return '1boy';
-  }
-  const low = String(baseTags || '').toLowerCase();
-  if (/(?<![\p{L}\p{N}_])(?:woman|girl|female|lady|maiden|queen|princess|witch|breasts|cleavage|kad[ıi]n|k[ıi]z|krali[çc]e|prenses|cad[ıi]|han[ıi]m)(?![\p{L}\p{N}_])/iu.test(low)) return '1girl';
-  if (/(?<![\p{L}\p{N}_])(?:man|boy|male|gentleman|king|prince|beard|stubble|erkek|adam|kral|prens)(?![\p{L}\p{N}_])/iu.test(low)) return '1boy';
-  return '1other';
-}
-
-const inferNoun = (g, base = '') => {
-  const s = (g || inferGenderTag(base)).toLowerCase();
-  return s.includes('girl') ? 'woman' : s.includes('boy') ? 'man' : 'person';
-};
-
 const createEmptyBodySheet = (bodyTags = '') => ({
   image_file: null,
   body_tags: normTxt(bodyTags),
@@ -717,56 +749,6 @@ const createEmptyBodySheet = (bodyTags = '') => ({
   skip_prev_ref: false,
   updated_at: new Date().toISOString(),
 });
-
-const XP_TIER_THRESHOLDS = { 1: 100, 2: 250, 3: 600, 4: 1200, 5: 0 };
-function getXpThresholdForTier(tier) {
-  const t = Math.round(clampNum(tier, 1, 5, 2));
-  return XP_TIER_THRESHOLDS[t] ?? 0;
-}
-
-const VALID_SKILL_MASTERIES = ['Acemi', 'Temel', 'Yetkin', 'Usta'];
-function normalizeSkillsList(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const it of raw) {
-    if (!it) continue;
-    const name = typeof it === 'string' ? normTxt(it).slice(0, 48) : normTxt(it.name || '').slice(0, 48);
-    if (!name || seen.has(name.toLowerCase())) continue;
-    seen.add(name.toLowerCase());
-    const cat = typeof it === 'object' && ['combat', 'magic', 'stealth', 'craft', 'social', 'survival', 'general'].includes(it.category)
-      ? it.category
-      : 'general';
-    const rawMast = typeof it === 'object' ? (it.mastery || it.level || '') : '';
-    const mast = VALID_SKILL_MASTERIES.includes(rawMast) ? rawMast : 'Temel';
-    out.push({
-      name,
-      category: cat,
-      mastery: mast,
-      level: mast,
-      practice_xp: typeof it === 'object' ? Math.max(0, Math.round(Number(it.practice_xp) || 0)) : 0,
-      learned_turn: typeof it === 'object' ? Math.max(0, Math.round(Number(it.learned_turn) || 0)) : 0,
-      source: typeof it === 'object' ? normTxt(it.source || '').slice(0, 48) : '',
-      note: typeof it === 'object' ? normTxt(it.note || '').slice(0, 120) : '',
-    });
-    if (out.length >= 16) break;
-  }
-  return out;
-}
-
-function normalizeXpLog(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((x) => x && typeof x === 'object' && String(x.reason || '').trim())
-    .slice(-24)
-    .map((x) => ({
-      turn: Math.max(0, Math.round(Number(x.turn) || 0)),
-      delta: Math.round(Number(x.delta) || 0),
-      reason: normTxt(x.reason || '').slice(0, 140),
-      category: normTxt(x.category || 'training').slice(0, 32),
-      status: ['awarded', 'rejected', 'level_up', 'skill_up'].includes(x.status) ? x.status : 'awarded',
-    }));
-}
 
 const createEmptyPlayerState = () => ({
   alive: true,
@@ -825,31 +807,7 @@ const createEmptyRegistry = (chatId = 'default') => ({
   updated_at: new Date().toISOString(),
 });
 
-function findCanonicalCharKey(chars, raw) {
-  if (!chars || !raw) return null;
-  const clean = String(raw)
-    .trim()
-    .replace(/['’](?:n[ıiuü]n|[ıiuü]n|y?[ea]|y?[ıiuü]|d[ea]n?|t[ea]n?)$/i, '');
-  if (!clean) return null;
-  if (chars[clean]) return clean;
-  const norm = (s) => String(s || '').toLowerCase().replace(/[\s_-]+/g, '');
-  const t = norm(clean);
-  for (const k of Object.keys(chars)) if (norm(k) === t) return k;
-  const cleanTokens = clean.split(/[\s_-]+/).map((w) => w.toLowerCase()).filter(Boolean);
-  const fw = cleanTokens[0] || '';
-  if (fw.length >= 3 && !HONORIFIC_PREFIX_RE.test(fw)) {
-    const m = Object.keys(chars).filter((k) => {
-      const kTokens = k.split(/[\s_-]+/).map((w) => w.toLowerCase()).filter(Boolean);
-      const kw = kTokens[0] || '';
-      if (kw !== fw) return false;
-      // Do not merge "Arthur Pendelton" with "Arthur Vance" if both have different non-empty second surnames
-      if (cleanTokens.length > 1 && kTokens.length > 1 && cleanTokens[1] !== kTokens[1]) return false;
-      return true;
-    });
-    if (m.length === 1) return m[0];
-  }
-  return null;
-}
+// findCanonicalCharKey imported from ./core/identity.mjs
 
 const computeOutfitSig = (o) =>
   `${[...(o.pieces || [])].map((s) => s.toLowerCase().trim()).filter(Boolean).sort().join('|')}##${[...(o.condition_tags || [])].map((s) => s.toLowerCase().trim()).filter(Boolean).sort().join('|')}`;
@@ -858,18 +816,6 @@ const COMBAT_BOSS_RE = /\b(?:archmage|warlord|demon\s+lord|overlord|godlike|demi
 const COMBAT_ELITE_RE = /\b(?:elite|veteran|commander|captain|champion|master\s+(?:swordsman|assassin|fighter|mage|hunter)|high\s+knight|royal\s+guard|inquisitor|paladin\s+captain|special\s+forces|black\s+ops|assassin\s+guild)\b|elit|k[ıi]demli|usta\s+(?:sava[şs][çc][ıi]|suikast[çc][ıi]|k[ıi]l[ıi][çc]|b[üu]y[üu]c[üu])|komutan|y[üu]zba[şs][ıi]|[şs]ampiyon|kraliyet\s+muhaf[ıi]z[ıi]|engizisyon/i;
 const COMBAT_TRAINED_RE = /\b(?:warrior|fighter|knight|guard|sentinel|watchman|soldier|mercenary|sellsword|hunter|bounty\s+hunter|ranger|assassin|rogue|thief|bodyguard|gladiator|paladin|samurai|ninja|ronin|mage|wizard|sorcerer|warlock|witch|adventurer|duelist|brawler|commando|operative|agent|officer|detective|enforcer|bandit|pirate|raider|barbarian|monk|templar|slayer|valkyrie|werewolf|vampire|martial\s+artist|trained\s+in\s+combat|armed|leather\s+armor|chest\s*guards?|plate\s+armor|chainmail|cuirass|breastplate|pauldron|sword|greatsword|katana|blade|dagger|knives|spear|halberd|longbow|shortbow|recurve\s+bow|crossbow|bow\s+and\s+arrow|rifle|pistol|revolver|shotgun|firearm|holster|blaster|lightsaber|mech|exosuit|weapon)\b|sava[şs][çc][ıi]|d[öo]v[üu][şs][çc][üu]|muhaf[ıi]z|bek[çc]i|asker|paral[ıi]\s+asker|avc[ıi]|kelle\s+avc[ıi]s[ıi]|suikast[çc][ıi]|koruma|gladyat[öo]r|b[üu]y[üu]c[üu]|macerac[ıi]|ajan|haydut|korsan|samuray|ninja|kurtadam|vampir|silahl[ıi]|z[ıi]rh|k[ıi]l[ıi][çc]|han[çc]er|kalkan|m[ıi]zrak|tabanca|t[üu]fek/i;
 const CIVILIAN_ONLY_RE = /\b(?:civilian|unarmed\s+(?:villager|citizen|maid|servant|child|merchant)|peasant|villager|innkeeper|barmaid|merchant|clerk|scholar|beggar|child|elderly|servant|housemaid)\b|sivil|k[öo]yl[üu]|t[üu]ccar|hizmet[çc]i|katip|dilenci|hanc[ıi]|[çc]ocuk/i;
-
-function extractCharacterFocusedSnippet(fullText = '', charName = '') {
-  const txt = String(fullText || '');
-  if (!txt) return '';
-  const cleanName = String(charName || '').replace(/[_-]+/g, ' ').trim();
-  if (!cleanName) return txt.slice(0, 600);
-  const firstWord = cleanName.split(/\s+/)[0];
-  if (!firstWord || firstWord.length < 2) return txt.slice(0, 600);
-  const re = buildUnicodeWordRe(escapeRegex(firstWord), 'iu');
-  const lines = txt.split(/(?<=[.!?\n])\s+/).filter((seg) => re.test(seg));
-  return lines.join(' ').slice(0, 800);
-}
 
 function inferNpcPowerProfile(raw = {}, contextText = '') {
   const savedRole = ['civilian', 'combatant', 'elite', 'boss'].includes(raw?.combat_role) ? raw.combat_role : '';
@@ -1159,356 +1105,7 @@ function getOrCreateChatRegistry(db, chatId) {
   return normalizeRegistry(ex, chatId);
 }
 
-const mergeAdd = (ex, adds = []) => {
-  const out = [...(ex || [])];
-  for (const r of adds) { const c = normTxt(r); if (c && !out.some((x) => x.toLowerCase() === c.toLowerCase())) out.push(c); }
-  return out;
-};
-const mergeRem = (ex, rems = []) => {
-  if (!rems?.length) return [...(ex || [])];
-  const rl = rems.map((r) => normTxt(r).toLowerCase()).filter(Boolean);
-  return (ex || []).filter((it) => !rl.some((rem) => it.toLowerCase().includes(rem) || rem.includes(it.toLowerCase())));
-};
-
-const GARMENT_FAMILIES = [
-  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|pauldron|overcoat|trench|blazer|haori|parka)\b|(?<![\p{L}\p{N}_])(?:ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi])(?![\p{L}\p{N}_])/iu },
-  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter\s*top|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|(?<![\p{L}\p{N}_])(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?)(?![\p{L}\p{N}_])/iu },
-  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b|(?<![\p{L}\p{N}_])s[üu]tyen(?![\p{L}\p{N}_])/iu },
-  { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono|qipao|hanbok|spacesuit|plugsuit|catsuit|bodysuit|leotard|swimsuit|bikini)\b|(?<![\p{L}\p{N}_])(?:elbise|entari|tulum|mayo)(?![\p{L}\p{N}_])/iu },
-  { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|hakama|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|(?<![\p{L}\p{N}_])(?:pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?)(?![\p{L}\p{N}_])/iu },
-  { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b|(?<![\p{L}\p{N}_])(?:k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r)(?![\p{L}\p{N}_])/iu },
-  { key: 'footwear', re: /\b(?:boots?|shoes?|heels?|high\s*heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|flats?|sabatons?|greaves?|footwear)\b|(?<![\p{L}\p{N}_])(?:bot(?:lar)?|ayakkab[ıi]|[çc]izme|topuklu|terlik|sandalet)(?![\p{L}\p{N}_])/iu },
-  { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|(?<![\p{L}\p{N}_])(?:[çc]orap|file\s*[çc]orap)(?![\p{L}\p{N}_])/iu },
-];
-
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter\s*top|tube\s*top|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|qipao|hanbok|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
-const BRA_RE = /\b(?:bra|brassiere|bralette|bikini(?:\s+top)?|lingerie\s*top|bandeau)\b/i;
-const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|hakama|dress|gown|sundress|minidress|jumpsuit|romper|kimono|qipao|hanbok|robe|tunic|toga|kaftan|sarong|wraps?|drapes?|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|tabard|tights|hose|chaps|loincloth)\b/i;
-const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini(?:\s+bottom)?|lingerie\s*bottom|underpants)\b/i;
-const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter\s*top|tube\s*top|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|hakama|obi|qipao|hanbok|blazer|overcoat|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?|gauntlets?|greaves?|pauldrons?|scarf|hat|helmet|hood|apron|shawl)\b/i;
-
-const COMPOUND_SET_RE = /\b(?:armor\s+set|armour\s+set|leather\s+armor|plate\s+armor|chainmail\s+armor|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|bikini\s+set|lingerie\s+set|set)\b/i;
-const SINGLE_GARMENT_PART_RE = /\b(?:boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|gloves?|gauntlets?|greaves?|belt|helmet|hood|cape|cloak|bra|panties|underwear|briefs|boxers|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|stockings?|socks?|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|hakama|obi|qipao|hanbok|spacesuit|space\s+suit|plugsuit|pilot\s+suit|bodysuit|catsuit|swimsuit|shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|blazer|overcoat|vest|corset|chestplate|cuirass|breastplate)\b/i;
-
-function splitCompoundGarmentPieces(pieces = []) {
-  const out = [];
-  const pushUnique = (val) => {
-    const clean = normTxt(val);
-    if (clean && !out.some((x) => x.toLowerCase() === clean.toLowerCase())) out.push(clean);
-  };
-  for (const raw of pieces || []) {
-    const p = normTxt(raw);
-    if (!p) continue;
-    // Split explicit multi-part phrases like "dark shirt and cargo pants"
-    if (/\s+(?:and|&)\s+/i.test(p) && !/\b(?:with|over|under|trim|buttons|buckles|straps|lace|sleeves)\b/i.test(p)) {
-      const parts = p.split(/\s+(?:and|&)\s+/i).map(normTxt).filter(Boolean);
-      if (parts.length >= 2 && parts.every((seg) => ANY_GARMENT_RE.test(seg))) {
-        for (const sub of splitCompoundGarmentPieces(parts)) pushUnique(sub);
-        continue;
-      }
-    }
-    if (COMPOUND_SET_RE.test(p) && !SINGLE_GARMENT_PART_RE.test(p)) {
-      const isArmor = /\b(?:armor|armour)\b/i.test(p);
-      const isSkirtUniform = /\b(?:school\s+uniform|sailor\s+uniform|maid\s+(?:outfit|uniform|costume)|cheerleader)\b/i.test(p);
-      const isBikiniSet = /\bbikini\b/i.test(p);
-      const isLingerieSet = /\blingerie\b/i.test(p);
-      const isFullBodySuit = /\b(?:space\s*suit|flight\s*suit|plug\s*suit|pilot\s*suit|mech\s*suit|dive\s*suit|hazmat\s*suit|cat\s*suit|body\s*suit|jumpsuit)\b/i.test(p);
-      if (isFullBodySuit) {
-        pushUnique(p);
-        continue;
-      }
-      const prefix = normTxt(
-        p
-          .replace(/\b(?:armor\s+set|armour\s+set|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|bikini\s+set|lingerie\s+set|set)\b/gi, '')
-          .replace(/\s+/g, ' ')
-      );
-      const pfx = prefix ? `${prefix} ` : '';
-      if (isBikiniSet) {
-        pushUnique(`${pfx}bikini top`.replace(/\bbikini\s+bikini/i, 'bikini'));
-        pushUnique(`${pfx}bikini bottom`.replace(/\bbikini\s+bikini/i, 'bikini'));
-      } else if (isLingerieSet) {
-        pushUnique(`${pfx}lace bra`);
-        pushUnique(`${pfx}matching panties`);
-      } else if (isSkirtUniform) {
-        pushUnique(`${pfx}blouse`);
-        pushUnique(`${pfx}pleated skirt`);
-      } else if (isArmor) {
-        pushUnique(`${pfx}chestplate`);
-        pushUnique(`${pfx}trousers`);
-      } else {
-        pushUnique(`${pfx}top`);
-        pushUnique(`${pfx}trousers`);
-      }
-      continue;
-    }
-    pushUnique(p);
-  }
-  return out;
-}
-
-function mergeRemGarments(ex, rems) {
-  if (!rems?.length) return [...(ex || [])];
-  let cur = [...(ex || [])];
-  for (const rawRem of rems) {
-    const rem = normTxt(rawRem).toLowerCase();
-    if (!rem) continue;
-    const directMatched = cur.filter((it) => it.toLowerCase().includes(rem) || rem.includes(it.toLowerCase()));
-    if (directMatched.length) {
-      cur = cur.filter((it) => !directMatched.includes(it));
-      continue;
-    }
-    const matchedFams = GARMENT_FAMILIES.filter((f) => f.re.test(rem));
-    if (!matchedFams.length) continue;
-    const isBroadUpper = /\b(?:upper\s*(?:body|clothes|garment|wear)|topless|shirtless)\b|[üu]st[üu]n[üu]|[üu]sts[üu]z|[üu]st\s*[çc][ıi]plak/i.test(rem);
-    const isBroadLower = /\b(?:lower\s*(?:body|clothes|garment|wear)|bottomless|pantless)\b|alt[ıi]n[ıi]|alts[ıi]z|alt\s*[çc][ıi]plak/i.test(rem);
-    const famKeys = new Set(matchedFams.map((f) => f.key));
-    if (isBroadUpper) { famKeys.add('top'); famKeys.add('outer'); famKeys.add('bra'); }
-    if (isBroadLower) { famKeys.add('lower'); famKeys.add('panties'); }
-    const famMatched = cur.filter((it) => GARMENT_FAMILIES.some((f) => famKeys.has(f.key) && f.re.test(it)));
-    if (famMatched.length) {
-      cur = cur.filter((it) => !famMatched.includes(it));
-    } else if (famKeys.has('top')) {
-      const outerFallback = cur.filter((it) => GARMENT_FAMILIES[0].re.test(it));
-      if (outerFallback.length) cur = cur.filter((it) => !outerFallback.includes(it));
-    }
-  }
-  return cur;
-}
-
-function inferRemovedGarmentsFromText(text) {
-  const s = String(text || '');
-  const found = [];
-  const add = (w) => { const c = normTxt(w).toLowerCase(); if (c && !found.includes(c)) found.push(c); };
-  const trRe = /(g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|elbise|bot(?:lar)?|ayakkab[ıi]|çizme|[çc]orap|[üu]st[üu]n[üu]|alt[ıi]n[ıi])[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])/gi;
-  let m;
-  while ((m = trRe.exec(s)) !== null) add(m[1]);
-  const enRe = /(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)[^\n.!?]{0,24}\b(shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|dress|gown|boots?|shoes?|socks?|stockings?|top|bottoms?)\b/gi;
-  while ((m = enRe.exec(s)) !== null) add(m[1]);
-  if (/\b(?:topless|shirtless)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(s) && !found.length) add('upper clothes');
-  if (/\b(?:bottomless|pantless)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(s) && !found.length) add('lower clothes');
-  return found;
-}
-
-function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = '', isPartiallyUndressed = false) {
-  const clean = (pieces || []).map(normTxt).filter(Boolean);
-  const joined = clean.join(', ');
-  const condJoined = (conditionTags || []).map(normTxt).join(', ');
-  const hasSwimwearPiece = /\b(?:bikini|lingerie)\b/i.test(joined) && !/\b(?:bikini\s*top|bikini\s*bottom)\b/i.test(joined);
-  const hasUpperFull = UPPER_FULL_RE.test(joined);
-  const hasBra = BRA_RE.test(joined) || hasSwimwearPiece;
-  const hasLowerFull = LOWER_FULL_RE.test(joined);
-  const hasPanties = PANTIES_RE.test(joined) || hasSwimwearPiece;
-  const hasUpper = hasUpperFull || hasBra;
-  const hasLower = hasLowerFull || hasPanties;
-  const isFemale = String(genderTag || '').includes('girl');
-  const explicitTopless = /\b(?:topless|shirtless|bare\s+chest|bare\s+breasts|no\s+shirt|no\s+top|without\s+(?:a\s+)?shirt)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(condJoined);
-  const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
-  const explicitExposedBody = /\b(?:exposed\s+skin|naked|nude|completely\s+bare|unclothed)\b/i.test(condJoined);
-  // Auto-infer partial undressing if character has footwear/accessories ONLY, or bra/panties/bikini without full outer garments
-  const onlyUnderwearOrSwimwear = clean.length > 0 && !hasUpperFull && !hasLowerFull && (hasBra || hasPanties);
-  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || onlyUnderwearOrSwimwear || (clean.length > 0 && !hasUpper && !hasLower);
-  const isTopless = clean.length > 0 && (explicitTopless || (effectivePartial && !hasUpper));
-  const isBottomless = clean.length > 0 && (explicitBottomless || (effectivePartial && !hasLower));
-  const isAccessoriesOnly = clean.length > 0 && effectivePartial && !hasUpper && !hasLower;
-  const isSensitiveOnly = clean.length > 0 && effectivePartial && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
-  const isExplicitPartial = isTopless || isBottomless || isAccessoriesOnly;
-  const isPartial = isExplicitPartial || isSensitiveOnly;
-  return { hasUpperFull, hasBra, hasLowerFull, hasPanties, hasUpper, hasLower, isFemale, isTopless, isBottomless, isAccessoriesOnly, isSensitiveOnly, isExplicitPartial, isPartial };
-}
-
-const FOOTWEAR_RE = /\b(boots?|shoes?|heels?|high heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|greaves?|sabatons?|flats?|flip-?flops?)\b/i;
-const BAREFOOT_RE = /\b(barefoot|bare feet|shoeless|without shoes|no shoes|çıplak ayak|yalınayak|in bed|bathing|bathtub|shower|beach|bikini|swimsuit|pajamas?|nightgown|lingerie|hospital\s+gown|sleeping)\b/i;
-// CRITICAL (v7.5.5): OUTFIT_CHANGE_RE MUST match actual dressing/undressing/changing ACTIONS only!
-// Never match bare garment nouns like "korse", "bot", "elbise", "altın" (gold!) — merely mentioning existing clothes must NOT trigger outfit redraws or block Card-to-Turn1 ref reuse!
-const OUTFIT_CHANGE_RE = /(?:(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|bot|ayakkab[ıi]|[çc]izme|[çc]orap|[üu]st[üu]n|alt[ıi]n[ıi])(?:[ıiuü]n[ıiuü]|s[ıi]n[ıi]|ler(?:i|ini)?|i|[ıi])?\s+(?:de[ğg]i[şs]tir|giy(?:di|indi|ip|er|sin|ecek)?|ku[şs]an|[çc][ıi]kar(?:d[ıi]|m[ıi][şs]|ıyor|ip|ıp|t)?|s[ıi]y[ıi]r|indir(?:di|ip)?|att[ıi]|[çc][öo]zd[üu]|yok\s+oldu|kayboldu)|(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|\b(?:soyun(?:du|uyor|up|mu[şs])|[üu]st[üu]n[üu]\s+de[ğg]i[şs]|k[ıi]yafet\s+de[ğg]i[şs])|\b(?:changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|wearing\s+a\s+new|switched?\s+(?:to|into)?\s*(?:a\s+new\s+)?outfit|took\s+off|taking\s+off|removed?\s+(?:her|his|their|the)\s+(?:clothes|shirt|dress|jacket|coat|armor|pants|skirt|bra|panties|corset|boots)|slipped\s+(?:off|into)|pulled\s+off\s+(?:her|his|their|the)|stripped|undress(?:ed|ing)?|topless|shirtless|bottomless|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|are\s+gone|dissolved))\b)/i;
-const PUT_ON_CLOTHES_RE = /(?:(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|k[ıi]yafet(?:ini|lerini|i)?\s*de[ğg]i[şs]|(?:elbise|g[öo]mle[kğ]|tuni[kğ]|bluz|ceket|z[ıi]rh|pantolon|ete[kğ]|k[ıi]yafet|pelerin|ti[şs][öo]rt|gecelik|bornoz|mayo|bikini|tak[ıi]m|[üu]niforma)(?:sini|s[ıi]n[ıi]|ini|[ıi]n[ıi]|ni|n[ıi]|ler(?:ini)?)?\s*(?:giy(?:indi|di|ip)?|ku[şs]an|[üu]zerine\s+ge[çc]ir)|changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|slipped\s+into|switched?\s+(?:to|into)\s+(?:a|an|her|his|their|new)?\s*(?:outfit|dress|clothes|armor))/i;
-const PARTIAL_UNDRESS_RE = /(?:sadece\s+[^\n.!?]{0,36}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi])|(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|pantolon|ete[kğ]|[şs]ort|bot(?:lar)?|ayakkab[ıi](?:lar)?|[çc]izme(?:ler)?|[çc]orap(?:lar)?|[üu]st[üu]n[üu]|alt[ıi]n[ıi])[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])|\b(?:only\s+(?:took\s+off|removed?|stripped)|(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)\s+(?:only\s+)?(?:her|his|their|the)?\s*(?:[a-z]+\s+){0,2}(?:shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|boots?|shoes?|socks?|stockings?|top|bottoms?)|topless|shirtless|bottomless|pantless|half-?naked|half-?nude)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak|alt[ıi]\s*[çc][ıi]plak|yar[ıi]\s*[çc][ıi]plak)/i;
-const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt(?:[ıi]ld[ıi]|[ıi]k|t[ıi]|arak)|par[çc]ala(?:nd[ıi]|d[ıi])|d[üu]ğme(?:ler)?(?:i|ini)?\s*(?:[çc][öo]z|a[çc])|fermuar(?:[ıi]n[ıi]|[ıi])?\s*(?:indir|a[çc])|torn\s+(?:clothes|dress|shirt|fabric)|ripped\s+(?:clothes|dress|shirt|fabric)|shredded\s+(?:clothes|armor)|tattered|unbuttoned|unzipped|half[-\s]*off)/i;
-const COLLECTIVE_ALL_NUDE_RE = /(?<!if\s+|imagine\s+if\s+)(?:\b(?:all\s+(?:characters?|of\s+them|people|present)\s+(?:are|were)\s+(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is|was)\s+(?:completely\s+)?(?:naked|nude|unclothed)|everybody\s+(?:is|was)\s+(?:completely\s+)?(?:naked|nude|unclothed)|all\s+clothes\s+(?:are\s+|were\s+)?(?:gone|vanished|disappeared)|clothes\s+of\s+everyone\s+(?:vanished|disappeared))\b|(?:hepsi|ikisi\s+de|herkes|[üu][çc][üu]\s+de)\s+(?:tamamen\s+)?(?:[çc][ıi]plak|[çc][ıi]r[ıi]l[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
-const SCENE_ALL_NUDE_RE = COLLECTIVE_ALL_NUDE_RE;
-const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|hi[çc]bir\s+[şs]ey\s+giym)/i;
-const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
-const isStandaloneAccessory = (w) => RESTRAINT_ACC_RE.test(w) && !ANY_GARMENT_RE.test(w);
-
-function buildCharNameMatcher(charName = '') {
-  const clean = String(charName || '').replace(/[_-]+/g, ' ').trim();
-  if (!clean) return null;
-  const parts = clean.split(/\s+/).filter((w) => w.length >= 2);
-  if (!parts.length) return null;
-  const fullPat = parts.map(escapeRegex).join('\\s+');
-  const firstUsable = parts.length > 1 && !HONORIFIC_PREFIX_RE.test(parts[0]) && parts[0].length >= 3
-    ? escapeRegex(parts[0])
-    : '';
-  const pattern = firstUsable ? `(?:${fullPat}|${firstUsable})` : fullPat;
-  return buildUnicodeWordRe(pattern, 'giu');
-}
-
-function isCharExplicitlyNudeInText(charName, text = '') {
-  const raw = String(text || '').trim();
-  if (!raw || !charName) return false;
-  const clauses = raw.split(/(?<=[.!?\n,;])\s+|(?:\bama\b|\bfakat\b|\bbut\b|\bwhile\b)/i);
-  for (const sent of clauses) {
-    if (!CHAR_NUDE_RE.test(sent)) continue;
-    if (/\b(?:still\s+(?:clothed|dressed)|keeps?\s+(?:his|her|their)\s+clothes|fully\s+clothed|not\s+(?:naked|nude))\b|hala\s+giyinik|k[ıi]yafetlerini\s+[çc][ıi]karmad[ıi]/i.test(sent)) {
-      continue;
-    }
-    const nameRe = buildCharNameMatcher(charName);
-    if (!nameRe) continue;
-    let m;
-    while ((m = nameRe.exec(sent)) !== null) {
-      const idx = m.index;
-      const afterName = sent.slice(idx + m[0].length);
-      const beforeName = sent.slice(0, idx);
-      // Turkish observer suffix (e.g. "Muna çırılçıplak Berk'in önünde durdu") -> Berk is NOT the nude subject
-      const isObserverCase = /^['’]?(?:[ıiuü]n|n[ıiuü]n|e|a|ye|ya|de|da|te|ta|den|dan|ten|tan)\b/iu.test(afterName)
-        && !/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:k[ıi]yafet|giysi|elbise|z[ıi]rh|v[üu]cud|beden)/i.test(afterName);
-      if (isObserverCase && CHAR_NUDE_RE.test(beforeName)) continue;
-      const fwdWindow = sent.slice(idx, idx + m[0].length + 80);
-      const backWindow = sent.slice(Math.max(0, idx - 40), idx + m[0].length);
-      if (CHAR_NUDE_RE.test(fwdWindow) || CHAR_NUDE_RE.test(backWindow)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-const EXPLICIT_LEAVE_RE = /(?:odadan\s+(?:[çc][ıi]kt[ıi]|ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|kap[ıi]dan\s+[çc][ıi]kt[ıi]|handan\s+[çc][ıi]kt[ıi]|yanlar[ıi]ndan\s+(?:ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|ortamdan\s+ayr[ıi]ld[ıi]|[çc]ekip\s+gitti|ko[şs]arak\s+ka[çc]t[ıi]|h[ıi]zla\s+uzakla[şs]t[ıi]|geride\s+b[ıi]rak[ıi]p\s+gitti|\b(?:left\s+the\s+room|walked\s+out|stepped\s+out|walked\s+away|left\s+them|departed|stormed\s+out|ran\s+away|fled\s+the\s+room|went\s+upstairs|teleported\s+away)\b)/i;
-
-function didCharacterExplicitlyLeave(charName, storyContext = '') {
-  const raw = String(storyContext || '').trim();
-  if (!raw || !charName) return false;
-  const sentences = raw.split(/(?<=[.!?\n])\s+/);
-  for (const sent of sentences) {
-    if (!EXPLICIT_LEAVE_RE.test(sent)) continue;
-    const nameRe = buildCharNameMatcher(charName);
-    if (!nameRe) continue;
-    let m;
-    while ((m = nameRe.exec(sent)) !== null) {
-      const beforeName = sent.slice(Math.max(0, m.index - 24), m.index);
-      const afterName = sent.slice(m.index + m[0].length);
-      if (/\b(?:from|away\s+from|leaving|behind)\s+$/i.test(beforeName)) continue;
-      if (/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:yan[ıi]ndan|odadan|evden)/i.test(afterName)) continue;
-      return true;
-    }
-  }
-  return false;
-}
-
-function ensureFootwear(pieces, charObj, ctx = '') {
-  const clean = (pieces || []).map(normTxt).filter(Boolean);
-  if (!clean.length) return clean;
-  const joined = clean.join(', ');
-  if (FOOTWEAR_RE.test(joined) || BAREFOOT_RE.test(`${joined} ${ctx}`)) return clean;
-  if (clean.length === 1 && /\b(?:sadece|yaln[ıi]zca|only\s+(?:a|an|her|his|their|wearing))\b/i.test(ctx)) return clean;
-  if (/\b(?:hospital\s+gown|patient\s+gown|spacesuit|space\s+suit|plugsuit|catsuit|bodysuit|swimsuit|bikini)\b/i.test(joined)) return clean;
-  const isF = String(charObj?.gender_tag || '').includes('girl');
-  const isDress = /\b(gown|dress|skirt|corset)\b/i.test(joined);
-  const out = [...clean];
-  if (isF && isDress && !/\b(stockings?|tights?|pantyhose|socks?|fishnets?|leggings?)\b/i.test(joined)) out.push('sheer dark stockings');
-  out.push(isF ? (isDress ? 'fitted dark heeled leather boots' : 'dark leather ankle boots') : 'sturdy dark leather boots');
-  return out;
-}
-
-function extractHairPhrase(text) {
-  const m = normTxt(text).match(/\b(?:(?:very\s+long|waist-length|shoulder-length|chin-length|short|long|flowing|silky|spiky|messy|wavy|curly|straight|braided|tousled|tied)\s+){0,3}(?:jet[\s-]*black|raven|black|ash[\s-]*blonde|golden[\s-]*blonde|platinum[\s-]*blonde|dirty[\s-]*blonde|blonde|crimson[\s-]*red|fiery[\s-]*red|red|auburn|copper|ginger|chestnut[\s-]*brown|dark[\s-]*brown|light[\s-]*brown|brunette|brown|silver[\s-]*white|snow[\s-]*white|silver|white|grey|gray|violet|purple|pink|blue|green|dark)\s+(?:wavy\s+|curly\s+|straight\s+|messy\s+)?hair\b/i);
-  return m ? normTxt(m[0]) : '';
-}
-
-function extractEyePhrase(text) {
-  const m = normTxt(text).match(/\b(?:(?:piercing|sharp|bright|luminous|warm|cold|expressive|narrow|soft|glowing|vivid|deep|pale)\s+){0,2}(?:heterochromatic|ice[\s-]*blue|sky[\s-]*blue|ocean[\s-]*blue|blue|emerald[\s-]*green|emerald|green|amber|golden|gold|hazel|dark[\s-]*brown|brown|crimson|red|violet|purple|silver|grey|gray|black|yellow|orange)\s+eyes?\b/i);
-  return m ? normTxt(m[0]) : '';
-}
-
-function extractIdentityAnchorTags(baseTags, fantasy = null) {
-  const raw = normTxt(baseTags || '');
-  if (!raw) return '';
-  const identitySegRe = /\b(?:hair|locks|braids?|ponytail|pigtails|twin-?tails|bun|bangs|fringe|bob|curls?|mane|eyes?|irises?|pupils?|gaze|heterochromia|skin|complexion|freckles|scar|scars|tattoo|mole|beard|stubble|mustache|glasses|monocle|ears?|tail|horns?|wings?|fangs?|tusks?|scales?|antlers?|claws?|cybernetic|prosthetic|chrome|metallic|visor|android|cyborg|halo)\b/i;
-  const redundantBuildRe = /^\s*(?:\d+\s*cm|tall|short|petite|slender|athletic|muscular|proportional|young\s+adult|adult|man|woman|girl|boy|female|male|\d+\s*years?\s*old)\s*$/i;
-  const fantasyList = Array.isArray(fantasy?.traits) ? fantasy.traits.map((t) => t.toLowerCase()) : [];
-
-  const parts = raw.split(/[,;]+/).map(normTxt).filter(Boolean);
-  const kept = [];
-  const pushClean = (seg) => {
-    // Strip trailing clothing clauses if the LLM wrote natural prose like "long black hair wearing a red dress"
-    const cleanClause = normTxt(String(seg || '').replace(/\s+\b(?:wearing|dressed\s+in|clad\s+in|in\s+a)\b[^,;.]*$/i, ''));
-    if (!cleanClause || redundantBuildRe.test(cleanClause)) return;
-    if (ANY_GARMENT_RE.test(cleanClause) && !identitySegRe.test(cleanClause)) return;
-    const low = cleanClause.toLowerCase();
-    if (fantasyList.some((ft) => ft === low || (low.length <= ft.length + 2 && ft.includes(low)))) return;
-    if (!kept.some((k) => k.toLowerCase() === low || k.toLowerCase().includes(low))) kept.push(cleanClause);
-  };
-
-  for (const part of parts) {
-    if (identitySegRe.test(part)) pushClean(part);
-  }
-  const hairFallback = extractHairPhrase(raw);
-  const eyeFallback = extractEyePhrase(raw);
-  if (hairFallback && !kept.some((k) => /\bhair\b/i.test(k))) pushClean(hairFallback);
-  if (eyeFallback && !kept.some((k) => /\beyes?\b/i.test(k))) pushClean(eyeFallback);
-
-  return kept.join(', ');
-}
-
-function getHeightProfile(c) {
-  const isM = String(c?.gender_tag || '').includes('boy');
-  const bodyOnly = String(c?.body_sheet?.body_tags || '');
-  const s = `${bodyOnly} ${c?.base_tags || ''}`;
-  const cmM = s.match(/(?:^|[\s,.;:()-])([89]\d|1\d\d|2[0-6]\d)\s*(?:cm|santim)\b/i);
-  const mM = !cmM ? s.match(/(?:^|[\s,.;:()-])(1[.,]([2-9]\d)|2[.,]([0-5]\d))\s*(?:m\b|metre|meter|boyunda|tall)/i) : null;
-  let cm = cmM ? parseInt(cmM[1], 10) : mM ? Math.round(parseFloat(mM[1].replace(',', '.')) * 100) : null;
-  if (!cm) {
-    // Strip hair/garment phrases like "short brown hair", "short skirt", "short sleeves", "short beard" before height keyword checks!
-    const heightSafe = s.replace(/\bshort[\s-]+(?:[\w-]+\s+){0,2}(?:hair|beard|stubble|skirt|shorts|sleeves?|dress|jacket|coat|cape|cloak|boots?|dagger|sword|blade|bow|nails|ears|tail|fringe|bangs|cut)\b/gi, '');
-    if (/\b(very tall|towering|giant|devasa)\b/i.test(heightSafe)) cm = isM ? 192 : 178;
-    else if (/\b(tall|long-legged|uzun boylu)\b/i.test(heightSafe)) cm = isM ? 185 : 174;
-    else if (/\b(petite|tiny|minyon|ufak tefek)\b/i.test(heightSafe)) cm = 148;
-    else if (/\b(short\s+(?:stature|build|frame|height|man|woman|girl|boy|figure|person)|compact\s+(?:build|stature|frame)|k[ıi]sa\s+boylu)\b/i.test(heightSafe)) cm = isM ? 164 : 156;
-    else cm = isM ? 182 : 165;
-  }
-  if (cm >= 178) return { cm, shortLabel: isM ? `tall ${cm}cm athletic build` : `tall ${cm}cm slender figure` };
-  if (cm <= 156) return { cm, shortLabel: isM ? `short ${cm}cm compact build` : `very petite ${cm}cm slender figure` };
-  return { cm, shortLabel: `${cm}cm proportional build` };
-}
-
-function extractFantasyProfile(c) {
-  const noun = inferNoun(c?.gender_tag, c?.base_tags);
-  const s = `${c?.base_tags || ''} ${c?.body_sheet?.body_tags || ''} ${c?.form?.revealed ? c.form.true : c?.form?.appearing || ''}`;
-  const traits = [];
-  const add = (t) => { if (!traits.includes(t)) traits.push(t); };
-  if (/(?:cat|feline)\s*ears?|kedi\s*kulak|catgirl|neko/i.test(s)) add('cat ears');
-  if (/(?:cat|feline)\s*tail|kedi\s*kuyru|catgirl|neko/i.test(s)) add('long cat tail');
-  if (/fox\s*ears?|tilki\s*kulak|foxgirl|kitsune/i.test(s)) add('fox ears');
-  if (/fox\s*tails?|tilki\s*kuyru|foxgirl|kitsune/i.test(s)) add('fluffy fox tail');
-  if (/wolf\s*ears?|kurt\s*kulak|werewolf/i.test(s)) add('wolf ears');
-  if (/wolf\s*tail|kurt\s*kuyru/i.test(s)) add('fluffy wolf tail');
-  if (/(?:bunny|rabbit)\s*ears?|tav[şs]an\s*kulak/i.test(s)) add('rabbit ears');
-  if (/(?:bunny|rabbit)\s*tail|tav[şs]an\s*kuyru/i.test(s)) add('fluffy rabbit tail');
-  if (!traits.some((t) => t.includes('ears')) && /(?:elf|elven|pointed)\s*ears?|elf\s*kulak|sivri\s*kulak|\belf\b(?!-?(?:forged|made|crafted))/i.test(s)) add('long pointed elf ears');
-  const sNoFalseHorns = s.replace(/\b(?:horn-rimmed|drinking\s+horn|fog\s*horn|war\s*horn)\b/gi, '');
-  if (/\b(?:(?:demon|devil|dragon|curved|ram|goat)\s+)?horns?\b|\bsuccubus\b|boynuz/i.test(sNoFalseHorns)) {
-    add(/dragon|ejderha/i.test(s) ? 'curved dragon horns' : 'curved demon horns');
-  }
-  if (/(?:demon|devil|succubus)\s*tail|[şs]eytan\s*kuyru|succubus/i.test(s)) add('thin demon tail with spade tip');
-  if (/(?:dragon|reptilian)\s*tail|ejderha\s*kuyru/i.test(s)) add('scaled dragon tail');
-  if (/(?:bat|demon|dragon|leathery)\s*wings?|yarasa\s*kanat|ejderha\s*kanad|succubus/i.test(s)) {
-    add(/dragon|ejderha/i.test(s) ? 'large leathery dragon wings' : 'leathery bat-like demon wings');
-  }
-  if (/(?:feathered|angel)\s*wings?|melek\s*kanad/i.test(s)) add('large feathered angel wings');
-  if (/\b(?:android|cyborg|robot|automaton)\b|\b(?:cybernetic\s+(?:arm|leg|eye|limbs?|implant)|metallic\s+skin|chrome\s+plating|optic\s+visor)\b/i.test(s)) {
-    add('cybernetic prosthetic details');
-  }
-  const hasUnusualSkin = /\b(?:blue|red|crimson|green|emerald|purple|violet|obsidian|grey|gray|ashen|silver|metallic|chrome|scaled)\s+skin\b|cybernetic|android|robot/i.test(s);
-  return {
-    traits,
-    traitSummary: traits.join(', '),
-    hasDemiHuman: traits.length > 0,
-    hasUnusualSkin,
-    hasTail: traits.some((t) => t.includes('tail')),
-    demiNoun: traits.length > 0 ? (/\bandroid|cyborg|robot\b/i.test(s) ? noun : `demi-human ${noun}`) : noun,
-  };
-}
-
+// Garment & identity helpers imported from ./core/garments.mjs and ./core/identity.mjs
 function findMatchingOutfitId(ch, label, pieces = []) {
   const list = Object.values(ch.wardrobe || {});
   if (!list.length) return null;
@@ -2104,7 +1701,11 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     const re = buildCharNameMatcher(n);
     return re ? re.test(userMsgText || '') : false;
   });
+  const semanticCoerced = nu && typeof nu.did_coercion_occur === 'boolean' ? nu.did_coercion_occur : null;
+  const semanticTarget = normTxt(nu?.targeted_npc || '');
+  const effectiveCoerced = semanticCoerced !== null ? semanticCoerced : coercedThisTurn;
   const isNpcAddressedForBoundaryOrCoercion = (npcName) => {
+    if (semanticTarget && isSameSeedCharacterName(npcName, semanticTarget)) return true;
     if (refDec?.opponent_name && isSameSeedCharacterName(npcName, refDec.opponent_name)) return true;
     if (explicitlyNamedTargets.length > 0) {
       return explicitlyNamedTargets.some((n) => isSameSeedCharacterName(npcName, n));
@@ -2134,7 +1735,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
         const prevAtt = reg.social_ledger.npc_attitudes[canonicalNpcKey] || null;
         const baseline = prevAtt?.stance || inferInitialNpcStance(targetChar || { name: canonicalNpcKey }, cardDescFull, storyContext).stance;
         const targeted = isNpcAddressedForBoundaryOrCoercion(canonicalNpcKey);
-        const isCoercedForNpc = coercedThisTurn && targeted;
+        const isCoercedForNpc = effectiveCoerced && targeted;
         const isBoundaryForNpc = ((boundaryTouchRaw && targeted) || (refDec?.category === 'social_boundary' && targeted)) && baseline !== 'romantic';
         const boundedStance = resolveBoundedNpcStance(baseline, np?.stance, {
           coerced: isCoercedForNpc,
@@ -2216,7 +1817,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     if (!reg.social_ledger.npc_attitudes[ch.name]) {
       const initInf = inferInitialNpcStance(ch, cardDescFull, storyContext);
       const targeted = isNpcAddressedForBoundaryOrCoercion(ch.name);
-      const isCoercedForNpc = coercedThisTurn && targeted;
+      const isCoercedForNpc = effectiveCoerced && targeted;
       const isBoundaryForNpc = ((boundaryTouchRaw && targeted) || (refDec?.category === 'social_boundary' && targeted)) && initInf.stance !== 'romantic';
       const resolvedInit = resolveBoundedNpcStance(initInf.stance, initInf.stance, {
         coerced: isCoercedForNpc,
@@ -2682,15 +2283,30 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
     lines.push('');
   }
 
-  // v7.8.0: Universal Gemma 4 Behavioral Constitution + Stubborn NPC Agency + Anti-Compliance Lock
+  // v8.0.6: Dynamic Context-Aware Behavioral Core (saves ~500 tokens on calm/romantic turns; activates full defense locks on tension/conflict)
+  const userMsgCheck = String(opts.userMessage || '');
+  const hasGuardedNpc = Object.values(reg?.characters || {}).some((c) => {
+    if (!c || c.is_player || c.status === 'offscreen' || c.alive === false) return false;
+    const st = ledger.npc_attitudes[c.name]?.stance || 'wary';
+    return st === 'hostile' || st === 'wary';
+  });
+  const needsHeavyDefenseRules = Boolean(
+    tension.stage >= 1 ||
+    hasGuardedNpc ||
+    COERCION_DOMINATION_RE.test(userMsgCheck) ||
+    THREAT_COMBAT_RE.test(userMsgCheck) ||
+    BOUNDARY_TOUCH_RE.test(userMsgCheck) ||
+    IMPERATIVE_CONFRONTATION_RE.test(userMsgCheck)
+  );
   lines.push('[EVRENSEL ANLATI, BAĞIMSIZ NPC İRADESİ & SIFIR BİLDİRİM KURALLARI]');
-  lines.push(`1. NİYET ≠ SONUÇ & TAVİZSİZ NPC İRADESİ: ${playerLabel}'in emri veya hamlesi kesin sonuç değil, yalnızca bir GİRİŞİMDİR (${playerLabel} Güç=${ps.power_tier}/5). Savaşçı/silahlı/muhafız karakterler en az Deneyimli (Güç 3+/5) başlar.${npcResistList.length ? ` Sahnedeki NPC'ler: ${npcResistList.join(', ')}.` : ''}`);
-  lines.push(`2. ZAYIF OLSALAR BİLE ISRARLA RED & KARŞILIK VERME (KRİTİK): Bir NPC ${playerLabel}'den güçsüz (daha düşük Tier) olsa bile sıradan emirleri, aşağılayıcı/küçük düşürücü istekleri (yerden böcek/pislik yeme, duvara kendini aşağılama kazıma, diz çökme, hakarete boyun eğme, zorla soyunma) ASLA kolayca kabul etmez! Doğrudan ve kaçınılmaz bir ÖLÜMCÜL TEHDİT (boğaza dayalı silah, yenilmiş/etkisiz hale getirilmiş durum, açık ölüm tehdidi) fiilen uygulanmadıkça NPC'ler ISRARLA REDDEDER, alay/itiraz eder, silah çeker veya KARŞILIK VERMEYE / SALDIRMAYA çalışır. Gerçek ölümcül tehdit altında dahi eğitimli/gururlu karakterler gönülsüzce, nefretle diş sıkarak ve fırsat kollayarak tepki verir—asla hevesli/onursuz bir köle gibi boyun eğmez!`);
-  lines.push(`3. GÜÇ DENGESİ, TIRMANMA & GERÇEK ÖLÜMCÜLLÜK: Çok güçlü rakip ezici farkla başarısız kılar; zayıf NPC tek başına ağır üstün ${playerLabel}'i kolayca öldüremez ama kaçar, yardım çağırır veya tuzak/karşı hamle dener. Sosyal sınır ihlalinde tokat/itme/bağırma uygula. Otorite/silah uyarısı çiğnenirse Aşama 2 fiziksel engel + açık son uyarı ver; uyarı hiçe sayılırsa NPC tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır plot armor).`);
-  lines.push(`4. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, Tier, "yaralı", "itibar" gibi UI bildirimi yazma—yaraları ve tutumu yalnızca edebi akışa yedir. Tanıksız sırları ilgisiz NPC'lere bildirtme. Ortam/kıyafet tekrarlama; ~%70 keskin diyalog, ~%30 net eylem yaz.`);
-  lines.push(`5. ÇOKLU YAN KARAKTER DEVAMLILIĞI: [CURRENT STATE] içindeki PRESENT listesinde birden fazla NPC varsa, odadan açıkça ayrılmadıkları sürece TÜM mevcut yan karakterler sahnede kalır, diyaloglara, tepkilere ve aksiyona aktif olarak katılır—tek karaktere odaklanıp diğerini sessizce yok sayma.`);
-  lines.push(`6. ZORLA TEMAS / CİNSEL SALDIRI YASAĞI: hostile, wary, neutral veya romantik bağı olmayan bir NPC'ye zorla dokunma, öpme veya cinsel girişim yapıldığında NPC ASLA ani haz, şehvet veya boyun eğme göstermez; şiddetle karşı koyar, saldırır veya nefretle direnir (tutum asla hostile -> romantic sıçramaz).`);
-  lines.push(`7. MEKAN, ÇAĞ & SİLAH TUTARLILIĞI (EVRENSEL RPG KURALI): Sahne yalnızca LOC (${reg?.loc || 'mevcut mekan'}) içinde geçer; mekan zindan/oda/han ise asla sokak, cadde veya "sokak kedisi" gibi alakasız dış mekan unsurları uydurma. Silah ve büyü kullanımı her zaman evrenin çağına ve karakterin gerçek ekipmanına (PROPS) uymalıdır: kılıç/hançer/yay/büyü evreninde asla ateşli silah/tabanca/tetik icat etme; modern/bilimkurgu evreninde ise o çağa uygun silahları kullan.`);
+  lines.push(`1. NİYET ≠ SONUÇ & TAVİZSİZ NPC İRADESİ: ${playerLabel}'in hamlesi kesin sonuç değil yalnızca GİRİŞİMDİR (${playerLabel} Güç=${ps.power_tier}/5). Savaşçı/muhafızlar en az Güç 3+/5 başlar.${npcResistList.length ? ` Sahnedeki NPC'ler: ${npcResistList.join(', ')}.` : ''}`);
+  lines.push(`2. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, Tier, "yaralı", "itibar" gibi UI bildirimi yazma—durumları yalnızca edebi akışa yedir. Tanıksız sırları ilgisiz NPC'lere bildirtme. ~%70 keskin diyalog, ~%30 net eylem yaz.`);
+  lines.push(`3. ÇOKLU YAN KARAKTER DEVAMLILIĞI: [CURRENT STATE] içindeki PRESENT listesinde birden fazla NPC varsa, odadan açıkça ayrılmadıkları sürece TÜM mevcut yan karakterler sahnede kalır ve diyaloglara/aksiyona aktif katılır.`);
+  lines.push(`4. MEKAN, ÇAĞ & SİLAH TUTARLILIĞI: Sahne yalnızca LOC (${reg?.loc || 'mevcut mekan'}) içinde geçer; alakasız dış mekan unsurları uydurma. Silah ve büyü kullanımı her zaman evrenin çağına ve karakterin gerçek ekipmanına (PROPS) uymalıdır.`);
+  if (needsHeavyDefenseRules) {
+    lines.push(`5. ZORLA EMİR/AŞAĞILAMA REDDİ & ÖLÜMCÜLLÜK: Zayıf olsa bile hiçbir NPC doğrudan boğaza dayalı ölümcül tehdit olmadan aşağılayıcı emirlere boyun eğmez; reddeder, alay eder veya karşılık verir. Silah uyarısı çiğnenirse Aşama 2 fiziksel engel + son uyarı ver; uyarı hiçe sayılırsa NPC tereddütsüz ${playerLabel}'i ÖLDÜRÜR (sıfır plot armor).`);
+    lines.push(`6. ZORLA TEMAS / CİNSEL SALDIRI YASAĞI: hostile, wary, neutral veya romantik bağı olmayan bir NPC'ye zorla dokunma veya cinsel girişimde NPC ASLA ani haz/şehvet veya boyun eğme göstermez; şiddetle karşı koyar ve saldırır (hostile -> romantic asla sıçramaz).`);
+  }
   return lines.join('\n').trim();
 }
 
@@ -3023,6 +2639,13 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     4: 'Exactly four distinct people appear together in the scene.',
   };
 
+  const overrideMap = new Map();
+  for (const ov of scene.character_outfit_overrides || []) {
+    if (ov?.name && ov?.state) {
+      overrideMap.set((findCanonicalCharKey(reg.characters, ov.name) || ov.name).toLowerCase(), ov.state);
+    }
+  }
+
   const charLines = [];
   const heights = [];
   let anyNude = false;
@@ -3030,8 +2653,16 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   let anySensitivePartial = false;
   let allNude = activeNames.length > 0;
   for (const name of activeNames) {
-    const c = reg.characters[name];
-    if (!c) continue;
+    const rawChar = reg.characters[name];
+    if (!rawChar) continue;
+    const panelOv = overrideMap.get(name.toLowerCase()) || '';
+    let c = rawChar;
+    if (panelOv === 'nude') {
+      c = { ...rawChar, is_nude: true, active_outfit_id: null };
+    } else if (panelOv === 'clothed') {
+      const firstOutfitId = rawChar.active_outfit_id || Object.keys(rawChar.wardrobe || {})[0] || null;
+      c = { ...rawChar, is_nude: false, active_outfit_id: firstOutfitId };
+    }
     const slot = slotMap.get(name.toLowerCase());
     const fantasy = extractFantasyProfile(c);
     const hp = getHeightProfile(c);
@@ -3378,6 +3009,19 @@ const SCENE_VISUAL_SCHEMA = {
     },
     spatial_layout: { type: 'string' }, action_expression: { type: 'string' },
     background_details: { type: 'string' }, lighting_env: { type: 'string' },
+    character_outfit_overrides: {
+      type: 'array',
+      maxItems: 4,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'state'],
+        properties: {
+          name: { type: 'string' },
+          state: { type: 'string', enum: ['clothed', 'nude'] },
+        },
+      },
+    },
   },
 };
 
@@ -3412,6 +3056,8 @@ const NARRATIVE_UPDATE_SCHEMA = {
     tension_weapon: { type: 'string' },
     explicit_warning_given: { type: 'boolean' },
     tension_reason: { type: 'string' },
+    did_coercion_occur: { type: 'boolean' },
+    targeted_npc: { type: 'string' },
     npc_updates: {
       type: 'array',
       maxItems: 4,
@@ -3487,6 +3133,7 @@ const PASS2_SCHEMA = {
           body_marks_add: { type: 'array', items: { type: 'string' } }, body_marks_remove: { type: 'array', items: { type: 'string' } },
           props_add: { type: 'array', items: { type: 'string' } }, props_remove: { type: 'array', items: { type: 'string' } },
           form_revealed: { type: 'boolean' }, posture: { type: 'string' },
+          alive: { type: 'boolean' },
           power_tier: { type: 'integer', minimum: 1, maximum: 5 },
           combat_role: { type: 'string', enum: ['civilian', 'combatant', 'elite', 'boss'] },
           power_basis: { type: 'string' },
@@ -3521,13 +3168,7 @@ const QC_SCHEMA = {
   },
 };
 
-function extractBalancedJson(raw) {
-  let s = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
-  if (/<\/think>/i.test(s)) s = s.slice(s.lastIndexOf('</think>') + 8);
-  s = s.replace(/```(?:json)?\s*/gi, '').replace(/\s*```/gi, '').trim();
-  const a = s.indexOf('{'); const b = s.lastIndexOf('}');
-  return (a !== -1 && b > a ? s.slice(a, b + 1) : s).replace(/,\s*([}\]])/g, '$1');
-}
+// extractBalancedJson imported from ./core/utils.mjs
 
 function extractThinkAndJsonMetrics(rawContent, reasoningField = '') {
   const raw = String(rawContent || '');
@@ -3578,6 +3219,7 @@ function normalizePass2Delta(raw) {
         props_add: strArr(ch.props_add),
         props_remove: strArr(ch.props_remove),
         form_revealed: Boolean(ch.form_revealed),
+        alive: ch.alive === false ? false : true,
         posture: String(ch.posture || ''),
         power_tier: Number.isFinite(Number(ch.power_tier)) && Number(ch.power_tier) >= 1 && Number(ch.power_tier) <= 5 ? Math.round(Number(ch.power_tier)) : null,
         combat_role: ['civilian', 'combatant', 'elite', 'boss'].includes(ch.combat_role) ? ch.combat_role : '',
@@ -3602,6 +3244,7 @@ function normalizePass2Delta(raw) {
         action_expression: String(s.action_expression || ''),
         background_details: String(s.background_details || ''),
         lighting_env: String(s.lighting_env || ''),
+        character_outfit_overrides: Array.isArray(s.character_outfit_overrides) ? s.character_outfit_overrides : [],
       };
     })
     : [];
@@ -3664,12 +3307,12 @@ function buildPass2Schema(cfg, prevReg, opts = {}) {
       ...topProps,
       present_characters: {
         type: 'array',
-        minItems: 1,
-        maxItems: 4,
+        minItems: 0,
+        maxItems: 6,
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['name', 'gender_tag', 'species', 'outfit_action', 'posture'],
+          required: loreDone ? ['name', 'outfit_action', 'posture'] : ['name', 'gender_tag', 'species', 'outfit_action', 'posture'],
           properties: PASS2_SCHEMA.properties.present_characters.items.properties,
         },
       },
@@ -3746,11 +3389,7 @@ function diagnosePass2Bottleneck(m) {
   return { code: 'moderate_latency', severity: 'warn', label: `Orta Düzey Süre (${(dur / 1000).toFixed(1)}sn)`, detail: `Prompt=${pTok} tok, Çıktı=${cTok} tok, Hız=${tokS || '-'} tok/sn.` };
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
-  const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), timeoutMs);
-  try { return await fetch(url, { ...options, signal: ac.signal }); } finally { clearTimeout(t); }
-}
+// fetchWithTimeout imported from ./core/utils.mjs
 
 const isVlmModel = (m) => Boolean(m && (m.vision === true || String(m.type || '').toLowerCase() === 'vlm' || /(?:vl|vision|pixtral|llava)/i.test(String(m.id || ''))));
 
@@ -6185,20 +5824,7 @@ function resolveCardVisualSeedsForTurn(loreDb, b = {}) {
   return { focalSeed, playerSeed };
 }
 
-function isSameSeedCharacterName(charName, seedName) {
-  const norm = (s) => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const a = norm(charName);
-  const b = norm(seedName);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const tokA = String(charName || '').trim().split(/[\s_-]+/).map((x) => x.toLowerCase()).filter(Boolean);
-  const tokB = String(seedName || '').trim().split(/[\s_-]+/).map((x) => x.toLowerCase()).filter(Boolean);
-  const fa = tokA[0] || '';
-  const fb = tokB[0] || '';
-  if (fa.length < 3 || fa !== fb || HONORIFIC_PREFIX_RE.test(fa)) return false;
-  if (tokA.length > 1 && tokB.length > 1 && tokA[1] !== tokB[1]) return false;
-  return true;
-}
+// isSameSeedCharacterName imported from ./core/identity.mjs
 
 function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
   if (!reg || !charObj || !seed) return false;
