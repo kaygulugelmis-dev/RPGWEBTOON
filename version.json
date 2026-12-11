@@ -1,8 +1,8 @@
 {
-  "version": "8.0.2",
+  "version": "8.0.3",
   "releasedAt": "2026-12-11",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.2 (7 Maddelik Krea 2 & Hakem Mimari Düzeltmeleri): 1) Önce body_sheet sonra outfit_1 hattı + kart üretiminde bodyRefAssetFile; 2) Stage 2 uyarı ihlali sayacı (post_warning_violations) ve kesin ölümcül eskalasyon (hostile=1. ihlal, diğerleri=2. ihlal); 3) Çoklu yan karakter (Muna vb.) sahne & diyalog sürekliliği; 4) Kilitli saç/göz/yarı-insan kimlik çıpaları (extractIdentityAnchorTags); 5) Kademeli ilişki merdiveni (STANCE_LADDER) ve zorla temasta haz yasağı; 6) Bileşik kıyafet ayrıştırma (splitCompoundGarmentPieces) ve parçalı soyunma koruması; 7) Tekil çıplaklık sızıntısının (SCENE_ALL_NUDE_RE) kaldırılması ve izole çoklu karakter sahne blokları."
+  "notes": "v8.0.3 (Evren/Çağ/Silah & Mekan Tutarlılığı + Oyuncu Cinsiyet Koruması): 1) inferCharacterAndWorldWeaponContext ile hakem ve sahne kilidi evrenin çağına, PROPS ekipmanına ve büyü/kılıç/ateşli silah bağlamına uyarlanır (ortaçağ/zindan evreninde ateşli silah ve sokak/sokak kedisi halüsinasyonu yasaklanır; modern/bilimkurgu evreninde ateşli silahlar doğal kullanılır). 2) synthesizeUserCharacterIfNeeded içinde NPC'ye ait 'kız/kadın' kelimelerinin oyuncuyu yanlışlıkla 1girl yapması düzeltildi. 3) RPG.json ve buildCurrentStateInjection güncellendi."
 }

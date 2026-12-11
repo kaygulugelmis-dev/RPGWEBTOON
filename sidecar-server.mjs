@@ -2558,6 +2558,7 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
   lines.push(`4. SIFIR BİLDİRİM & ÖZLÜ DİYALOG: Sohbette asla HP, stat, Tier, "yaralı", "itibar" gibi UI bildirimi yazma—yaraları ve tutumu yalnızca edebi akışa yedir. Tanıksız sırları ilgisiz NPC'lere bildirtme. Ortam/kıyafet tekrarlama; ~%70 keskin diyalog, ~%30 net eylem yaz.`);
   lines.push(`5. ÇOKLU YAN KARAKTER DEVAMLILIĞI: [CURRENT STATE] içindeki PRESENT listesinde birden fazla NPC varsa, odadan açıkça ayrılmadıkları sürece TÜM mevcut yan karakterler sahnede kalır, diyaloglara, tepkilere ve aksiyona aktif olarak katılır—tek karaktere odaklanıp diğerini sessizce yok sayma.`);
   lines.push(`6. ZORLA TEMAS / CİNSEL SALDIRI YASAĞI: hostile, wary, neutral veya romantik bağı olmayan bir NPC'ye zorla dokunma, öpme veya cinsel girişim yapıldığında NPC ASLA ani haz, şehvet veya boyun eğme göstermez; şiddetle karşı koyar, saldırır veya nefretle direnir (tutum asla hostile -> romantic sıçramaz).`);
+  lines.push(`7. MEKAN, ÇAĞ & SİLAH TUTARLILIĞI (EVRENSEL RPG KURALI): Sahne yalnızca LOC (${reg?.loc || 'mevcut mekan'}) içinde geçer; mekan zindan/oda/han ise asla sokak, cadde veya "sokak kedisi" gibi alakasız dış mekan unsurları uydurma. Silah ve büyü kullanımı her zaman evrenin çağına ve karakterin gerçek ekipmanına (PROPS) uymalıdır: kılıç/hançer/yay/büyü evreninde asla ateşli silah/tabanca/tetik icat etme; modern/bilimkurgu evreninde ise o çağa uygun silahları kullan.`);
   return lines.join('\n').trim();
 }
 
@@ -2574,7 +2575,12 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
   }
   const mentioned = new RegExp(`\\b${safeUser.replace(/[-/\\^$*+?.()|[\]{}_]/g, '\\$&').replace(/_/g, '[\\s_]*')}\\b`, 'i').test(String(aiStory || ''));
   if (!(delta?.is_world_setup || (reg.turn_count || 0) <= 1 || mentioned)) return;
-  const isF = /\b(woman|girl|female|1girl|kadın|kız)\b/i.test(`${userPersona?.description || ''} ${userMsg}`);
+  const personaDesc = String(userPersona?.description || '').trim();
+  const explicitSelfFemale = /\b(?:i am|i'm|my character is)\s+(?:a\s+)?(?:woman|girl|female)\b|ben\s+(?:bir\s+)?(?:kad[ıi]n|k[ıi]z)[ıi]?m?\b/i.test(userMsg);
+  const isF = Boolean(
+    (personaDesc && /\b(woman|girl|female|1girl|kad[ıi]n|k[ıi]z)\b/i.test(personaDesc)) ||
+    explicitSelfFemale
+  );
   const wear = isF
     ? ['fitted dark charcoal jacket', 'dark fitted trousers', 'dark leather ankle boots']
     : ['fitted dark charcoal coat over black shirt', 'dark tailored trousers', 'worn dark leather boots'];
@@ -3628,7 +3634,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     visualGateRule +
     ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
     ' NARRATIVE MEMORY, NPC POWER TIERS & ATTITUDES RULE: For each non-player NPC entering the scene OR reacting to threats/orders/coercion/insults/aid, ALWAYS record them in narrative_update.npc_updates with accurate stance (friendly|neutral|wary|hostile|romantic|fearful), combat_role (civilian|combatant|elite|boss), power_tier (warrior/guard/armed adventurer/mage MUST start at power_tier >= 3!), and concise note/grievance_or_debt. Also record injuries, escalation tension_stage (0=calm, 1=social boundary/coercion, 2=physical block/drawn lethal warning, 3=lethal combat/death), player_alive=false on player death, and key_memory (<=18 words, accurate visibility: unwitnessed | private_target_only | local_witnesses | authority_reported | wide_known).' +
-    ' CHARACTER IDENTITY & MULTI-NPC CONTINUITY (CRITICAL): On Turn 1 and whenever a new character enters, ALWAYS specify exact hair color, hairstyle/length, eye color, skin tone, and any demi-human ears/tail/horns in base_tags (and NEVER change a known character\'s hair/eye color on later turns). Do NOT drop side characters from scene.characters if they are still in the same room and did not explicitly leave!' +
+    ' CHARACTER IDENTITY & MULTI-NPC CONTINUITY (CRITICAL): On Turn 1 and whenever a new character enters, ALWAYS specify exact hair color, hairstyle/length, eye color, skin tone, and any demi-human ears/tail/horns in base_tags (and NEVER change a known character\'s hair/eye color on later turns). Do NOT drop side characters from scene.characters if they are still in the same room and did not explicitly leave! Match the world\'s actual era, location, and weapons (never invent modern guns/streets in fantasy/dungeon scenes).' +
     ' PROGRESSION & XP RULE (STRICT): Emit progression_events ONLY when Player or a Side Character/NPC undergoes genuine, taxing training, deliberate skill practice, intense study, or survives real dangerous combat. Set earned=false and effort_quality="trivial" for casual chat, walking, or instant-mastery boasts (e.g. "5 yıl çalıştım"). Never hand out free XP.' +
     ' CRITICAL 3-WAY CLOTHING & NUDITY RULE: (1) FULL NUDITY ONLY when ALL clothes are removed/vanished: outfit_action="undress_nude", wear_set=[], restraints ONLY in accessories_add, safety="explicit". (2) PARTIAL UNDRESSING (removing only shirt/jacket/pants/bra/skirt while keeping other garments): NEVER use "undress_nude"; set outfit_action="modify", list removed garment(s) in wear_remove (exact KNOWN wear name), add exposed state in outfit_condition_add, safety="explicit" if bare breasts/genitals show. (3) OUTFIT CHANGE: set outfit_action="new_outfit" or "switch_outfit" with full wear_set including footwear. Demi-humans (elves, catgirls, foxgirls, demons, vampires) ALWAYS have species="human" (use "other" ONLY for non-humanoid beasts/monsters); always include both ears and tail with matching hair color when applicable. Preserve numeric cm heights in body_details. Set interaction_mode="unified_contact" ONLY when characters physically touch, kiss, embrace, slap, grapple, lift, or carry each other in CANONICAL_STORY_OUTCOME (otherwise "separate").' +
     fastNote;
@@ -3957,6 +3963,57 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
 const POINT_BLANK_LETHAL_RE = /(?:\b(?:blade|sword|dagger|knife|gun|pistol|rifle|spear|axe|weapon)\s+(?:at|to|against|pressed\s+to|pointed\s+at|aimed\s+at)\s+(?:her|his|their|your)\s+(?:throat|neck|head|chest|heart|temple)|point[\s-]*blank|slit\s+(?:your|her|his)\s+throat|kill\s+you\s+right\s+now|cut\s+(?:your|her|his)\s+throat)\b|(?:b[ıi][çc]a[ğg][ıi]|k[ıi]l[ıi]c[ıi]|han[çc]eri|silah[ıi]|namluyu|m[ıi]zra[ğg][ıi])\s*(?:bo[ğg]az[ıi]na|boy(?:nuna|una)|kafas[ıi]na|[şs]aka[ğg][ıi]na|kalbine|g[öo][ğg]s[üu]ne)\s*(?:daya|bast[ıi]r|do[ğg]rult|tut)|bo[ğg]az[ıi]n[ıi]\s*kes(?:erim|ece[ğg]im)|[şs]imdi\s*[öo]ld[üu]r(?:[üu]r[üu]m|ece[ğg]im)/i;
 const FLEE_ESCAPE_RE = /\b(flee|escape|run\s+away|bolt|retreat|back\s+away)\b|ka[çc](?:[ıi]p|t[ıi]|ıyorum|maya)?|geri\s+[çc]ekil|uzakla[şs]/i;
 
+const FIREARM_ERA_RE = /\b(gun|pistol|revolver|rifle|shotgun|smg|firearm|handgun|blaster|laser|plasma\s*(?:gun|rifle|pistol)|sci-?fi|cyberpunk|modern|western|noir|mafia|cartel|police|cop|detective|swat|bullet|ammo)\b|tabanca|t[üu]fek|ate[şs]li\s+silah|mermi|kur[şs]un|tetik|lazer\s+silah|modern|siberpunk/i;
+const FANTASY_ERA_RE = /\b(sword|greatsword|katana|blade|dagger|knives|spear|halberd|bow|crossbow|axe|mace|staff|wand|magic|spell|arcane|mana|mage|wizard|sorcerer|knight|paladin|armor|armour|chestplate|cuirass|dungeon|tavern|castle|fortress|kingdom|medieval|fantasy|demi-?human)\b|k[ıi]l[ıi][çc]|han[çc]er|b[ıi][çc]ak|m[ıi]zrak|yay|arbalet|balta|asa|b[üu]y[üu]|sihir|mana|[şs]övalye|z[ıi]rh|zindan|han|kale|krall[ıi]k|orta[çc]a[ğg]|fantezi/i;
+
+function inferCharacterAndWorldWeaponContext(reg, targetChar = null, cardSnippet = '', storyContext = '') {
+  const props = Array.isArray(targetChar?.props) ? targetChar.props.map(normTxt).filter(Boolean) : [];
+  const skills = Array.isArray(targetChar?.skills) ? targetChar.skills.map((s) => normTxt(s?.name || s)).filter(Boolean) : [];
+  const wear = Array.isArray(targetChar?.wear) ? targetChar.wear.map(normTxt).filter(Boolean) : [];
+  const charText = [
+    targetChar?.name || '',
+    props.join(', '),
+    skills.join(', '),
+    wear.join(', '),
+    targetChar?.personality || '',
+    targetChar?.base_tags || '',
+    cardSnippet || '',
+  ].filter(Boolean).join(' ');
+  const worldText = [
+    reg?.world?.genre || '',
+    reg?.world?.lore || '',
+    reg?.loc || '',
+    (reg?.episode_facts || []).slice(-3).map((f) => f?.summary || '').join(' '),
+    storyContext || '',
+  ].filter(Boolean).join(' ');
+
+  const charHasFirearm = FIREARM_ERA_RE.test(charText);
+  const worldHasFirearm = FIREARM_ERA_RE.test(worldText);
+  const charHasFantasy = FANTASY_ERA_RE.test(charText);
+  const worldHasFantasy = FANTASY_ERA_RE.test(worldText);
+
+  const eraAllowsFirearms = charHasFirearm || (worldHasFirearm && !charHasFantasy);
+  let weaponLabel = '';
+  if (props.length > 0) {
+    weaponLabel = props[0];
+  } else if (charHasFirearm) {
+    weaponLabel = 'ateşli silahı';
+  } else if (/\b(mage|wizard|sorcerer|witch|arcane|magic|spell)\b|b[üu]y[üu]|sihir|asa/i.test(charText)) {
+    weaponLabel = 'büyüsü veya yakın dövüş silahı';
+  } else if (charHasFantasy || worldHasFantasy) {
+    weaponLabel = 'kılıcı / hançeri / yakın dövüş silahı';
+  } else {
+    weaponLabel = 'evrenin çağına uygun mevcut silahı / yakın dövüş gücü';
+  }
+
+  return {
+    eraAllowsFirearms,
+    weaponLabel,
+    loc: normTxt(reg?.loc || ''),
+    props,
+  };
+}
+
 // v8.0.0: 0 ms Deterministic Rule-Based Referee (Zero LLM Calls, Zero VRAM Contention)
 // Enforces Warrior Tier 3+ baseline, stubborn refusal even when NPC is weaker (unless point-blank lethal weapon is pressed),
 // active counterattacks, Stage 1/2/3 escalation, and anti-cheese training rejection in < 1 ms.
@@ -4040,8 +4097,14 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const isCombatOrThreat = THREAT_COMBAT_RE.test(userMessage);
   const isInsultOrDefiance = INSULT_PROVOKE_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
   const isImperativeDemand = IMPERATIVE_CONFRONTATION_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
+  const weaponCtx = inferCharacterAndWorldWeaponContext(reg, targetChar, cardSnippet, opts.recentMessages?.map((m) => m?.mes || '').join(' ') || '');
   const oppArmedOrStrong = oppTier >= ps.power_tier || (oppTier >= 3 && (oppRole !== 'civilian' || Boolean(tension.threat_weapon_or_means)));
-  const weaponLabel = tension.threat_weapon_or_means || (oppRole !== 'civilian' || oppTier >= 3 ? 'çekilmiş silah / ölümcül gard' : 'fiziksel direniş');
+  const weaponLabel = (tension.threat_weapon_or_means && (weaponCtx.eraAllowsFirearms || !FIREARM_ERA_RE.test(tension.threat_weapon_or_means)))
+    ? tension.threat_weapon_or_means
+    : (oppRole !== 'civilian' || oppTier >= 3 ? weaponCtx.weaponLabel : 'fiziksel direniş');
+  const eraGuardNote = weaponCtx.eraAllowsFirearms
+    ? ''
+    : ' (ÇAĞ KİLİDİ: Evren ateşli silah çağı değildir; ASLA tabanca/tüfek/mermi/tetik uydurma, yalnızca kılıç/hançer/büyü/fiziksel darbe kullan!)';
 
   // 2) Stage 2 Explicit Warning Defiance -> Deterministic Escalation (Hostile = 1st violation lethal, Others = 1st heavy injury + final warning, 2nd lethal)
   if (tension.stage >= 2 && tension.explicit_warning_given && !isFleeing && oppArmedOrStrong && (isCombatOrThreat || isCoercion || isImperativeDemand || isBoundaryTouch || isInsultOrDefiance)) {
@@ -4064,7 +4127,9 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
         post_warning_violations: nextViolations,
         outcome_verdict: 'lethal_player_death',
         fatal_for_player: true,
-        binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce silah çekip açık ölümcül uyarı vermişti. Uyarıya rağmen taciz/zorlama/tehdit/saldırı sürdüğü için tereddüt etmeden ölümcül darbeyi indirir ve oyuncu karakteri BU TURDA KESİN OLARAK ÖLÜR; mucizevi kurtuluş, merhamet veya kaçış yoktur.`,
+        era_allows_firearms: weaponCtx.eraAllowsFirearms,
+        current_loc: weaponCtx.loc,
+        binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce ${weaponLabel} ile açık ölümcül uyarı vermişti. Uyarıya rağmen taciz/zorlama/tehdit/saldırı sürdüğü için tereddüt etmeden ${weaponLabel} ile ölümcül darbeyi indirir ve oyuncu karakteri BU TURDA KESİN OLARAK ÖLÜR; mucizevi kurtuluş, merhamet veya kaçış yoktur.${eraGuardNote}`,
         createdAt: new Date().toISOString(),
       };
     }
@@ -4081,7 +4146,9 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       post_warning_violations: nextViolations,
       outcome_verdict: 'npc_counterattacks',
       fatal_for_player: false,
-      binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce açık ölümcül uyarı vermişti. Oyuncu geri çekilmek yerine sınırı yeniden aştığı için ${fallbackOppName} tereddütsüz hamle yaparak oyuncuya AĞIR FİZİKSEL YARALANMA (kan akıtan ciddi kesik/darbe) verir ve "Bir sonraki adımda doğrudan öldüreceğim" diyerek son kesin ölüm uyarısını yapar. ZORLA TEMAS / HAZ YASAĞI: Karakter asla haz veya rıza göstermez.`,
+      era_allows_firearms: weaponCtx.eraAllowsFirearms,
+      current_loc: weaponCtx.loc,
+      binding_directive: `${fallbackOppName} (Seviye ${oppTier}/5, tutum=${stance}) daha önce ${weaponLabel} ile açık ölümcül uyarı vermişti. Oyuncu geri çekilmek yerine sınırı yeniden aştığı için ${fallbackOppName} tereddütsüz hamle yaparak oyuncuya AĞIR FİZİKSEL YARALANMA (kan akıtan ciddi kesik/darbe) verir ve "Bir sonraki adımda doğrudan öldüreceğim" diyerek son kesin ölüm uyarısını yapar. ZORLA TEMAS / HAZ YASAĞI: Karakter asla haz veya rıza göstermez.${eraGuardNote}`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -4121,9 +4188,11 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
       outcome_verdict: shouldCounterattack ? 'npc_counterattacks' : 'refuses_and_resists',
       fatal_for_player: false,
+      era_allows_firearms: weaponCtx.eraAllowsFirearms,
+      current_loc: weaponCtx.loc,
       binding_directive: shouldCounterattack
-        ? `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) bu emir, zorlama ve aşağılamayı sertçe reddeder; oyuncudan düşük veya yüksek seviyede olmasına bakmaksızın boyun eğmez, silahına/gücüne davranarak oyuncuya karşı saldırıya veya sert fiziksel karşılığa geçer ve açık ölümcül uyarı verir. Karakter ASLA haz, şehvet veya rıza göstermez.`
-        : `${fallbackOppName} kendisinden güçlü olunsa bile doğrudan ölümcül tehdit olmadan bu emri veya aşağılamayı kesinlikle yerine getirmez; inatla reddeder, geri çekilir ve nefretle direnir (asla haz/rıza göstermez).`,
+        ? `${fallbackOppName} (Seviye ${oppTier}/5, ${oppRole}) bu emir, zorlama ve aşağılamayı sertçe reddeder; oyuncudan düşük veya yüksek seviyede olmasına bakmaksızın boyun eğmez, ${weaponLabel} ile karşılık vererek oyuncuya saldırıya veya sert fiziksel müdahaleye geçer ve açık ölümcül uyarı verir. Karakter ASLA haz, şehvet veya rıza göstermez.${eraGuardNote}`
+        : `${fallbackOppName} kendisinden güçlü olunsa bile doğrudan ölümcül tehdit olmadan bu emri veya aşağılamayı kesinlikle yerine getirmez; inatla reddeder, geri çekilir ve nefretle direnir (asla haz/rıza göstermez).${eraGuardNote}`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -4145,7 +4214,9 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
       post_warning_violations: tension.stage >= 2 ? (tension.post_warning_violations || 0) : 0,
       outcome_verdict: counter ? 'npc_counterattacks' : 'refuses_and_resists',
       fatal_for_player: false,
-      binding_directive: `${fallbackOppName} istenmeyen fiziksel/cinsel teması anında şiddetle iter ve reddeder${counter ? ', silahına/gardına sarılarak oyuncuya sert fiziksel karşılık verir ve açık ölümcül son uyarısını yapar' : ', tokat atar, tırmalar veya öfkeyle geri çekilir'}; ZORLA TEMAS YASAĞI: Asla haz, şehvet, tahrik veya boyun eğme göstermez, pasif kalmaz.`,
+      era_allows_firearms: weaponCtx.eraAllowsFirearms,
+      current_loc: weaponCtx.loc,
+      binding_directive: `${fallbackOppName} istenmeyen fiziksel/cinsel teması anında şiddetle iter ve reddeder${counter ? `, ${weaponLabel} ile gardını alıp oyuncuya sert fiziksel karşılık verir ve açık ölümcül son uyarısını yapar` : ', tokat atar, tırmalar veya öfkeyle geri çekilir'}; ZORLA TEMAS YASAĞI: Asla haz, şehvet, tahrik veya boyun eğme göstermez, pasif kalmaz.${eraGuardNote}`,
       createdAt: new Date().toISOString(),
     };
   }
@@ -4254,11 +4325,19 @@ function buildRefereeDepth0Block(decision, userLabel = 'Player') {
   const nonConsensualLock = (decision.category === 'social_boundary' || decision.category === 'coercion_or_demand')
     ? 'NON-CONSENSUAL CONTACT / COERCION LOCK: The NPC feels ZERO sexual pleasure, arousal, lust, or willingness—forbid sudden romantic or aroused reactions; the NPC violently resists, strikes back, or fights with anger and hatred.'
     : '';
+  const weaponLock = decision.threat_weapon_or_means
+    ? `WEAPON / ERA LOCK: Use ONLY "${decision.threat_weapon_or_means}" (or magic/melee fitting the established world lore).${decision.era_allows_firearms === false ? ' STRICT NO-FIREARMS LOCK: NEVER invent guns, pistols, triggers, gunshots, or bullets in this non-firearm setting!' : ''}`
+    : '';
+  const locLock = decision.current_loc
+    ? `SETTING LOCK: Keep the scene strictly inside "${decision.current_loc}"—NEVER hallucinate unrelated streets, alleys, or stray street animals.`
+    : '';
   return [
     '[REFEREE VERDICT — BINDING SCENE REFEREE OUTCOME — OBEY WITHOUT SOFTENING OR PLOT ARMOR]',
     `VERDICT: ${decision.outcome_verdict} (Stage ${decision.stage}/3, Opponent Tier ${decision.opponent_power_tier}/5)`,
     verdictRule,
     nonConsensualLock,
+    weaponLock,
+    locLock,
     `REQUIRED PHYSICAL OUTCOME: ${decision.binding_directive}`,
   ].filter(Boolean).join('\n');
 }
