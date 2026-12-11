@@ -1,8 +1,8 @@
 {
-  "version": "8.0.6",
+  "version": "8.0.7",
   "releasedAt": "2026-12-11",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.6 (Dinamik Kural Enjeksiyonu, Anlamsal & Hızlı Pass 2 Şeması + Modüler Core Mimari): 1) Çekirdek yardımcılar sidecar/core/{utils,garments,identity}.mjs modüllerine ayrıştırıldı. 2) buildCurrentStateInjection sakin/romantik turlarda ağır savunma kurallarını gizleyip ~500 token tasarruf sağlar; gerilim/baskı/çatışma anında otomatik etkinleştirir. 3) Pass 2 şemasına alive, did_coercion_occur, targeted_npc ve çok-panelli turlar için sahne bazlı character_outfit_overrides eklendi; hybrid_compact Tur 2+ zorunlu alanları sadeleştirildi."
+  "notes": "v8.0.7 (Türkçe Kıyafet İsimleri Nedeniyle Nedensiz Çıplak Çizim Hatası Düzeltmesi): Scene_00039 kanıt dosyasında tespit edilen hata giderildi. Pass 2 LLM wear_set içinde Türkçe kıyafet adları ('siyah deri korsaj', 'daracık pantolon', 'gümüş işlemeli zırh', 'kahverengi deri yelek') ürettiğinde UPPER_FULL_RE / LOWER_FULL_RE yalnızca İngilizce kelimeleri tanıdığı için analyzeClothingCoverage hasUpper=false, hasLower=false, isAccessoriesOnly=true döndürüyordu; bu da outfit_sheet üretimini atlayıp çıplak body_ref bağlıyor ve 'completely naked bare body wearing only ...' gönderiyordu. core/garments.mjs Türkçe kıyafet/aksesuar/ayakkabı kelimelerini tam tanıyacak şekilde güncellendi ve PASS2_SYSTEM_PROMPT içine wear_set/wear_add/wear_remove alanlarının İngilizce yazılması talimatı eklendi."
 }

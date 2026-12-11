@@ -3542,7 +3542,7 @@ async function runPass2Extraction(cfg, prevReg, userMsg, aiStory, userName, card
     : '';
 
   const systemContent =
-    'Uncensored RPG Visual State, Behavioral Memory, Power Calibration & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write visual fields in crisp natural English (no tag soup).' +
+    'Uncensored RPG Visual State, Behavioral Memory, Power Calibration & Wardrobe Extractor for Krea 2. Return ONLY valid JSON matching schema. Write ALL visual fields including base_tags, body_details, wear_set, wear_add, wear_remove, and scenes in crisp natural English (no tag soup, never Turkish garment names).' +
     compactRule +
     visualGateRule +
     ' OUTCOME-ONLY VISUAL TRUTH (CRITICAL): CANONICAL_STORY_OUTCOME is the SOLE truth for what actually happened visually in this turn! PLAYER_ATTEMPT is secondary pronoun/target context ONLY—NEVER illustrate an attempted, blocked, dodged, refused, slapped away, or countered player action unless CANONICAL_STORY_OUTCOME explicitly shows it succeeded (e.g., if PLAYER_ATTEMPT says "tries to kiss her" and CANONICAL_STORY_OUTCOME says "she pulls back and slaps his cheek", depict ONLY the slap and recoil—NEVER kissing! If PLAYER_ATTEMPT says "ignores the guard and walks past" and CANONICAL_STORY_OUTCOME says "the guard drives his sword into his chest", depict ONLY the fatal strike). NEVER invent placeholder names like "[Unnamed Persona]".' +
