@@ -1,8 +1,8 @@
 {
-  "version": "8.0.4",
+  "version": "8.0.5",
   "releasedAt": "2026-12-11",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.4 (Çift Karakter / Ceset Çizimi Hatası Düzeltmesi): compileScenePrompt içinde 1) Yerde yatan/ölü/oturan/diz çöken karakterler artık 'Natural height proportions: character1 is visibly taller than character3' boy karşılaştırmasına dahil edilmiyor (ayakta ikinci kopya çizdirme çelişkisi kaldırıldı). 2) spatial_layout, action_expression, gaze_direction ve character_placements içindeki ham karakter isimleri ve tekil 'the dead man/woman/corpse' ifadeleri ilgili characterN slotlarına dönüştürülüyor. 3) Ayakta + yerde yatan karakterler aynı sahnedeyken medium/close-up çekim otomatik 'wide' yapılıyor. 4) extras içindeki mükerrer karakter/ceset öğeleri filtreleniyor."
+  "notes": "v8.0.5 (Kapsamlı Çok-Senaryo & Sistem Dayanıklılığı Güncellemesi): Tüm Sidecar, Lore Engine, Eklenti (index.js) ve UI katmanları çoklu senaryo (fantezi, bilimkurgu, modern, yarı-insan/robot, Türkçe/İngilizce isimler) için denetlenip düzeltildi. 1) Beceri mastery/level şema uyumu düzeltildi (Skill(undefined) ve XP kaybı giderildi). 2) İsim eşleştirme unvan çakışması, Türkçe ek/harf sınırları ve 'Light/Ash' gibi İngilizce kelime çarpışmaları çözüldü. 3) Bikini/okul üniforması/uzay giysisi ayrıştırma, isBottomless ayakkabı dışlaması, isSensitiveOnly desteği ve Türkçe 'altın' çakışma koruması eklendi. 4) Hakem sisteminde dostane talim (sparring), silahlı sivil, süper-güçlü oyuncu dengesi, ölü NPC dışlama ve yalnızca hedef NPC tutum düşürme eklendi. 5) index.js swipe izole hafıza/görsel kaydı, regenerate snapshot sınırı, grup sohbeti/persona önceliği, sonsuz polling kilidi açma ve yetim iş temizliği düzeltildi. 6) lore-engine Türkçe 'her' cinsiyet hatası, Roma rakamlı bölümleme ve null->0 zorlaması giderildi. 7) sidecar-ui toast süre hatası, çift tıklama kilidi ve bağlantı hata bildirimi düzeltildi."
 }

@@ -174,9 +174,11 @@ async function api(url, opts = {}) {
 let lorePollTimer = null;
 function syncLoreBackgroundJob(onFinished) {
   if (lorePollTimer) return;
+  let pollErrors = 0;
   const pollOnce = async () => {
     try {
       const res = await api('/v1/lore/jobs/status');
+      pollErrors = 0;
       const job = res?.loreJob;
       if (job?.running) {
         state.loreRunning = true;
@@ -213,6 +215,14 @@ function syncLoreBackgroundJob(onFinished) {
         if (typeof onFinished === 'function') onFinished(job);
       }
     } catch {
+      pollErrors += 1;
+      if (pollErrors >= 8) {
+        state.loreRunning = false;
+        state.loreStatus = 'Sidecar bağlantısı kesildi, arka plan takibi durduruldu.';
+        lorePollTimer = null;
+        if (state.tab === 'lore') renderLore();
+        return;
+      }
       lorePollTimer = setTimeout(pollOnce, 2500);
     }
   };
@@ -252,15 +262,20 @@ async function loadLoreData(opts = {}) {
 }
 
 async function loadAll() {
+  let healthOk = true;
   const [health, chatsRes, cfgRes, diagRes, loraRes] = await Promise.all([
-    api('/health').catch(() => ({ version: '8.0.1' })),
+    api('/health').catch(() => { healthOk = false; return null; }),
     api('/v1/chats').catch(() => ({ chats: {} })),
     api('/v1/config').catch(() => ({ config: {} })),
     api('/v1/diagnostics').catch(() => null),
     api('/v1/loras').catch(() => ({ loras: [] })),
     loadLoreData(),
   ]);
-  if (health?.version) document.getElementById('hdrVersion').textContent = 'v' + health.version + ' · Krea 2';
+  if (!healthOk) {
+    toast('Sidecar (/health) yanıt vermiyor — arka plan servisini kontrol edin.', 5500);
+  } else if (health?.version) {
+    document.getElementById('hdrVersion').textContent = 'v' + health.version + ' · Krea 2';
+  }
   state.networkInfo = health?.networkInfo || diagRes?.networkInfo || null;
   state.chats = chatsRes.chats || {};
   const ids = Object.keys(state.chats);
@@ -330,7 +345,7 @@ function renderXpBarBlock(entity, opts = {}) {
     (entity.power_basis ? '<div class="muted" style="font-size:11px;">Vasıf / Dayanak: <span style="color:var(--text);">' + esc(entity.power_basis) + '</span></div>' : '') +
     (skills.length
       ? '<div class="row" style="gap:5px;flex-wrap:wrap;">' +
-          skills.map((s) => '<span class="skill-chip" title="' + esc(s.note || '') + '">' + esc(s.name) + ' <span class="lv">' + esc(s.level || 'Acemi') + '</span></span>').join('') +
+          skills.map((s) => '<span class="skill-chip" title="' + esc(s.note || '') + '">' + esc(s.name) + ' <span class="lv">' + esc(s.mastery || s.level || 'Acemi') + '</span></span>').join('') +
         '</div>'
       : '<div class="muted" style="font-size:11px;">Kayıtlı özel yetenek henüz yok (zorlu eğitim/pratikle kazanılır).</div>') +
     (opts.showLog && xpLog.length
@@ -435,9 +450,12 @@ function renderVault() {
 
 function bindVaultEvents() {
   const cid = state.chatId || 'default';
-  document.getElementById('btnAddChar')?.addEventListener('click', async () => {
+  const btnAddCharEl = document.getElementById('btnAddChar');
+  btnAddCharEl?.addEventListener('click', async () => {
     const charName = document.getElementById('newCharName').value.trim();
     if (!charName) return toast('Karakter adı girin.');
+    if (btnAddCharEl.disabled) return;
+    btnAddCharEl.disabled = true;
     try {
       toast(charName + ' oluşturuluyor ve Krea 2 kartı çiziliyor...');
       await api('/v1/character/upsert-profile', {
@@ -454,15 +472,19 @@ function bindVaultEvents() {
       toast(charName + ' eklendi.');
       await loadAll();
     } catch (e) { toast('Hata: ' + e.message, 5000); }
+    finally { btnAddCharEl.disabled = false; }
   });
 
   document.querySelectorAll('.btnRegenBody').forEach((btn) => btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       toast(btn.dataset.char + ' vücut sayfası Krea 2 ile yenileniyor...');
       await api('/v1/character/regen-body', { method: 'POST', body: JSON.stringify({ chatId: cid, charName: btn.dataset.char }) });
       toast('Vücut sayfası yenilendi.');
       await loadAll();
     } catch (e) { toast('Hata: ' + e.message, 5000); }
+    finally { btn.disabled = false; }
   }));
 
   document.querySelectorAll('.btnNude').forEach((btn) => btn.addEventListener('click', async () => {
@@ -482,21 +504,27 @@ function bindVaultEvents() {
   }));
 
   document.querySelectorAll('.btnRegenOutfit').forEach((btn) => btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       toast('Kıyafet kartı Krea 2 ile yenileniyor...');
       await api('/v1/character/regen-outfit', { method: 'POST', body: JSON.stringify({ chatId: cid, charName: btn.dataset.char, outfitId: btn.dataset.outfit }) });
       toast('Kıyafet kartı güncellendi.');
       await loadAll();
     } catch (e) { toast('Hata: ' + e.message, 5000); }
+    finally { btn.disabled = false; }
   }));
 
   document.querySelectorAll('.btnRevertOutfit').forEach((btn) => btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       toast('Kıyafet temiz haline döndürülüyor...');
       await api('/v1/character/regen-outfit', { method: 'POST', body: JSON.stringify({ chatId: cid, charName: btn.dataset.char, outfitId: btn.dataset.outfit, revertToOriginal: true }) });
       toast('Kıyafet orijinale döndürüldü.');
       await loadAll();
     } catch (e) { toast('Hata: ' + e.message, 5000); }
+    finally { btn.disabled = false; }
   }));
 
   document.querySelectorAll('.btnSaveCharPower').forEach((btn) => btn.addEventListener('click', async () => {
@@ -527,16 +555,19 @@ function bindVaultEvents() {
   }));
 
   document.querySelectorAll('.btnCreateOutfit').forEach((btn) => btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
     const ch = btn.dataset.char;
     const label = document.querySelector('.inOutfitLabel[data-char="' + CSS.escape(ch) + '"]')?.value.trim() || '';
     const pieces = document.querySelector('.inOutfitPieces[data-char="' + CSS.escape(ch) + '"]')?.value.trim() || '';
     if (!pieces) return toast('En az bir kıyafet parçası girin.');
+    btn.disabled = true;
     try {
       toast('Yeni kıyafet kartı üretiliyor...');
       await api('/v1/character/create-outfit', { method: 'POST', body: JSON.stringify({ chatId: cid, charName: ch, label, pieces, generateNow: true }) });
       toast('Kıyafet eklendi.');
       await loadAll();
     } catch (e) { toast('Hata: ' + e.message, 5000); }
+    finally { btn.disabled = false; }
   }));
 }
 
@@ -1233,11 +1264,11 @@ function bindSettingsEvents() {
       const msg = r?.ok
         ? "LLM tam GPU VRAM'e yüklendi! (" + (h.primaryModel || 'model') + (h.vramUsedGb != null ? ' · VRAM: ' + h.vramUsedGb + '/' + h.vramTotalGb + ' GB' : '') + ')'
         : "LLM yüklenemedi — LM Studio'da en az bir model seçili olduğundan emin olun.";
-      toast(msg, !r?.ok);
+      toast(msg, r?.ok ? 3600 : 5500);
       state.diag = await api('/v1/diagnostics').catch(() => state.diag);
       renderSettings();
     } catch (e) {
-      toast('GPU yükleme hatası: ' + (e.message || e), true);
+      toast('GPU yükleme hatası: ' + (e.message || e), 5500);
       if (btn) { btn.disabled = false; btn.textContent = "LLM'yi Tam GPU'ya Yükle"; }
     }
   });
@@ -1255,7 +1286,7 @@ function bindSettingsEvents() {
       state.diag = await api('/v1/diagnostics').catch(() => state.diag);
       renderSettings();
     } catch (e) {
-      toast('Temizleme hatası: ' + (e.message || e), true);
+      toast('Temizleme hatası: ' + (e.message || e), 5500);
       if (btn) { btn.disabled = false; btn.textContent = 'VRAM & RAM Temizle'; }
     }
   });
@@ -1306,24 +1337,29 @@ function bindSettingsEvents() {
       }
       return next;
     });
-    state.config = { ...state.config, activeLoras: optimized };
+    const unsavedPatch = collectCurrentSubtabPatch();
+    state.config = { ...state.config, ...unsavedPatch, activeLoras: optimized };
     renderSettings();
     try {
       const saved = await api('/v1/config', { method: 'PUT', body: JSON.stringify({ activeLoras: optimized }) });
-      state.config = saved.config || state.config;
+      state.config = { ...state.config, ...(saved.config || {}), ...unsavedPatch, activeLoras: saved.config?.activeLoras || optimized };
       toast(changed > 0
-        ? 'RTX 5080 LoRA optimizasyonu kaydedildi (' + changed + ' ayar güncellendi — NSFW LoRA\\\'lar CLIP=0 ile yalnızca açık sahnelerde yüklenir).'
+        ? 'RTX 5080 LoRA optimizasyonu kaydedildi (' + changed + ' ayar güncellendi — NSFW LoRA\'lar CLIP=0 ile yalnızca açık sahnelerde yüklenir).'
         : 'LoRA ayarlarınız zaten RTX 5080 VRAM & Krea 2 CLIP için optimize durumda.');
     } catch (e) {
-      toast('Kaydetme hatası: ' + (e.message || e), true);
+      toast('Kaydetme hatası: ' + (e.message || e), 5500);
     }
   });
 
   document.getElementById('btnRefreshLoras')?.addEventListener('click', async () => {
-    const r = await api('/v1/loras?refresh=1');
-    state.loras = r.loras || [];
-    renderSettings();
-    toast(state.loras.length + ' LoRA listelendi.');
+    try {
+      const r = await api('/v1/loras?refresh=1');
+      state.loras = r.loras || [];
+      renderSettings();
+      toast(state.loras.length + ' LoRA listelendi.');
+    } catch (e) {
+      toast('LoRA listesi alınamadı: ' + (e.message || e), 5500);
+    }
   });
 
   document.getElementById('btnAddLora')?.addEventListener('click', () => {
@@ -1900,7 +1936,7 @@ function renderLore() {
               '</div>' +
               (Array.isArray(draft.initial_skills) && draft.initial_skills.length
                 ? '<div class="row" style="gap:5px;flex-wrap:wrap;">' +
-                    draft.initial_skills.map((s) => '<span class="skill-chip">' + esc(s.name) + ' <span class="lv">' + esc(s.level || 'Temel') + '</span></span>').join('') +
+                    draft.initial_skills.map((s) => '<span class="skill-chip">' + esc(s.name) + ' <span class="lv">' + esc(s.mastery || s.level || 'Temel') + '</span></span>').join('') +
                   '</div>'
                 : '') +
             '</div>'
@@ -2214,7 +2250,7 @@ function bindLoreEvents() {
     state.loreRunning = true;
     state.loreStatus = useLlm
       ? 'Bölümler arka planda LM Studio ile SillyTavern World Info V3 girdilerine ayrıştırılıyor...'
-      : 'Bölümler arka planda hızlı derleyici ile SillyTavern Lorebook JSON&#39;una dönüştürülüyor...';
+      : 'Bölümler arka planda hızlı derleyici ile SillyTavern Lorebook JSON\'una dönüştürülüyor...';
     renderLore();
     try {
       await api('/v1/lore/jobs/compile', {
@@ -2789,12 +2825,15 @@ document.getElementById('btnRefreshAll').addEventListener('click', () => loadAll
 
 document.getElementById('btnQuickImgToggle')?.addEventListener('click', async () => {
   const nextVal = !(state.config?.imageGenerationEnabled !== false);
-  const merged = { ...(state.config || {}), imageGenerationEnabled: nextVal };
+  const subtabPatch = state.tab === 'settings' && typeof collectCurrentSubtabPatch === 'function' ? collectCurrentSubtabPatch() : {};
   try {
-    const res = await api('/v1/config', { method: 'PUT', body: JSON.stringify(merged) });
-    state.config = res.config || merged;
+    const res = await api('/v1/config', { method: 'PUT', body: JSON.stringify({ imageGenerationEnabled: nextVal }) });
+    state.config = { ...(res.config || state.config || {}), ...subtabPatch, imageGenerationEnabled: nextVal };
     updateQuickImgToggleUi();
-    if (state.tab === 'settings') renderSettings();
+    if (state.tab === 'settings' && state.settingsSubtab === 'engine') {
+      const cb = document.getElementById('cfgImageGenEnabled');
+      if (cb) cb.checked = nextVal;
+    }
     toast(nextVal ? 'Otomatik görsel üretimi AÇILDI.' : 'Görsel üretimi KAPATILDI — Sadece LLM modu aktif.');
   } catch (e) {
     toast('Ayar güncellenemedi: ' + e.message, 5000);

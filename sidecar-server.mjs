@@ -228,6 +228,9 @@ const normTxt = (t) => String(t || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' 
 const stripPunct = (t) => normTxt(t).replace(/[.!?]+$/, '').trim();
 const clampNum = (v, min, max, fb) => (Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Number(v))) : fb);
 const slugifyId = (s, fb = 'item') => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 36) || fb;
+const escapeRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const buildUnicodeWordRe = (pattern, flags = 'giu') => new RegExp(`(?<![\\p{L}\\p{N}_])${pattern}(?![\\p{L}\\p{N}_])`, flags);
+const HONORIFIC_PREFIX_RE = /^(?:captain|kaptan|sir|lady|lord|guard|muhaf[ıi]z|dr|doctor|prof|professor|unit|birim|dark|komutan|commander|kral|king|krali[çc]e|queen|general|agent|ajan|master|usta|elder|chief|saint|aziz|azize|bay|bayan|mr|mrs|ms|miss|detective|officer|lieutenant|sergeant|major|colonel)$/i;
 const isClipFp8 = (n) => /(?:^|[-_.\s])(fp8|e4m3|e5m2|int8|nf4|nvfp4|q4|q5|q6|q8)(?:$|[-_.\s])/i.test(String(n || ''));
 const isPlaceholderPersonaName = (raw) => {
   const s = String(raw || '').replace(/[\[\]()]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
@@ -689,12 +692,12 @@ function inferGenderTag(baseTags, explicit = '') {
   if (explicit) {
     const g = String(explicit).trim().toLowerCase();
     if (['1girl', '1boy', '1other'].includes(g)) return g;
-    if (/female|woman|girl/.test(g)) return '1girl';
-    if (/male|man|boy/.test(g)) return '1boy';
+    if (/female|woman|girl|kad[ıi]n|k[ıi]z/.test(g)) return '1girl';
+    if (/male|man|boy|erkek|adam/.test(g)) return '1boy';
   }
   const low = String(baseTags || '').toLowerCase();
-  if (/\b(woman|girl|female|lady|maiden|queen|princess|witch|breasts|cleavage)\b/.test(low)) return '1girl';
-  if (/\b(man|boy|male|knight|king|prince|beard|stubble)\b/.test(low)) return '1boy';
+  if (/(?<![\p{L}\p{N}_])(?:woman|girl|female|lady|maiden|queen|princess|witch|breasts|cleavage|kad[ıi]n|k[ıi]z|krali[çc]e|prenses|cad[ıi]|han[ıi]m)(?![\p{L}\p{N}_])/iu.test(low)) return '1girl';
+  if (/(?<![\p{L}\p{N}_])(?:man|boy|male|gentleman|king|prince|beard|stubble|erkek|adam|kral|prens)(?![\p{L}\p{N}_])/iu.test(low)) return '1boy';
   return '1other';
 }
 
@@ -734,14 +737,17 @@ function normalizeSkillsList(raw) {
     const cat = typeof it === 'object' && ['combat', 'magic', 'stealth', 'craft', 'social', 'survival', 'general'].includes(it.category)
       ? it.category
       : 'general';
-    const mast = typeof it === 'object' && VALID_SKILL_MASTERIES.includes(it.mastery) ? it.mastery : 'Temel';
+    const rawMast = typeof it === 'object' ? (it.mastery || it.level || '') : '';
+    const mast = VALID_SKILL_MASTERIES.includes(rawMast) ? rawMast : 'Temel';
     out.push({
       name,
       category: cat,
       mastery: mast,
+      level: mast,
       practice_xp: typeof it === 'object' ? Math.max(0, Math.round(Number(it.practice_xp) || 0)) : 0,
       learned_turn: typeof it === 'object' ? Math.max(0, Math.round(Number(it.learned_turn) || 0)) : 0,
       source: typeof it === 'object' ? normTxt(it.source || '').slice(0, 48) : '',
+      note: typeof it === 'object' ? normTxt(it.note || '').slice(0, 120) : '',
     });
     if (out.length >= 16) break;
   }
@@ -821,14 +827,25 @@ const createEmptyRegistry = (chatId = 'default') => ({
 
 function findCanonicalCharKey(chars, raw) {
   if (!chars || !raw) return null;
-  const clean = String(raw).trim();
+  const clean = String(raw)
+    .trim()
+    .replace(/['’](?:n[ıiuü]n|[ıiuü]n|y?[ea]|y?[ıiuü]|d[ea]n?|t[ea]n?)$/i, '');
+  if (!clean) return null;
   if (chars[clean]) return clean;
   const norm = (s) => String(s || '').toLowerCase().replace(/[\s_-]+/g, '');
   const t = norm(clean);
   for (const k of Object.keys(chars)) if (norm(k) === t) return k;
-  const fw = clean.split(/[\s_]+/)[0]?.toLowerCase() || '';
-  if (fw.length >= 3) {
-    const m = Object.keys(chars).filter((k) => (k.split(/[\s_]+/)[0]?.toLowerCase() || '') === fw);
+  const cleanTokens = clean.split(/[\s_-]+/).map((w) => w.toLowerCase()).filter(Boolean);
+  const fw = cleanTokens[0] || '';
+  if (fw.length >= 3 && !HONORIFIC_PREFIX_RE.test(fw)) {
+    const m = Object.keys(chars).filter((k) => {
+      const kTokens = k.split(/[\s_-]+/).map((w) => w.toLowerCase()).filter(Boolean);
+      const kw = kTokens[0] || '';
+      if (kw !== fw) return false;
+      // Do not merge "Arthur Pendelton" with "Arthur Vance" if both have different non-empty second surnames
+      if (cleanTokens.length > 1 && kTokens.length > 1 && cleanTokens[1] !== kTokens[1]) return false;
+      return true;
+    });
     if (m.length === 1) return m[0];
   }
   return null;
@@ -839,7 +856,7 @@ const computeOutfitSig = (o) =>
 
 const COMBAT_BOSS_RE = /\b(?:archmage|warlord|demon\s+lord|overlord|godlike|demigod|apex\s+predator|elder\s+dragon|dragon|titan|legendary\s+(?:warrior|knight|mage|assassin)|grandmaster|emperor|queen\s+of)\b|efsanevi|ba[şs]b[üu]y[üu]c[üu]|b[üu]y[üu]k\s+usta|ejderha|tanr[ıi]sal|imparator/i;
 const COMBAT_ELITE_RE = /\b(?:elite|veteran|commander|captain|champion|master\s+(?:swordsman|assassin|fighter|mage|hunter)|high\s+knight|royal\s+guard|inquisitor|paladin\s+captain|special\s+forces|black\s+ops|assassin\s+guild)\b|elit|k[ıi]demli|usta\s+(?:sava[şs][çc][ıi]|suikast[çc][ıi]|k[ıi]l[ıi][çc]|b[üu]y[üu]c[üu])|komutan|y[üu]zba[şs][ıi]|[şs]ampiyon|kraliyet\s+muhaf[ıi]z[ıi]|engizisyon/i;
-const COMBAT_TRAINED_RE = /\b(?:warrior|fighter|knight|guard|sentinel|watchman|soldier|mercenary|sellsword|hunter|bounty\s+hunter|ranger|assassin|rogue|thief|bodyguard|gladiator|paladin|samurai|ninja|ronin|mage|wizard|sorcerer|warlock|witch|adventurer|duelist|brawler|commando|operative|agent|officer|detective|enforcer|bandit|pirate|raider|barbarian|monk|templar|slayer|valkyrie|werewolf|vampire|martial\s+artist|trained\s+in\s+combat|armed|leather\s+armor|chest\s*guards?|plate\s+armor|chainmail|cuirass|breastplate|pauldron|shield|sword|greatsword|katana|blade|dagger|knives|spear|halberd|bow|crossbow|rifle|pistol|revolver|shotgun|firearm|holster|weapon)\b|sava[şs][çc][ıi]|d[öo]v[üu][şs][çc][üu]|muhaf[ıi]z|bek[çc]i|asker|paral[ıi]\s+asker|avc[ıi]|kelle\s+avc[ıi]s[ıi]|suikast[çc][ıi]|koruma|gladyat[öo]r|b[üu]y[üu]c[üu]|macerac[ıi]|ajan|haydut|korsan|samuray|ninja|kurtadam|vampir|silahl[ıi]|z[ıi]rh|k[ıi]l[ıi][çc]|han[çc]er|b[ıi][çc]ak|kalkan|m[ıi]zrak|tabanca|t[üu]fek/i;
+const COMBAT_TRAINED_RE = /\b(?:warrior|fighter|knight|guard|sentinel|watchman|soldier|mercenary|sellsword|hunter|bounty\s+hunter|ranger|assassin|rogue|thief|bodyguard|gladiator|paladin|samurai|ninja|ronin|mage|wizard|sorcerer|warlock|witch|adventurer|duelist|brawler|commando|operative|agent|officer|detective|enforcer|bandit|pirate|raider|barbarian|monk|templar|slayer|valkyrie|werewolf|vampire|martial\s+artist|trained\s+in\s+combat|armed|leather\s+armor|chest\s*guards?|plate\s+armor|chainmail|cuirass|breastplate|pauldron|sword|greatsword|katana|blade|dagger|knives|spear|halberd|longbow|shortbow|recurve\s+bow|crossbow|bow\s+and\s+arrow|rifle|pistol|revolver|shotgun|firearm|holster|blaster|lightsaber|mech|exosuit|weapon)\b|sava[şs][çc][ıi]|d[öo]v[üu][şs][çc][üu]|muhaf[ıi]z|bek[çc]i|asker|paral[ıi]\s+asker|avc[ıi]|kelle\s+avc[ıi]s[ıi]|suikast[çc][ıi]|koruma|gladyat[öo]r|b[üu]y[üu]c[üu]|macerac[ıi]|ajan|haydut|korsan|samuray|ninja|kurtadam|vampir|silahl[ıi]|z[ıi]rh|k[ıi]l[ıi][çc]|han[çc]er|kalkan|m[ıi]zrak|tabanca|t[üu]fek/i;
 const CIVILIAN_ONLY_RE = /\b(?:civilian|unarmed\s+(?:villager|citizen|maid|servant|child|merchant)|peasant|villager|innkeeper|barmaid|merchant|clerk|scholar|beggar|child|elderly|servant|housemaid)\b|sivil|k[öo]yl[üu]|t[üu]ccar|hizmet[çc]i|katip|dilenci|hanc[ıi]|[çc]ocuk/i;
 
 function extractCharacterFocusedSnippet(fullText = '', charName = '') {
@@ -849,8 +866,8 @@ function extractCharacterFocusedSnippet(fullText = '', charName = '') {
   if (!cleanName) return txt.slice(0, 600);
   const firstWord = cleanName.split(/\s+/)[0];
   if (!firstWord || firstWord.length < 2) return txt.slice(0, 600);
-  const esc = firstWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const lines = txt.split(/(?<=[.!?\n])\s+/).filter((seg) => new RegExp(`\\b${esc}\\b`, 'i').test(seg));
+  const re = buildUnicodeWordRe(escapeRegex(firstWord), 'iu');
+  const lines = txt.split(/(?<=[.!?\n])\s+/).filter((seg) => re.test(seg));
   return lines.join(' ').slice(0, 800);
 }
 
@@ -965,11 +982,21 @@ function normalizeCharRecord(raw, fallbackName) {
   if (!isNude && !activeId && Object.keys(wardrobe).length > 0) activeId = Object.keys(wardrobe)[0];
   const act = activeId ? wardrobe[activeId] : null;
   const resolvedWear = isNude ? [] : act ? [...act.pieces] : rawWear;
-  const powerProfile = inferNpcPowerProfile({ ...raw, name, wear: resolvedWear });
+  const powerProfile = raw?.is_player && Number.isFinite(Number(raw?.power_tier))
+    ? {
+        power_tier: Math.round(clampNum(raw.power_tier, 1, 5, 2)),
+        combat_role: ['civilian', 'combatant', 'elite', 'boss'].includes(raw.combat_role) ? raw.combat_role : 'civilian',
+        power_basis: normTxt(raw.power_basis || 'Normal'),
+      }
+    : inferNpcPowerProfile({ ...raw, name, wear: resolvedWear });
   const resolvedTier = powerProfile.power_tier;
   const resolvedXpNext = getXpThresholdForTier(resolvedTier);
+  const actCov = act ? analyzeClothingCoverage(act.pieces || [], act.condition_tags || [], genderTag, Boolean(act.partial_undressed)) : null;
+  const nudityState = isNude ? 'nude' : (actCov?.isPartial ? 'partial' : 'clothed');
   return {
-    name, species: raw.species === 'other' ? 'other' : 'human', gender_tag: genderTag, base_tags: baseTags,
+    name, species: raw.species === 'other' ? 'other' : 'human',
+    species_label: normTxt(raw.species_label || ''),
+    gender_tag: genderTag, base_tags: baseTags,
     wear: resolvedWear,
     accessories: Array.isArray(raw.accessories) ? raw.accessories.map(normTxt).filter(Boolean) : [],
     marks: Array.isArray(raw.marks) ? raw.marks.map(normTxt).filter(Boolean) : [...bs.permanent_marks],
@@ -977,8 +1004,11 @@ function normalizeCharRecord(raw, fallbackName) {
     form: raw.form || { appearing: '', true: '', revealed: false },
     secret: raw.secret || '', personality: raw.personality || '', ref_image: bs.image_file,
     body_sheet: bs, wardrobe, active_outfit_id: isNude ? null : activeId, is_nude: isNude,
+    nudity_state: nudityState,
     outfit_modified: Boolean(act && act.condition_tags.length > 0), last_loc: raw.last_loc || '',
     status: raw.status === 'offscreen' ? 'offscreen' : 'present',
+    alive: raw.alive !== false,
+    condition: normTxt(raw.condition || ''),
     is_player: Boolean(raw.is_player),
     power_tier: resolvedTier,
     combat_role: powerProfile.combat_role,
@@ -1104,7 +1134,7 @@ function normalizeRegistry(raw, chatId = 'default') {
   const reg = {
     ...empty,
     ...raw,
-    chat_id: String(raw.chat_id || chatId || 'default'),
+    chat_id: String((chatId && chatId !== 'default') ? chatId : (raw.chat_id || chatId || 'default')),
     world: { ...empty.world, ...(raw.world && typeof raw.world === 'object' ? raw.world : {}) },
     characters: {},
     episode_facts: Array.isArray(raw.episode_facts) ? raw.episode_facts : [],
@@ -1141,24 +1171,24 @@ const mergeRem = (ex, rems = []) => {
 };
 
 const GARMENT_FAMILIES = [
-  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|pauldron|overcoat|trench|blazer)\b|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi]/i },
-  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?/i },
-  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|bandeau)\b|s[üu]tyen/i },
-  { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono)\b|elbise|entari/i },
-  { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?/i },
-  { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|underpants)\b|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r/i },
-  { key: 'footwear', re: /\b(?:boots?|shoes?|heels?|high\s*heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|flats?|sabatons?|greaves?|footwear)\b|bot(?:lar)?|ayakkab[ıi]|[çc]izme|topuklu|terlik|sandalet/i },
-  { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|[çc]orap|file\s*[çc]orap/i },
+  { key: 'outer', re: /\b(?:jacket|coat|cloak|cape|robe|mantle|cardigan|hoodie|shawl|scarf|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|pauldron|overcoat|trench|blazer|haori|parka)\b|(?<![\p{L}\p{N}_])(?:ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|h[ıi]rka|kaban|mont|atk[ıi])(?![\p{L}\p{N}_])/iu },
+  { key: 'top', re: /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|chemise|camisole|tank\s*top|crop\s*top|bodice|corset|bustier|halter\s*top|tube\s*top|top|upper\s*(?:body|clothes|garment|wear))\b|(?<![\p{L}\p{N}_])(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|korse|b[üu]stiyer|[üu]st(?:[üu]n[üu]|l[üu][ğg]|[üu]ndeki)?)(?![\p{L}\p{N}_])/iu },
+  { key: 'bra', re: /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b|(?<![\p{L}\p{N}_])s[üu]tyen(?![\p{L}\p{N}_])/iu },
+  { key: 'dress', re: /\b(?:dress|gown|sundress|minidress|jumpsuit|romper|one-?piece|kimono|qipao|hanbok|spacesuit|plugsuit|catsuit|bodysuit|leotard|swimsuit|bikini)\b|(?<![\p{L}\p{N}_])(?:elbise|entari|tulum|mayo)(?![\p{L}\p{N}_])/iu },
+  { key: 'lower', re: /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|hakama|bottoms?|lower\s*(?:body|clothes|garment|wear))\b|(?<![\p{L}\p{N}_])(?:pantolon|[şs]ort|ete[kğ]|tayt|alt(?:[ıi]n[ıi]|[ıi]ndaki)?)(?![\p{L}\p{N}_])/iu },
+  { key: 'panties', re: /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b|(?<![\p{L}\p{N}_])(?:k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r)(?![\p{L}\p{N}_])/iu },
+  { key: 'footwear', re: /\b(?:boots?|shoes?|heels?|high\s*heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|flats?|sabatons?|greaves?|footwear)\b|(?<![\p{L}\p{N}_])(?:bot(?:lar)?|ayakkab[ıi]|[çc]izme|topuklu|terlik|sandalet)(?![\p{L}\p{N}_])/iu },
+  { key: 'socks', re: /\b(?:socks?|stockings?|tights?|pantyhose|thigh-?highs?|fishnets?|knee-?highs?)\b|(?<![\p{L}\p{N}_])(?:[çc]orap|file\s*[çc]orap)(?![\p{L}\p{N}_])/iu },
 ];
 
-const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
-const BRA_RE = /\b(?:bra|brassiere|bralette|bikini\s*top|lingerie\s*top|bandeau)\b/i;
-const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|dress|gown|sundress|minidress|jumpsuit|romper|kimono|robe|tunic|toga|kaftan|sarong|wraps?|drapes?|bodysuit|leotard|catsuit|tabard|tights|hose|chaps|loincloth)\b/i;
-const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini\s*bottom|lingerie\s*bottom|underpants)\b/i;
-const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter|tube\s*top|bodysuit|leotard|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?)\b/i;
+const UPPER_FULL_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter\s*top|tube\s*top|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|qipao|hanbok|uniform|blazer|overcoat|toga|kaftan|tabard)\b/i;
+const BRA_RE = /\b(?:bra|brassiere|bralette|bikini(?:\s+top)?|lingerie\s*top|bandeau)\b/i;
+const LOWER_FULL_RE = /\b(?:pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|hakama|dress|gown|sundress|minidress|jumpsuit|romper|kimono|qipao|hanbok|robe|tunic|toga|kaftan|sarong|wraps?|drapes?|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|tabard|tights|hose|chaps|loincloth)\b/i;
+const PANTIES_RE = /\b(?:panties|underwear|briefs|boxers|thong|g-?string|knickers|bikini(?:\s+bottom)?|lingerie\s*bottom|underpants)\b/i;
+const ANY_GARMENT_RE = /\b(?:shirt|tunic|blouse|t-?shirt|tee|sweater|pullover|jersey|jacket|coat|cloak|cape|robe|mantle|hoodie|cardigan|vest|waistcoat|armor|armour|cuirass|breastplate|chestplate|chest\s*piece|bodice|corset|bustier|halter\s*top|tube\s*top|bodysuit|leotard|catsuit|plugsuit|spacesuit|swimsuit|chemise|camisole|tank\s*top|crop\s*top|top|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|hakama|obi|qipao|hanbok|blazer|overcoat|bra|brassiere|bralette|bikini|lingerie|pants|trousers|jeans|leggings|shorts|skirt|miniskirt|kilt|breeches|culottes|panties|underwear|briefs|boxers|thong|boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|socks?|stockings?|tights?|pantyhose|fishnets?|belt|harness|gloves?|gauntlets?|greaves?|pauldrons?|scarf|hat|helmet|hood|apron|shawl)\b/i;
 
-const COMPOUND_SET_RE = /\b(?:armor\s+set|armour\s+set|leather\s+armor|plate\s+armor|chainmail\s+armor|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|set)\b/i;
-const SINGLE_GARMENT_PART_RE = /\b(?:boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|gloves?|gauntlets?|belt|helmet|hood|cape|cloak|bra|panties|underwear|briefs|boxers|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|stockings?|socks?|dress|gown|sundress|minidress|jumpsuit|romper|kimono|shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|vest|corset|chestplate|cuirass|breastplate)\b/i;
+const COMPOUND_SET_RE = /\b(?:armor\s+set|armour\s+set|leather\s+armor|plate\s+armor|chainmail\s+armor|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|bikini\s+set|lingerie\s+set|set)\b/i;
+const SINGLE_GARMENT_PART_RE = /\b(?:boots?|shoes?|heels?|sandals?|sneakers?|loafers?|slippers?|flats?|gloves?|gauntlets?|greaves?|belt|helmet|hood|cape|cloak|bra|panties|underwear|briefs|boxers|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|stockings?|socks?|dress|gown|sundress|minidress|jumpsuit|romper|kimono|haori|hakama|obi|qipao|hanbok|spacesuit|space\s+suit|plugsuit|pilot\s+suit|bodysuit|catsuit|swimsuit|shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|blazer|overcoat|vest|corset|chestplate|cuirass|breastplate)\b/i;
 
 function splitCompoundGarmentPieces(pieces = []) {
   const out = [];
@@ -1179,13 +1209,30 @@ function splitCompoundGarmentPieces(pieces = []) {
     }
     if (COMPOUND_SET_RE.test(p) && !SINGLE_GARMENT_PART_RE.test(p)) {
       const isArmor = /\b(?:armor|armour)\b/i.test(p);
+      const isSkirtUniform = /\b(?:school\s+uniform|sailor\s+uniform|maid\s+(?:outfit|uniform|costume)|cheerleader)\b/i.test(p);
+      const isBikiniSet = /\bbikini\b/i.test(p);
+      const isLingerieSet = /\blingerie\b/i.test(p);
+      const isFullBodySuit = /\b(?:space\s*suit|flight\s*suit|plug\s*suit|pilot\s*suit|mech\s*suit|dive\s*suit|hazmat\s*suit|cat\s*suit|body\s*suit|jumpsuit)\b/i.test(p);
+      if (isFullBodySuit) {
+        pushUnique(p);
+        continue;
+      }
       const prefix = normTxt(
         p
-          .replace(/\b(?:armor\s+set|armour\s+set|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|set)\b/gi, '')
+          .replace(/\b(?:armor\s+set|armour\s+set|armor|armour|outfit|ensemble|attire|garb|gear|uniform|suit|tracksuit|clothes|clothing|costume|regalia|vestments|bikini\s+set|lingerie\s+set|set)\b/gi, '')
           .replace(/\s+/g, ' ')
       );
       const pfx = prefix ? `${prefix} ` : '';
-      if (isArmor) {
+      if (isBikiniSet) {
+        pushUnique(`${pfx}bikini top`.replace(/\bbikini\s+bikini/i, 'bikini'));
+        pushUnique(`${pfx}bikini bottom`.replace(/\bbikini\s+bikini/i, 'bikini'));
+      } else if (isLingerieSet) {
+        pushUnique(`${pfx}lace bra`);
+        pushUnique(`${pfx}matching panties`);
+      } else if (isSkirtUniform) {
+        pushUnique(`${pfx}blouse`);
+        pushUnique(`${pfx}pleated skirt`);
+      } else if (isArmor) {
         pushUnique(`${pfx}chestplate`);
         pushUnique(`${pfx}trousers`);
       } else {
@@ -1215,7 +1262,7 @@ function mergeRemGarments(ex, rems) {
     const isBroadUpper = /\b(?:upper\s*(?:body|clothes|garment|wear)|topless|shirtless)\b|[üu]st[üu]n[üu]|[üu]sts[üu]z|[üu]st\s*[çc][ıi]plak/i.test(rem);
     const isBroadLower = /\b(?:lower\s*(?:body|clothes|garment|wear)|bottomless|pantless)\b|alt[ıi]n[ıi]|alts[ıi]z|alt\s*[çc][ıi]plak/i.test(rem);
     const famKeys = new Set(matchedFams.map((f) => f.key));
-    if (isBroadUpper) { famKeys.add('top'); famKeys.add('outer'); }
+    if (isBroadUpper) { famKeys.add('top'); famKeys.add('outer'); famKeys.add('bra'); }
     if (isBroadLower) { famKeys.add('lower'); famKeys.add('panties'); }
     const famMatched = cur.filter((it) => GARMENT_FAMILIES.some((f) => famKeys.has(f.key) && f.re.test(it)));
     if (famMatched.length) {
@@ -1246,18 +1293,20 @@ function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = ''
   const clean = (pieces || []).map(normTxt).filter(Boolean);
   const joined = clean.join(', ');
   const condJoined = (conditionTags || []).map(normTxt).join(', ');
+  const hasSwimwearPiece = /\b(?:bikini|lingerie)\b/i.test(joined) && !/\b(?:bikini\s*top|bikini\s*bottom)\b/i.test(joined);
   const hasUpperFull = UPPER_FULL_RE.test(joined);
-  const hasBra = BRA_RE.test(joined);
+  const hasBra = BRA_RE.test(joined) || hasSwimwearPiece;
   const hasLowerFull = LOWER_FULL_RE.test(joined);
-  const hasPanties = PANTIES_RE.test(joined);
+  const hasPanties = PANTIES_RE.test(joined) || hasSwimwearPiece;
   const hasUpper = hasUpperFull || hasBra;
   const hasLower = hasLowerFull || hasPanties;
   const isFemale = String(genderTag || '').includes('girl');
   const explicitTopless = /\b(?:topless|shirtless|bare\s+chest|bare\s+breasts|no\s+shirt|no\s+top|without\s+(?:a\s+)?shirt)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak/i.test(condJoined);
   const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
   const explicitExposedBody = /\b(?:exposed\s+skin|naked|nude|completely\s+bare|unclothed)\b/i.test(condJoined);
-  // Auto-infer partial undressing if character has footwear/accessories ONLY with zero upper and zero lower garments!
-  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || (clean.length > 0 && !hasUpper && !hasLower);
+  // Auto-infer partial undressing if character has footwear/accessories ONLY, or bra/panties/bikini without full outer garments
+  const onlyUnderwearOrSwimwear = clean.length > 0 && !hasUpperFull && !hasLowerFull && (hasBra || hasPanties);
+  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || onlyUnderwearOrSwimwear || (clean.length > 0 && !hasUpper && !hasLower);
   const isTopless = clean.length > 0 && (explicitTopless || (effectivePartial && !hasUpper));
   const isBottomless = clean.length > 0 && (explicitBottomless || (effectivePartial && !hasLower));
   const isAccessoriesOnly = clean.length > 0 && effectivePartial && !hasUpper && !hasLower;
@@ -1267,15 +1316,15 @@ function analyzeClothingCoverage(pieces = [], conditionTags = [], genderTag = ''
   return { hasUpperFull, hasBra, hasLowerFull, hasPanties, hasUpper, hasLower, isFemale, isTopless, isBottomless, isAccessoriesOnly, isSensitiveOnly, isExplicitPartial, isPartial };
 }
 
-const FOOTWEAR_RE = /\b(boots?|shoes?|heels?|high heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|greaves?|sabatons?|flats?)\b/i;
-const BAREFOOT_RE = /\b(barefoot|bare feet|shoeless|without shoes|no shoes|çıplak ayak|yalınayak|in bed|bathing|bathtub|shower|beach)\b/i;
+const FOOTWEAR_RE = /\b(boots?|shoes?|heels?|high heels?|stiletto|pumps?|sandals?|sneakers?|loafers?|slippers?|greaves?|sabatons?|flats?|flip-?flops?)\b/i;
+const BAREFOOT_RE = /\b(barefoot|bare feet|shoeless|without shoes|no shoes|çıplak ayak|yalınayak|in bed|bathing|bathtub|shower|beach|bikini|swimsuit|pajamas?|nightgown|lingerie|hospital\s+gown|sleeping)\b/i;
 // CRITICAL (v7.5.5): OUTFIT_CHANGE_RE MUST match actual dressing/undressing/changing ACTIONS only!
 // Never match bare garment nouns like "korse", "bot", "elbise", "altın" (gold!) — merely mentioning existing clothes must NOT trigger outfit redraws or block Card-to-Turn1 ref reuse!
-const OUTFIT_CHANGE_RE = /(?:(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|bot|ayakkab[ıi]|[çc]izme|[çc]orap|[üu]st[üu]n|alt[ıi]n)(?:[ıiuü]n[ıiuü]|s[ıi]n[ıi]|ler(?:i|ini)?|i|[ıi])?\s+(?:de[ğg]i[şs]tir|giy(?:di|indi|iyor|ip|mi[şs]|er|sin|ecek)?|ku[şs]an|[çc][ıi]kar(?:d[ıi]|m[ıi][şs]|ıyor|ip|ıp|t)?|s[ıi]y[ıi]r|indir(?:di|ip)?|att[ıi]|[çc][öo]zd[üu]|yok\s+oldu|kayboldu)|(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|\b(?:soyun(?:du|uyor|up|mu[şs])|[üu]st[üu]n[üu]\s+de[ğg]i[şs]|k[ıi]yafet\s+de[ğg]i[şs])|\b(?:changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|wearing\s+a\s+new|switched?\s+(?:to|into)?\s*(?:a\s+new\s+)?outfit|took\s+off|taking\s+off|removed?\s+(?:her|his|their|the)\s+(?:clothes|shirt|dress|jacket|coat|armor|pants|skirt|bra|panties|corset|boots)|slipped\s+(?:off|into)|pulled\s+off\s+(?:her|his|their|the)|stripped|undress(?:ed|ing)?|topless|shirtless|bottomless|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|are\s+gone|dissolved))\b)/i;
-const PUT_ON_CLOTHES_RE = /(?:(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|k[ıi]yafet(?:ini|lerini|i)?\s*de[ğg]i[şs]|(?:elbise|g[öo]mle[kğ]|tuni[kğ]|bluz|ceket|z[ıi]rh|pantolon|ete[kğ]|k[ıi]yafet|pelerin|ti[şs][öo]rt|gecelik|bornoz|mayo|bikini|tak[ıi]m|[üu]niforma)(?:sini|s[ıi]n[ıi]|ini|[ıi]n[ıi]|ni|n[ıi]|ler(?:ini)?)?\s*(?:giy|ku[şs]an|ge[çc]ir)|giy(?:indi|di|iyor|mi[şs]|ip)|changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|slipped\s+into|switched?\s+(?:to|into)\s+(?:a|an|her|his|their|new)?\s*(?:outfit|dress|clothes|armor))/i;
-const PARTIAL_UNDRESS_RE = /(?:sadece\s+[^\n.!?]{0,36}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi])|(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|pantolon|ete[kğ]|[şs]ort|bot(?:lar)?|ayakkab[ıi](?:lar)?|[çc]izme(?:ler)?|[çc]orap(?:lar)?|[üu]st[üu]n|alt[ıi]n)[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])|\b(?:only\s+(?:took\s+off|removed?|stripped)|(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)\s+(?:only\s+)?(?:her|his|their|the)?\s*(?:[a-z]+\s+){0,2}(?:shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|boots?|shoes?|socks?|stockings?|top|bottoms?)|topless|shirtless|bottomless|pantless|half-?naked|half-?nude)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak|alt[ıi]\s*[çc][ıi]plak|yar[ıi]\s*[çc][ıi]plak)/i;
+const OUTFIT_CHANGE_RE = /(?:(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|korse|s[üu]tyen|k[üu]lot|i[çc]\s*[çc]ama[şs][ıi]r|pantolon|ete[kğ]|[şs]ort|bot|ayakkab[ıi]|[çc]izme|[çc]orap|[üu]st[üu]n|alt[ıi]n[ıi])(?:[ıiuü]n[ıiuü]|s[ıi]n[ıi]|ler(?:i|ini)?|i|[ıi])?\s+(?:de[ğg]i[şs]tir|giy(?:di|indi|ip|er|sin|ecek)?|ku[şs]an|[çc][ıi]kar(?:d[ıi]|m[ıi][şs]|ıyor|ip|ıp|t)?|s[ıi]y[ıi]r|indir(?:di|ip)?|att[ıi]|[çc][öo]zd[üu]|yok\s+oldu|kayboldu)|(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|\b(?:soyun(?:du|uyor|up|mu[şs])|[üu]st[üu]n[üu]\s+de[ğg]i[şs]|k[ıi]yafet\s+de[ğg]i[şs])|\b(?:changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|wearing\s+a\s+new|switched?\s+(?:to|into)?\s*(?:a\s+new\s+)?outfit|took\s+off|taking\s+off|removed?\s+(?:her|his|their|the)\s+(?:clothes|shirt|dress|jacket|coat|armor|pants|skirt|bra|panties|corset|boots)|slipped\s+(?:off|into)|pulled\s+off\s+(?:her|his|their|the)|stripped|undress(?:ed|ing)?|topless|shirtless|bottomless|disappearance\s+of\s+clothes|clothes\s+(?:vanished|disappeared|are\s+gone|dissolved))\b)/i;
+const PUT_ON_CLOTHES_RE = /(?:(?:yeni|ba[şs]ka|farkl[ıi])\s+(?:bir\s+)?(?:k[ıi]yafet|elbise|giysi|z[ıi]rh|tak[ıi]m)|k[ıi]yafet(?:ini|lerini|i)?\s*de[ğg]i[şs]|(?:elbise|g[öo]mle[kğ]|tuni[kğ]|bluz|ceket|z[ıi]rh|pantolon|ete[kğ]|k[ıi]yafet|pelerin|ti[şs][öo]rt|gecelik|bornoz|mayo|bikini|tak[ıi]m|[üu]niforma)(?:sini|s[ıi]n[ıi]|ini|[ıi]n[ıi]|ni|n[ıi]|ler(?:ini)?)?\s*(?:giy(?:indi|di|ip)?|ku[şs]an|[üu]zerine\s+ge[çc]ir)|changed?\s+(?:her|his|their)?\s*(?:clothes|outfit)|changed?\s+into|put\s+on\s+(?:a|an|her|his|their|the|new)|putting\s+on|slipped\s+into|switched?\s+(?:to|into)\s+(?:a|an|her|his|their|new)?\s*(?:outfit|dress|clothes|armor))/i;
+const PARTIAL_UNDRESS_RE = /(?:sadece\s+[^\n.!?]{0,36}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi])|(?:g[öo]mle[kğ]|ti[şs][öo]rt|tuni[kğ]|bluz|kazak|ceket|palto|pelerin|[şs]al|yelek|z[ıi]rh|korse|s[üu]tyen|k[üu]lot|pantolon|ete[kğ]|[şs]ort|bot(?:lar)?|ayakkab[ıi](?:lar)?|[çc]izme(?:ler)?|[çc]orap(?:lar)?|[üu]st[üu]n[üu]|alt[ıi]n[ıi])[^\n.!?]{0,28}(?:[çc][ıi]kar|s[ıi]y[ıi]r|indir|att[ıi]|[çc][öo]zd[üu])|\b(?:only\s+(?:took\s+off|removed?|stripped)|(?:took\s+off|removed?|slipped\s+off|pulled\s+off|shed)\s+(?:only\s+)?(?:her|his|their|the)?\s*(?:[a-z]+\s+){0,2}(?:shirt|tunic|blouse|t-?shirt|tee|sweater|jacket|coat|cloak|cape|shawl|vest|armor|chest\s*piece|corset|bra|panties|underwear|pants|trousers|jeans|skirt|shorts|boots?|shoes?|socks?|stockings?|top|bottoms?)|topless|shirtless|bottomless|pantless|half-?naked|half-?nude)\b|[üu]sts[üu]z|[üu]st[üu]\s*[çc][ıi]plak|alt[ıi]\s*[çc][ıi]plak|yar[ıi]\s*[çc][ıi]plak)/i;
 const OUTFIT_DAMAGE_RE = /(?:y[ıi]rt(?:[ıi]ld[ıi]|[ıi]k|t[ıi]|arak)|par[çc]ala(?:nd[ıi]|d[ıi])|d[üu]ğme(?:ler)?(?:i|ini)?\s*(?:[çc][öo]z|a[çc])|fermuar(?:[ıi]n[ıi]|[ıi])?\s*(?:indir|a[çc])|torn\s+(?:clothes|dress|shirt|fabric)|ripped\s+(?:clothes|dress|shirt|fabric)|shredded\s+(?:clothes|armor)|tattered|unbuttoned|unzipped|half[-\s]*off)/i;
-const COLLECTIVE_ALL_NUDE_RE = /(?:\b(?:all\s+(?:characters?|of\s+them|people|present)\s+(?:are\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|everybody\s+(?:is\s+)?(?:completely\s+)?(?:naked|nude|unclothed)|all\s+clothes\s+(?:gone|vanished|disappeared)|clothes\s+of\s+everyone\s+(?:vanished|disappeared))\b|(?:hepsi|ikisi\s+de|herkes|[üu][çc][üu]\s+de)\s+(?:tamamen\s+)?(?:[çc][ıi]plak|[çc][ıi]r[ıi]l[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
+const COLLECTIVE_ALL_NUDE_RE = /(?<!if\s+|imagine\s+if\s+)(?:\b(?:all\s+(?:characters?|of\s+them|people|present)\s+(?:are|were)\s+(?:completely\s+)?(?:naked|nude|unclothed)|everyone\s+(?:is|was)\s+(?:completely\s+)?(?:naked|nude|unclothed)|everybody\s+(?:is|was)\s+(?:completely\s+)?(?:naked|nude|unclothed)|all\s+clothes\s+(?:are\s+|were\s+)?(?:gone|vanished|disappeared)|clothes\s+of\s+everyone\s+(?:vanished|disappeared))\b|(?:hepsi|ikisi\s+de|herkes|[üu][çc][üu]\s+de)\s+(?:tamamen\s+)?(?:[çc][ıi]plak|[çc][ıi]r[ıi]l[çc][ıi]plak|soyundu)|[üu]zerlerindeki\s+(?:t[üu]m\s+)?k[ıi]yafetler\s+(?:yok\s+oldu|kayboldu))/i;
 const SCENE_ALL_NUDE_RE = COLLECTIVE_ALL_NUDE_RE;
 const CHAR_NUDE_RE = /(?:\b(?:completely\s+nude|completely\s+naked|totally\s+naked|totally\s+nude|fully\s+nude|fully\s+naked|completely\s+unclothed|entirely\s+(?:nude|naked|unclothed)|naked\s+body|nude\s+body|stripped\s+completely\s+(?:naked|bare)|wearing\s+nothing\s+at\s+all|without\s+a\s+stitch\s+of\s+clothing|empty\s+space\s+where\s+(?:her|his|their)?\s*clothes\s+were)\b|[çc][ıi]r[ıi]l[çc][ıi]plak|tamamen\s+(?:[çc][ıi]plak|soyundu)|hi[çc]bir\s+[şs]ey\s+giym)/i;
 const RESTRAINT_ACC_RE = /\b(?:shackles?|chains?|manacles?|handcuffs?|cuffs?|collar|choker|leash|blindfold|gag|rings?|necklace|pendant|bracelet|anklet|earrings?)\b/i;
@@ -1286,18 +1335,21 @@ function buildCharNameMatcher(charName = '') {
   if (!clean) return null;
   const parts = clean.split(/\s+/).filter((w) => w.length >= 2);
   if (!parts.length) return null;
-  const escaped = parts.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = parts.length > 1 ? `(?:${escaped.join('\\s+')}|${escaped[0]})` : escaped[0];
-  return new RegExp(`\\b${pattern}\\b`, 'gi');
+  const fullPat = parts.map(escapeRegex).join('\\s+');
+  const firstUsable = parts.length > 1 && !HONORIFIC_PREFIX_RE.test(parts[0]) && parts[0].length >= 3
+    ? escapeRegex(parts[0])
+    : '';
+  const pattern = firstUsable ? `(?:${fullPat}|${firstUsable})` : fullPat;
+  return buildUnicodeWordRe(pattern, 'giu');
 }
 
 function isCharExplicitlyNudeInText(charName, text = '') {
   const raw = String(text || '').trim();
   if (!raw || !charName) return false;
-  const sentences = raw.split(/(?<=[.!?\n])\s+/);
-  for (const sent of sentences) {
+  const clauses = raw.split(/(?<=[.!?\n,;])\s+|(?:\bama\b|\bfakat\b|\bbut\b|\bwhile\b)/i);
+  for (const sent of clauses) {
     if (!CHAR_NUDE_RE.test(sent)) continue;
-    if (/\b(?:still\s+(?:clothed|dressed)|keeps?\s+(?:his|her|their)\s+clothes|fully\s+clothed)\b|hala\s+giyinik|k[ıi]yafetlerini\s+[çc][ıi]karmad[ıi]/i.test(sent)) {
+    if (/\b(?:still\s+(?:clothed|dressed)|keeps?\s+(?:his|her|their)\s+clothes|fully\s+clothed|not\s+(?:naked|nude))\b|hala\s+giyinik|k[ıi]yafetlerini\s+[çc][ıi]karmad[ıi]/i.test(sent)) {
       continue;
     }
     const nameRe = buildCharNameMatcher(charName);
@@ -1308,10 +1360,9 @@ function isCharExplicitlyNudeInText(charName, text = '') {
       const afterName = sent.slice(idx + m[0].length);
       const beforeName = sent.slice(0, idx);
       // Turkish observer suffix (e.g. "Muna çırılçıplak Berk'in önünde durdu") -> Berk is NOT the nude subject
-      const isObserverCase = /^['’]?(?:[ıiuü]n|n[ıiuü]n|e|a|ye|ya|de|da|te|ta|den|dan|ten|tan)\b/i.test(afterName)
+      const isObserverCase = /^['’]?(?:[ıiuü]n|n[ıiuü]n|e|a|ye|ya|de|da|te|ta|den|dan|ten|tan)\b/iu.test(afterName)
         && !/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:k[ıi]yafet|giysi|elbise|z[ıi]rh|v[üu]cud|beden)/i.test(afterName);
       if (isObserverCase && CHAR_NUDE_RE.test(beforeName)) continue;
-      // Forward proximity: name followed by nudity cue within 80 chars, or immediately preceded within 40 chars
       const fwdWindow = sent.slice(idx, idx + m[0].length + 80);
       const backWindow = sent.slice(Math.max(0, idx - 40), idx + m[0].length);
       if (CHAR_NUDE_RE.test(fwdWindow) || CHAR_NUDE_RE.test(backWindow)) {
@@ -1322,7 +1373,7 @@ function isCharExplicitlyNudeInText(charName, text = '') {
   return false;
 }
 
-const EXPLICIT_LEAVE_RE = /(?:odadan\s+(?:[çc][ıi]kt[ıi]|ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|kap[ıi]dan\s+[çc][ıi]kt[ıi]|yanlar[ıi]ndan\s+(?:ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|ortamdan\s+ayr[ıi]ld[ıi]|[çc]ekip\s+gitti|ko[şs]arak\s+ka[çc]t[ıi]|h[ıi]zla\s+uzakla[şs]t[ıi]|geride\s+b[ıi]rak[ıi]p\s+gitti|\b(?:left\s+the\s+room|walked\s+out|stepped\s+out|walked\s+away|left\s+them|departed|stormed\s+out|ran\s+away|fled\s+the\s+room)\b)/i;
+const EXPLICIT_LEAVE_RE = /(?:odadan\s+(?:[çc][ıi]kt[ıi]|ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|kap[ıi]dan\s+[çc][ıi]kt[ıi]|handan\s+[çc][ıi]kt[ıi]|yanlar[ıi]ndan\s+(?:ayr[ıi]ld[ıi]|uzakla[şs]t[ıi])|ortamdan\s+ayr[ıi]ld[ıi]|[çc]ekip\s+gitti|ko[şs]arak\s+ka[çc]t[ıi]|h[ıi]zla\s+uzakla[şs]t[ıi]|geride\s+b[ıi]rak[ıi]p\s+gitti|\b(?:left\s+the\s+room|walked\s+out|stepped\s+out|walked\s+away|left\s+them|departed|stormed\s+out|ran\s+away|fled\s+the\s+room|went\s+upstairs|teleported\s+away)\b)/i;
 
 function didCharacterExplicitlyLeave(charName, storyContext = '') {
   const raw = String(storyContext || '').trim();
@@ -1334,7 +1385,9 @@ function didCharacterExplicitlyLeave(charName, storyContext = '') {
     if (!nameRe) continue;
     let m;
     while ((m = nameRe.exec(sent)) !== null) {
+      const beforeName = sent.slice(Math.max(0, m.index - 24), m.index);
       const afterName = sent.slice(m.index + m[0].length);
+      if (/\b(?:from|away\s+from|leaving|behind)\s+$/i.test(beforeName)) continue;
       if (/^['’]?(?:[ıiuü]n|n[ıiuü]n)\s+(?:yan[ıi]ndan|odadan|evden)/i.test(afterName)) continue;
       return true;
     }
@@ -1348,6 +1401,7 @@ function ensureFootwear(pieces, charObj, ctx = '') {
   const joined = clean.join(', ');
   if (FOOTWEAR_RE.test(joined) || BAREFOOT_RE.test(`${joined} ${ctx}`)) return clean;
   if (clean.length === 1 && /\b(?:sadece|yaln[ıi]zca|only\s+(?:a|an|her|his|their|wearing))\b/i.test(ctx)) return clean;
+  if (/\b(?:hospital\s+gown|patient\s+gown|spacesuit|space\s+suit|plugsuit|catsuit|bodysuit|swimsuit|bikini)\b/i.test(joined)) return clean;
   const isF = String(charObj?.gender_tag || '').includes('girl');
   const isDress = /\b(gown|dress|skirt|corset)\b/i.test(joined);
   const out = [...clean];
@@ -1369,19 +1423,20 @@ function extractEyePhrase(text) {
 function extractIdentityAnchorTags(baseTags, fantasy = null) {
   const raw = normTxt(baseTags || '');
   if (!raw) return '';
-  const identitySegRe = /\b(?:hair|locks|braids?|ponytail|pigtails|twin-?tails|bun|bangs|fringe|bob|curls?|mane|eyes?|irises?|pupils?|gaze|heterochromia|skin|complexion|freckles|scar|scars|tattoo|mole|beard|stubble|mustache|glasses|monocle|ears?|tail|horns?|wings?|fangs?|scales?|antlers?|claws?)\b/i;
+  const identitySegRe = /\b(?:hair|locks|braids?|ponytail|pigtails|twin-?tails|bun|bangs|fringe|bob|curls?|mane|eyes?|irises?|pupils?|gaze|heterochromia|skin|complexion|freckles|scar|scars|tattoo|mole|beard|stubble|mustache|glasses|monocle|ears?|tail|horns?|wings?|fangs?|tusks?|scales?|antlers?|claws?|cybernetic|prosthetic|chrome|metallic|visor|android|cyborg|halo)\b/i;
   const redundantBuildRe = /^\s*(?:\d+\s*cm|tall|short|petite|slender|athletic|muscular|proportional|young\s+adult|adult|man|woman|girl|boy|female|male|\d+\s*years?\s*old)\s*$/i;
   const fantasyList = Array.isArray(fantasy?.traits) ? fantasy.traits.map((t) => t.toLowerCase()) : [];
 
   const parts = raw.split(/[,;]+/).map(normTxt).filter(Boolean);
   const kept = [];
   const pushClean = (seg) => {
-    const c = normTxt(seg);
-    if (!c || redundantBuildRe.test(c)) return;
-    if (ANY_GARMENT_RE.test(c) && !identitySegRe.test(c)) return;
-    const low = c.toLowerCase();
+    // Strip trailing clothing clauses if the LLM wrote natural prose like "long black hair wearing a red dress"
+    const cleanClause = normTxt(String(seg || '').replace(/\s+\b(?:wearing|dressed\s+in|clad\s+in|in\s+a)\b[^,;.]*$/i, ''));
+    if (!cleanClause || redundantBuildRe.test(cleanClause)) return;
+    if (ANY_GARMENT_RE.test(cleanClause) && !identitySegRe.test(cleanClause)) return;
+    const low = cleanClause.toLowerCase();
     if (fantasyList.some((ft) => ft === low || (low.length <= ft.length + 2 && ft.includes(low)))) return;
-    if (!kept.some((k) => k.toLowerCase() === low || k.toLowerCase().includes(low))) kept.push(c);
+    if (!kept.some((k) => k.toLowerCase() === low || k.toLowerCase().includes(low))) kept.push(cleanClause);
   };
 
   for (const part of parts) {
@@ -1399,8 +1454,8 @@ function getHeightProfile(c) {
   const isM = String(c?.gender_tag || '').includes('boy');
   const bodyOnly = String(c?.body_sheet?.body_tags || '');
   const s = `${bodyOnly} ${c?.base_tags || ''}`;
-  const cmM = s.match(/(?:^|[\s,.;:()-])(1[2-9]\d|2[0-3]\d)\s*(?:cm|santim)/i);
-  const mM = !cmM ? s.match(/(?:^|[\s,.;:()-])(1[.,]([2-9]\d)|2[.,]([0-3]\d))(?:\s*(?:m|metre|meter|boy|tall)|\b)/i) : null;
+  const cmM = s.match(/(?:^|[\s,.;:()-])([89]\d|1\d\d|2[0-6]\d)\s*(?:cm|santim)\b/i);
+  const mM = !cmM ? s.match(/(?:^|[\s,.;:()-])(1[.,]([2-9]\d)|2[.,]([0-5]\d))\s*(?:m\b|metre|meter|boyunda|tall)/i) : null;
   let cm = cmM ? parseInt(cmM[1], 10) : mM ? Math.round(parseFloat(mM[1].replace(',', '.')) * 100) : null;
   if (!cm) {
     // Strip hair/garment phrases like "short brown hair", "short skirt", "short sleeves", "short beard" before height keyword checks!
@@ -1425,21 +1480,32 @@ function extractFantasyProfile(c) {
   if (/(?:cat|feline)\s*tail|kedi\s*kuyru|catgirl|neko/i.test(s)) add('long cat tail');
   if (/fox\s*ears?|tilki\s*kulak|foxgirl|kitsune/i.test(s)) add('fox ears');
   if (/fox\s*tails?|tilki\s*kuyru|foxgirl|kitsune/i.test(s)) add('fluffy fox tail');
-  if (/wolf\s*ears?|kurt\s*kulak/i.test(s)) add('wolf ears');
+  if (/wolf\s*ears?|kurt\s*kulak|werewolf/i.test(s)) add('wolf ears');
   if (/wolf\s*tail|kurt\s*kuyru/i.test(s)) add('fluffy wolf tail');
   if (/(?:bunny|rabbit)\s*ears?|tav[şs]an\s*kulak/i.test(s)) add('rabbit ears');
   if (/(?:bunny|rabbit)\s*tail|tav[şs]an\s*kuyru/i.test(s)) add('fluffy rabbit tail');
-  if (!traits.some((t) => t.includes('ears')) && /(?:elf|elven|pointed)\s*ears?|elf\s*kulak|sivri\s*kulak|\belf\b/i.test(s)) add('long pointed elf ears');
-  if (/(?:demon|devil|dragon|curved)?\s*horns?|boynuz|succubus/i.test(s)) add(/dragon|ejderha/i.test(s) ? 'curved dragon horns' : 'curved demon horns');
+  if (!traits.some((t) => t.includes('ears')) && /(?:elf|elven|pointed)\s*ears?|elf\s*kulak|sivri\s*kulak|\belf\b(?!-?(?:forged|made|crafted))/i.test(s)) add('long pointed elf ears');
+  const sNoFalseHorns = s.replace(/\b(?:horn-rimmed|drinking\s+horn|fog\s*horn|war\s*horn)\b/gi, '');
+  if (/\b(?:(?:demon|devil|dragon|curved|ram|goat)\s+)?horns?\b|\bsuccubus\b|boynuz/i.test(sNoFalseHorns)) {
+    add(/dragon|ejderha/i.test(s) ? 'curved dragon horns' : 'curved demon horns');
+  }
   if (/(?:demon|devil|succubus)\s*tail|[şs]eytan\s*kuyru|succubus/i.test(s)) add('thin demon tail with spade tip');
-  if (/(?:bat|demon|leathery)\s*wings?|yarasa\s*kanat|succubus/i.test(s)) add('leathery bat-like demon wings');
-  else if (/(?:feathered|angel)\s*wings?|melek\s*kanad/i.test(s)) add('large feathered angel wings');
+  if (/(?:dragon|reptilian)\s*tail|ejderha\s*kuyru/i.test(s)) add('scaled dragon tail');
+  if (/(?:bat|demon|dragon|leathery)\s*wings?|yarasa\s*kanat|ejderha\s*kanad|succubus/i.test(s)) {
+    add(/dragon|ejderha/i.test(s) ? 'large leathery dragon wings' : 'leathery bat-like demon wings');
+  }
+  if (/(?:feathered|angel)\s*wings?|melek\s*kanad/i.test(s)) add('large feathered angel wings');
+  if (/\b(?:android|cyborg|robot|automaton)\b|\b(?:cybernetic\s+(?:arm|leg|eye|limbs?|implant)|metallic\s+skin|chrome\s+plating|optic\s+visor)\b/i.test(s)) {
+    add('cybernetic prosthetic details');
+  }
+  const hasUnusualSkin = /\b(?:blue|red|crimson|green|emerald|purple|violet|obsidian|grey|gray|ashen|silver|metallic|chrome|scaled)\s+skin\b|cybernetic|android|robot/i.test(s);
   return {
     traits,
     traitSummary: traits.join(', '),
     hasDemiHuman: traits.length > 0,
+    hasUnusualSkin,
     hasTail: traits.some((t) => t.includes('tail')),
-    demiNoun: traits.length > 0 ? `demi-human ${noun}` : noun,
+    demiNoun: traits.length > 0 ? (/\bandroid|cyborg|robot\b/i.test(s) ? noun : `demi-human ${noun}`) : noun,
   };
 }
 
@@ -1672,12 +1738,12 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
         }
       }
     }
-    if (hasWard && action === 'modify' && !OUTFIT_DAMAGE_RE.test(storyContext) && !OUTFIT_CHANGE_RE.test(storyContext) && !effectiveWearRemove.length && !effectiveWearAdd.length) {
+    if (hasWard && action === 'modify' && !OUTFIT_DAMAGE_RE.test(storyContext) && !OUTFIT_CHANGE_RE.test(storyContext) && !effectiveWearRemove.length && !effectiveWearAdd.length && !item.outfit_condition_add?.length && !item.outfit_condition_remove?.length) {
       action = 'keep';
     }
 
     if (action === 'undress_nude') {
-      ch.is_nude = true; ch.active_outfit_id = null; ch.wear = [];
+      ch.is_nude = true; ch.nudity_state = 'nude'; ch.active_outfit_id = null; ch.wear = [];
     } else if (action === 'new_outfit' || action === 'switch_outfit' || (wearSet.length > 0 && Object.keys(ch.wardrobe).length === 0)) {
       if (wearSet.length > 0) {
         const mid = findMatchingOutfitId(ch, item.outfit_label, wearSet);
@@ -1743,6 +1809,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
         if (nextPieces.length === 0) {
           // Last garment removed -> cleanly transition to full nudity without erasing stored outfit pieces
           ch.is_nude = true;
+          ch.nudity_state = 'nude';
           ch.active_outfit_id = null;
           ch.wear = [];
         } else {
@@ -1761,17 +1828,38 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
           if (item.outfit_condition_add?.length) act.condition_tags = mergeAdd(act.condition_tags, item.outfit_condition_add);
           act.updated_at = new Date().toISOString();
           ch.wear = [...act.pieces];
+          const postCov = analyzeClothingCoverage(act.pieces, act.condition_tags, ch.gender_tag, Boolean(act.partial_undressed));
+          ch.nudity_state = postCov.isPartial ? 'partial' : 'clothed';
           if (!act.current_image_file || computeOutfitSig(act) !== act.last_rendered_signature) act.needs_regen = true;
         }
       }
+    }
+    if (ch.is_nude) {
+      ch.nudity_state = 'nude';
+    } else if (ch.active_outfit_id && ch.wardrobe?.[ch.active_outfit_id]) {
+      const a = ch.wardrobe[ch.active_outfit_id];
+      const covA = analyzeClothingCoverage(a.pieces || [], a.condition_tags || [], ch.gender_tag, Boolean(a.partial_undressed));
+      ch.nudity_state = covA.isPartial ? 'partial' : 'clothed';
+    } else {
+      ch.nudity_state = 'clothed';
     }
 
     if (item.props_remove?.length) ch.props = mergeRem(ch.props, item.props_remove);
     if (item.props_add?.length) ch.props = mergeAdd(ch.props, item.props_add);
     if (item.form_revealed && !ch.form.revealed) {
       ch.form.revealed = true;
-      // Only trigger nude body_sheet regen if the character is actually nude or non-humanoid!
-      if (ch.is_nude || ch.species === 'other') ch.body_sheet.needs_regen = true;
+      if (item.base_tags && normTxt(item.base_tags).toLowerCase() !== ch.base_tags.toLowerCase()) {
+        ch.form.true = normTxt(item.base_tags);
+        ch.base_tags = normTxt(item.base_tags);
+        ch.body_sheet.needs_regen = true;
+      } else if (ch.is_nude || ch.species === 'other') {
+        ch.body_sheet.needs_regen = true;
+      }
+    }
+    if (item.alive === false) {
+      ch.alive = false;
+    } else if (item.posture && /\b(?:dead|corpse|killed|slain|decapitated|lifeless\s+body)\b/i.test(item.posture) && !ch.is_player) {
+      ch.alive = false;
     }
     ch.outfit_modified = Boolean(ch.active_outfit_id && ch.wardrobe[ch.active_outfit_id]?.condition_tags?.length);
 
@@ -1856,11 +1944,12 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
   }
   const allPresentNames = Object.values(reg.characters || {})
-    .filter((c) => c && c.status !== 'offscreen' && !isPlaceholderPersonaName(c.name))
+    .filter((c) => c && c.status !== 'offscreen' && c.alive !== false && !isPlaceholderPersonaName(c.name))
     .map((c) => c.name);
   if (Array.isArray(reg.scenes) && reg.scenes.length && allPresentNames.length) {
     for (const sc of reg.scenes) {
       const existing = Array.isArray(sc.characters) ? [...sc.characters] : [];
+      if (sc.shot_type === 'close-up' && existing.length === 1) continue;
       for (const pn of allPresentNames) {
         if (existing.length >= 4) break;
         const alreadyIn = existing.some((n) => (findCanonicalCharKey(reg.characters, n) || n).toLowerCase() === pn.toLowerCase());
@@ -1880,9 +1969,12 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
   reg.social_ledger = normalizeSocialLedger(reg.social_ledger);
   reg.key_memories = normalizeKeyMemories(reg.key_memories);
 
-  const coercedThisTurn = Boolean(userMsgText && COERCION_DOMINATION_RE.test(userMsgText));
-  const boundaryTouchRaw = Boolean(userMsgText && BOUNDARY_TOUCH_RE.test(userMsgText));
   const refDec = userContext?.refereeDecision && typeof userContext.refereeDecision === 'object' ? userContext.refereeDecision : null;
+  const nonObjectUserMsg = String(userMsgText || '')
+    .replace(/\b(?:grab|grabbed|touch|touched|pin|pinned)\s+(?:my|the|a|an|this|that)\s+(?:pack|backpack|bag|sword|blade|knife|gun|door|handle|cup|mug|glass|map|stone|crystal|book|wall|table|chair|railing|rope|lantern)\b/gi, '')
+    .replace(/\b(?:kneel|kneeled|kneeling)\s+(?:by|beside|near|next\s+to)\s+(?:the|a|my|her|his)\s+(?:fire|river|stream|bed|corpse|body|injured|wounded|altar|table)\b/gi, '');
+  const coercedThisTurn = Boolean(nonObjectUserMsg && COERCION_DOMINATION_RE.test(nonObjectUserMsg));
+  const boundaryTouchRaw = Boolean(nonObjectUserMsg && BOUNDARY_TOUCH_RE.test(nonObjectUserMsg));
   const nu = delta.narrative_update;
   if (nu && typeof nu === 'object') {
     if (nu.player_alive === false) {
@@ -1895,6 +1987,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
     if (Number.isFinite(Number(nu.player_power_tier)) && Number(nu.player_power_tier) >= 1 && Number(nu.player_power_tier) <= 5) {
       reg.player_state.power_tier = Math.round(Number(nu.player_power_tier));
+      reg.player_state.xp_next = getXpThresholdForTier(reg.player_state.power_tier);
     }
     if (nu.player_power_basis) {
       reg.player_state.power_basis = normTxt(nu.player_power_basis).slice(0, 120);
@@ -1904,9 +1997,16 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
     if (Array.isArray(nu.injuries_heal) && nu.injuries_heal.length) {
       const healRe = nu.injuries_heal.map((p) => normTxt(p).toLowerCase()).filter(Boolean);
-      reg.player_state.injuries = reg.player_state.injuries.filter(
-        (inj) => !healRe.some((h) => inj.part.toLowerCase().includes(h) || h.includes(inj.part.toLowerCase()))
-      );
+      reg.player_state.injuries = reg.player_state.injuries.filter((inj) => {
+        const partLow = inj.part.toLowerCase();
+        return !healRe.some((h) => {
+          if (partLow === h) return true;
+          const hSide = /\b(left|right|sol|sa[ğg])\b/i.exec(h)?.[1]?.toLowerCase() || '';
+          const pSide = /\b(left|right|sol|sa[ğg])\b/i.exec(partLow)?.[1]?.toLowerCase() || '';
+          if (pSide && !hSide) return false;
+          return partLow.includes(h) || h.includes(partLow);
+        });
+      });
     }
     if (Array.isArray(nu.injuries_add) && nu.injuries_add.length) {
       for (const addInj of nu.injuries_add) {
@@ -1997,12 +2097,27 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     (refDec?.triggered && ['social_boundary', 'coercion_or_demand', 'authority_defiance', 'combat_clash'].includes(refDec.category))
   );
 
+  const presentNpcNames = Object.values(reg.characters || {})
+    .filter((c) => c && c.status !== 'offscreen' && !c.is_player && c.alive !== false && !isPlaceholderPersonaName(c.name))
+    .map((c) => c.name);
+  const explicitlyNamedTargets = presentNpcNames.filter((n) => {
+    const re = buildCharNameMatcher(n);
+    return re ? re.test(userMsgText || '') : false;
+  });
+  const isNpcAddressedForBoundaryOrCoercion = (npcName) => {
+    if (refDec?.opponent_name && isSameSeedCharacterName(npcName, refDec.opponent_name)) return true;
+    if (explicitlyNamedTargets.length > 0) {
+      return explicitlyNamedTargets.some((n) => isSameSeedCharacterName(npcName, n));
+    }
+    return presentNpcNames.length <= 1;
+  };
+
   if (nu && typeof nu === 'object') {
     if (Array.isArray(nu.npc_updates) && nu.npc_updates.length) {
       for (const np of nu.npc_updates) {
         const rawNpcName = normTxt(np?.name || '').slice(0, 64);
         if (!rawNpcName || isPlaceholderPersonaName(rawNpcName)) continue;
-        const canonicalNpcKey = findCanonicalCharKey(reg.characters, rawNpcName) || rawNpcName;
+        const canonicalNpcKey = findCanonicalCharKey(reg.characters, rawNpcName) || rawNpcName.replace(/\s+/g, '_');
         const targetChar = reg.characters[canonicalNpcKey] || null;
         if (targetChar?.is_player) continue;
         if (targetChar && !targetChar.power_locked) {
@@ -2018,11 +2133,13 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
         }
         const prevAtt = reg.social_ledger.npc_attitudes[canonicalNpcKey] || null;
         const baseline = prevAtt?.stance || inferInitialNpcStance(targetChar || { name: canonicalNpcKey }, cardDescFull, storyContext).stance;
-        const isBoundaryForNpc = (boundaryTouchRaw || refDec?.category === 'social_boundary') && baseline !== 'romantic';
+        const targeted = isNpcAddressedForBoundaryOrCoercion(canonicalNpcKey);
+        const isCoercedForNpc = coercedThisTurn && targeted;
+        const isBoundaryForNpc = ((boundaryTouchRaw && targeted) || (refDec?.category === 'social_boundary' && targeted)) && baseline !== 'romantic';
         const boundedStance = resolveBoundedNpcStance(baseline, np?.stance, {
-          coerced: coercedThisTurn,
+          coerced: isCoercedForNpc,
           boundaryTouch: isBoundaryForNpc,
-          tensionActive: tensionActiveThisTurn,
+          tensionActive: tensionActiveThisTurn && targeted,
         });
         reg.social_ledger.npc_attitudes[canonicalNpcKey] = {
           stance: boundedStance,
@@ -2030,7 +2147,7 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
           grievance_or_debt: normTxt(
             np?.grievance_or_debt ||
             prevAtt?.grievance_or_debt ||
-            ((coercedThisTurn || isBoundaryForNpc) ? 'Zorlama/rızasız temas girişimine tepki duyuyor' : '')
+            ((isCoercedForNpc || isBoundaryForNpc) ? 'Zorlama/rızasız temas girişimine tepki duyuyor' : '')
           ).slice(0, 140),
           last_interaction_turn: reg.turn_count,
         };
@@ -2098,21 +2215,24 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
     }
     if (!reg.social_ledger.npc_attitudes[ch.name]) {
       const initInf = inferInitialNpcStance(ch, cardDescFull, storyContext);
-      const isBoundaryForNpc = (boundaryTouchRaw || refDec?.category === 'social_boundary') && initInf.stance !== 'romantic';
+      const targeted = isNpcAddressedForBoundaryOrCoercion(ch.name);
+      const isCoercedForNpc = coercedThisTurn && targeted;
+      const isBoundaryForNpc = ((boundaryTouchRaw && targeted) || (refDec?.category === 'social_boundary' && targeted)) && initInf.stance !== 'romantic';
       const resolvedInit = resolveBoundedNpcStance(initInf.stance, initInf.stance, {
-        coerced: coercedThisTurn,
+        coerced: isCoercedForNpc,
         boundaryTouch: isBoundaryForNpc,
-        tensionActive: tensionActiveThisTurn,
+        tensionActive: tensionActiveThisTurn && targeted,
       });
       reg.social_ledger.npc_attitudes[ch.name] = {
         stance: resolvedInit,
         trust_note: initInf.note,
-        grievance_or_debt: (coercedThisTurn || isBoundaryForNpc) && initInf.stance !== 'friendly' ? 'Oyuncu baskı/aşağılama/rızasız temas girişiminde bulundu' : '',
+        grievance_or_debt: (isCoercedForNpc || isBoundaryForNpc) && initInf.stance !== 'friendly' ? 'Oyuncu baskı/aşağılama/rızasız temas girişiminde bulundu' : '',
         last_interaction_turn: reg.turn_count,
       };
     } else if (coercedThisTurn || (boundaryTouchRaw && reg.social_ledger.npc_attitudes[ch.name].stance !== 'romantic')) {
+      const targeted = isNpcAddressedForBoundaryOrCoercion(ch.name);
       const att = reg.social_ledger.npc_attitudes[ch.name];
-      if (att.last_interaction_turn < reg.turn_count) {
+      if (targeted && att.last_interaction_turn < reg.turn_count) {
         att.stance = resolveBoundedNpcStance(att.stance, att.stance, {
           coerced: coercedThisTurn,
           boundaryTouch: boundaryTouchRaw && att.stance !== 'romantic',
@@ -2133,20 +2253,19 @@ function applyPass2Delta(prevReg, rawDelta, storyContext = '', userContext = {})
       userNameCandidate,
       turn: reg.turn_count,
     });
-  } else {
-    // Keep player_state & player char record synchronized even when no XP event fired
-    const pChar = Object.values(reg.characters || {}).find((c) => c && c.is_player);
-    if (pChar) {
-      pChar.power_tier = reg.player_state.power_tier;
-      pChar.combat_role = reg.player_state.combat_role;
-      pChar.power_basis = reg.player_state.power_basis || pChar.power_basis;
-      pChar.xp = reg.player_state.xp;
-      pChar.xp_next = reg.player_state.xp_next;
-      pChar.skills = normalizeSkillsList(reg.player_state.skills);
-      pChar.xp_log = normalizeXpLog(reg.player_state.xp_log);
-      pChar.last_xp_turn = reg.player_state.last_xp_turn;
-      pChar.power_assessed_by_referee = Boolean(reg.player_state.power_assessed_by_referee || pChar.power_assessed_by_referee);
-    }
+  }
+  // Always keep player_state & player char record synchronized (even after progEvents/player_power_tier update)
+  const pCharSync = Object.values(reg.characters || {}).find((c) => c && c.is_player);
+  if (pCharSync) {
+    pCharSync.power_tier = reg.player_state.power_tier;
+    pCharSync.combat_role = reg.player_state.combat_role;
+    pCharSync.power_basis = reg.player_state.power_basis || pCharSync.power_basis;
+    pCharSync.xp = reg.player_state.xp;
+    pCharSync.xp_next = reg.player_state.xp_next;
+    pCharSync.skills = normalizeSkillsList(reg.player_state.skills);
+    pCharSync.xp_log = normalizeXpLog(reg.player_state.xp_log);
+    pCharSync.last_xp_turn = reg.player_state.last_xp_turn;
+    pCharSync.power_assessed_by_referee = Boolean(reg.player_state.power_assessed_by_referee || pCharSync.power_assessed_by_referee);
   }
   return reg;
 }
@@ -2267,20 +2386,24 @@ function evaluateAndApplyCharacterXp(reg, events = [], userMsgText = '', aiStory
     if (skillName) {
       const idx = rawSkills.findIndex((s) => s.name.toLowerCase() === skillName.toLowerCase());
       if (idx >= 0) {
-        const prevLv = rawSkills[idx].level;
+        const prevLv = rawSkills[idx].mastery || rawSkills[idx].level || 'Temel';
         const nextPxp = (rawSkills[idx].practice_xp || 0) + xpDelta;
         const nextLv = skillMasteryFromPracticeXp(nextPxp);
         rawSkills[idx] = {
           ...rawSkills[idx],
           practice_xp: nextPxp,
+          mastery: nextLv,
           level: nextLv,
           note: normTxt(ev.skill_note || rawSkills[idx].note || '').slice(0, 120),
         };
         if (nextLv !== prevLv) logStatus = 'skill_up';
       } else if (rawSkills.length < 16) {
+        const initLv = skillMasteryFromPracticeXp(xpDelta);
         rawSkills.push({
           name: skillName,
-          level: skillMasteryFromPracticeXp(xpDelta),
+          category: ['combat', 'magic', 'stealth', 'craft', 'social', 'survival', 'general'].includes(ev.category) ? ev.category : 'general',
+          mastery: initLv,
+          level: initLv,
           practice_xp: xpDelta,
           note: normTxt(ev.skill_note || reasonText).slice(0, 120),
         });
@@ -2460,10 +2583,13 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
       const charCardHint = extractCharacterFocusedSnippet(cardCtxText, name);
       const prof = inferNpcPowerProfile(c, charCardHint);
       const effTier = c.power_locked ? (c.power_tier || prof.power_tier) : Math.max(c.power_tier || 2, prof.power_tier);
-      const effRole = prof.combat_role !== 'civilian' && c.combat_role === 'civilian' && !c.power_locked ? prof.combat_role : (c.combat_role || prof.combat_role);
+      const effRole = c.power_locked
+        ? (c.combat_role || prof.combat_role)
+        : (prof.combat_role !== 'civilian' && c.combat_role === 'civilian' ? prof.combat_role : (c.combat_role || prof.combat_role));
       const att = ledger.npc_attitudes[name]?.stance || 'wary';
-      tierBadge = `Tier ${effTier}/5 ${roleLabelMap[effRole] || 'Savaşçı'} | Stance=${att} | `;
-      if (att !== 'romantic') {
+      const deadBadge = c.alive === false ? 'ÖLÜ / DEAD | ' : '';
+      tierBadge = `${deadBadge}Tier ${effTier}/5 ${roleLabelMap[effRole] || 'Savaşçı'} | Stance=${att} | `;
+      if (att !== 'romantic' && c.alive !== false) {
         npcResistList.push(`${name}(Güç ${effTier}/5 ${roleLabelMap[effRole] || ''}, tutum=${att})`);
       }
     }
@@ -2471,7 +2597,7 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
       c.accessories?.length ? `ACCESSORIES: ${c.accessories.join(', ')}` : '',
       c.marks?.length ? `MARKS: ${c.marks.join(', ')}` : '',
       c.props?.length ? `PROPS: ${c.props.join(', ')}` : '',
-      c.skills?.length ? `SKILLS: ${c.skills.slice(0, 6).map((s) => `${s.name}(${s.level})`).join(', ')}` : '',
+      c.skills?.length ? `SKILLS: ${c.skills.slice(0, 6).map((s) => `${s.name}(${s.mastery || s.level || 'Temel'})`).join(', ')}` : '',
     ].filter(Boolean).join(' | ');
     if (c.status === 'offscreen') offscreen.push(`${name} (last: ${c.last_loc || reg.loc || 'unknown'} | wear: ${wearStr})`);
     else present.push(`${name} [${tierBadge}BASE: ${c.base_tags || 'locked'} | WEAR: ${wearStr}${meta ? ` | ${meta}` : ''}]`);
@@ -2482,8 +2608,13 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
   const tension = normalizeActiveTension(reg?.active_tension);
 
   if (!reg?.lore_initialized && Object.keys(reg?.characters || {}).length === 0 && safeUser) {
+    const inferredPersonaGender = inferGenderTag(userPersona?.description || '', '');
     lines.push('[BAŞLANGIÇ KARAKTER & LORE KURALI]');
-    lines.push(`Aksi belirtilmedikçe ${safeUser} varsayılan olarak erkektir; fiziksel görünümünü ve kıyafetlerini evrene uygun biçimde somutlaştır.`);
+    lines.push(
+      inferredPersonaGender === '1girl' || inferredPersonaGender === '1boy'
+        ? `${safeUser} karakterinin cinsiyetini, fiziksel görünümünü ve kıyafetlerini persona ve evrene uygun biçimde somutlaştır.`
+        : `Aksi belirtilmedikçe ${safeUser} karakterinin fiziksel görünümünü, cinsiyetini ve kıyafetlerini persona ve evrene uygun biçimde somutlaştır.`
+    );
     lines.push('');
   }
   if (reg?.world?.lore) {
@@ -2493,10 +2624,11 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
     lines.push('');
   }
   if (reg?.loc || present.length || offscreen.length) {
+    const cappedOffscreen = offscreen.slice(-8);
     lines.push('[CURRENT STATE — TREAT AS ABSOLUTE TRUTH]');
     lines.push(`LOC: ${reg.loc || 'current scene'}`);
     lines.push(`PRESENT: ${present.length ? present.join(' ; ') : 'none'}`);
-    lines.push(`OFFSCREEN: ${offscreen.length ? offscreen.join(' ; ') : 'none'}`);
+    lines.push(`OFFSCREEN: ${cappedOffscreen.length ? cappedOffscreen.join(' ; ') : 'none'}`);
     lines.push('');
   }
 
@@ -2506,7 +2638,7 @@ function buildCurrentStateInjection(reg, userName = '', userPersona = null, opts
     lines.push('');
   } else if (ps.injuries.length > 0 || ps.condition || ps.skills.length > 0 || ps.power_basis) {
     const injDesc = ps.injuries.map((i) => `${i.part} (${i.severity}): ${i.effect}`).join(' ; ');
-    const skillDesc = ps.skills.length ? `Known skills: ${ps.skills.slice(0, 8).map((s) => `${s.name} (${s.level})`).join(', ')}` : '';
+    const skillDesc = ps.skills.length ? `Known skills: ${ps.skills.slice(0, 8).map((s) => `${s.name} (${s.mastery || s.level || 'Temel'})`).join(', ')}` : '';
     lines.push('[DIEGETIC PHYSICAL CONDITION & CAPABILITY — ADAPT IN PROSE, NEVER DISPLAY AS UI/STATUS TEXT]');
     lines.push(`${playerLabel} (Power Tier ${ps.power_tier}/5${ps.power_basis ? ` - ${ps.power_basis}` : ''}): ${[injDesc, ps.condition, skillDesc].filter(Boolean).join(' | ')}`);
     lines.push(`Weave ${playerLabel}'s real physical limits, stamina, and genuine training/skill level naturally into action and combat prose—NEVER invent instant mastery or print UI bars/numbers in chat.`);
@@ -2573,26 +2705,42 @@ function synthesizeUserCharacterIfNeeded(reg, delta, userName, userPersona, aiSt
     reg.characters[exKey].is_player = true;
     return;
   }
-  const mentioned = new RegExp(`\\b${safeUser.replace(/[-/\\^$*+?.()|[\]{}_]/g, '\\$&').replace(/_/g, '[\\s_]*')}\\b`, 'i').test(String(aiStory || ''));
-  if (!(delta?.is_world_setup || (reg.turn_count || 0) <= 1 || mentioned)) return;
+  const mentioned = buildUnicodeWordRe(escapeRegex(safeUser).replace(/_/g, '[\\s_]*'), 'iu').test(String(aiStory || ''));
+  const firstPersonIntro = /\b(?:i am|i'm|my character is)\b|(?<![\p{L}\p{N}_])(?:ben\s+(?:bir\s+)?|kendim)/iu.test(String(userMsg || ''));
+  if (!(delta?.is_world_setup || (reg.turn_count || 0) <= 1 || mentioned || firstPersonIntro)) return;
   const personaDesc = String(userPersona?.description || '').trim();
-  const explicitSelfFemale = /\b(?:i am|i'm|my character is)\s+(?:a\s+)?(?:woman|girl|female)\b|ben\s+(?:bir\s+)?(?:kad[ıi]n|k[ıi]z)[ıi]?m?\b/i.test(userMsg);
-  const isF = Boolean(
-    (personaDesc && /\b(woman|girl|female|1girl|kad[ıi]n|k[ıi]z)\b/i.test(personaDesc)) ||
+  const explicitSelfFemale = /\b(?:i am|i'm|my character is)\s+(?:an?\s+)?(?:[\w-]+\s+){0,2}(?:woman|girl|female)\b|ben\s+(?:bir\s+)?(?:[\p{L}-]+\s+){0,2}(?:kad[ıi]n|k[ıi]z)[ıi]?m?\b/iu.test(userMsg);
+  const explicitSelfMale = /\b(?:i am|i'm|my character is)\s+(?:an?\s+)?(?:[\w-]+\s+){0,2}(?:man|boy|male)\b|ben\s+(?:bir\s+)?(?:[\p{L}-]+\s+){0,2}(?:erkek|adam)[ıi]?m?\b/iu.test(userMsg);
+  const isF = !explicitSelfMale && Boolean(
+    inferGenderTag(personaDesc, '') === '1girl' ||
     explicitSelfFemale
   );
-  const wear = isF
-    ? ['fitted dark charcoal jacket', 'dark fitted trousers', 'dark leather ankle boots']
-    : ['fitted dark charcoal coat over black shirt', 'dark tailored trousers', 'worn dark leather boots'];
+  const worldJoined = `${reg?.world?.genre || ''} ${reg?.world?.lore || ''} ${reg?.loc || ''}`;
+  const isSciFiOrModern = /\b(?:sci-?fi|cyberpunk|space|futuristic|modern|contemporary|school|campus|office|hospital|city|noir)\b|bilimkurgu|siberpunk|uzay|modern|[şs]ehir|okul/i.test(worldJoined);
+  const wear = isSciFiOrModern
+    ? (isF
+      ? ['fitted dark jacket', 'fitted dark jeans', 'dark leather ankle boots']
+      : ['casual dark jacket over fitted shirt', 'dark fitted jeans', 'dark sneakers'])
+    : (isF
+      ? ['fitted dark traveler tunic', 'dark tailored trousers', 'dark leather ankle boots']
+      : ['dark weathered travel coat over fitted tunic', 'dark tailored trousers', 'worn dark leather boots']);
+  const hasPersonaHeight = /\b(?:[89]\d|1\d\d|2[0-6]\d)\s*(?:cm|santim)\b|\b[12][.,]\d{2}\s*(?:m\b|metre|meter|tall)|(?:\btall\b|\bpetite\b|\bshort\b|minyon|uzun\s+boylu|k[ıi]sa\s+boylu)/i.test(personaDesc);
+  const bodyDetailsDefault = hasPersonaHeight
+    ? (isF ? 'slender female build' : 'athletic male build')
+    : (isF ? 'slender 167cm female build' : 'tall 184cm athletic male build');
   const now = new Date().toISOString();
+  const psNow = normalizePlayerState(reg.player_state);
   reg.characters[safeUser] = normalizeCharRecord(
     {
       name: safeUser, species: 'human', gender_tag: isF ? '1girl' : '1boy', is_player: true,
-      power_tier: normalizePlayerState(reg.player_state).power_tier,
-      base_tags: userPersona?.description ? normTxt(String(userPersona.description).slice(0, 220)) : isF
+      power_tier: psNow.power_tier,
+      combat_role: psNow.combat_role,
+      power_basis: psNow.power_basis,
+      skills: psNow.skills,
+      base_tags: personaDesc ? normTxt(personaDesc.slice(0, 220)) : isF
         ? 'attractive young adult woman, shoulder-length dark brown hair, hazel eyes, natural fair olive skin'
         : 'handsome young adult man, short dark brown hair, sharp hazel eyes, strong jawline, natural fair olive skin',
-      body_sheet: { ...createEmptyBodySheet(isF ? 'slender 167cm female build' : 'tall 184cm athletic male build'), needs_regen: true },
+      body_sheet: { ...createEmptyBodySheet(bodyDetailsDefault), needs_regen: true },
       wardrobe: {
         outfit_1: {
           id: 'outfit_1', label: 'Başlangıç Takımı', pieces: wear, accessories: [], condition_tags: [],
@@ -2639,7 +2787,11 @@ function buildBodySheetPrompt(ch, cfg, existingRef = null, refSourceType = 'body
     `${style}.`,
     refClause,
     `${pose} Completely nude bare skin without censorship, standing in front of an empty plain solid light-grey studio wall with wide empty grey margins on both left and right sides, even soft studio lighting.`,
-    fantasy.hasDemiHuman ? `Clearly show ${fantasy.traitSummary}, while keeping a human face and human skin.` : '',
+    fantasy.hasDemiHuman
+      ? (fantasy.hasUnusualSkin
+        ? `Clearly show ${fantasy.traitSummary}, matching the character's distinct skin/material details.`
+        : `Clearly show ${fantasy.traitSummary}, while keeping a human face and human skin.`)
+      : '',
     marks.length ? `Visible permanent skin marks: ${marks.join(', ')}.` : '',
     'One single solitary figure only in a continuous unbroken frame from head to feet.',
     triggers ? `${triggers}.` : '',
@@ -2676,14 +2828,23 @@ function buildOutfitSheetPrompt(ch, outfit, cfg, anchorRef = null, sourceType = 
   if (cov.isTopless && cov.hasLower) {
     const cleanPieces = (outfit.pieces || []).map(normTxt).filter(Boolean);
     const lowerOnly = cleanPieces.filter((p) => !UPPER_FULL_RE.test(p) && !BRA_RE.test(p));
-    const lowerJoined = (lowerOnly.length ? lowerOnly : cleanPieces).join(', ') || pieces;
-    wearingClause = cov.isFemale
-      ? `completely topless with bare uncovered chest and bare breasts (wearing NO shirt, NO tunic, NO blouse, NO bra, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`
-      : `shirtless with bare uncovered chest and torso (wearing NO shirt, NO tunic, NO jacket, NO armor, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`;
-    sheetNeg = 'shirt, tunic, blouse, jacket, bra, top garment, dress, covered chest, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
+    const lowerJoined = lowerOnly.join(', ');
+    if (lowerJoined) {
+      wearingClause = cov.isFemale
+        ? `completely topless with bare uncovered chest and bare breasts (wearing NO shirt, NO tunic, NO blouse, NO bra, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`
+        : `shirtless with bare uncovered chest and torso (wearing NO shirt, NO tunic, NO jacket, NO armor, NO top garment), upper torso is bare, while the lower body remains fully dressed in ${lowerJoined} (keep pants/trousers/skirt intact on legs)`;
+    } else {
+      wearingClause = cov.isFemale
+        ? `completely topless with bare uncovered chest and bare breasts (upper garment pulled down/open around waist), upper torso completely bare while lower hips and legs remain covered`
+        : `shirtless with bare uncovered chest and torso (upper garment pulled down around waist), upper torso completely bare while lower hips and legs remain covered`;
+    }
+    sheetNeg = 'shirt, tunic, blouse, jacket, bra, top garment, covered chest, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
     safetyTag = cov.isFemale ? 'explicit' : 'sensitive';
   } else if (cov.isBottomless && cov.hasUpper) {
-    wearingClause = `wearing ONLY ${pieces} on the upper body, completely bare and unclothed from the waist down with bare hips and bare legs (wearing NO pants, NO trousers, NO skirt, NO underwear, NO panties)`;
+    const cleanPieces = (outfit.pieces || []).map(normTxt).filter(Boolean);
+    const upperOnly = cleanPieces.filter((p) => !LOWER_FULL_RE.test(p) && !PANTIES_RE.test(p) && !FOOTWEAR_RE.test(p) && !/\b(socks?|stockings?|tights?|pantyhose)\b/i.test(p));
+    const upperJoined = (upperOnly.length ? upperOnly : cleanPieces).join(', ') || pieces;
+    wearingClause = `wearing ONLY ${upperJoined} on the upper body, completely bare and unclothed from the waist down with bare hips and bare legs (wearing NO pants, NO trousers, NO skirt, NO underwear, NO panties)`;
     sheetNeg = 'pants, trousers, jeans, skirt, shorts, panties, underwear, leggings, multiple people, two people, three people, lineup, before and after, comparison, turnaround, collage, split screen, floating headshot, changed face';
     safetyTag = 'explicit';
   } else if (cov.isAccessoriesOnly) {
@@ -2736,7 +2897,7 @@ function resolveSceneActiveChars(scene, reg, max = 4) {
   // Keep all PRESENT room companions visible in the scene (up to max)
   for (const k of Object.keys(chars)) {
     if (out.length >= max) break;
-    if (chars[k]?.status === 'present') add(k, false);
+    if (chars[k]?.status === 'present' && chars[k]?.alive !== false) add(k, false);
   }
   if (!out.length) {
     for (const n of scene?.characters || []) add(n, true);
@@ -2781,7 +2942,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     if (p?.name) placeMap.set((findCanonicalCharKey(reg.characters, p.name) || p.name).toLowerCase(), p);
   }
 
-  const NON_UPRIGHT_POSTURE_RE = /\b(ly(?:ing|es)|laid|prone|supine|flat\s+on|on\s+the\s+(?:floor|ground)|corpse|dead|lifeless|unconscious|fallen|collapsed|kneel(?:ing|s)|crouch(?:ing|es)|sit(?:ting|s)|seated|slumped)\b/i;
+  const NON_UPRIGHT_POSTURE_RE = /\b(ly(?:ing|es)|laid|prone|supine|flat\s+on|on\s+the\s+(?:floor|ground)|corpse|dead|lifeless|unconscious|fallen|collapsed|kneel(?:ing|s)|crouch(?:ing|es)|sit(?:ting|s)|seated|slumped|carried|in\s+arms|on\s+(?:his|her|their)\s+lap|piggyback|straddling)\b/i;
   const LYING_OR_DEAD_POSTURE_RE = /\b(ly(?:ing|es)|laid|prone|supine|flat\s+on|on\s+the\s+(?:floor|ground)|corpse|dead|lifeless|unconscious|fallen|collapsed)\b/i;
   const postureStateByName = new Map();
   let lyingOrDeadCount = 0;
@@ -2813,14 +2974,29 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
       : (scene.shot_type || 'medium');
   const dims = getKrea2Dimensions(cfg.aspectMode, effectiveShotType, activeNames.length, false);
 
+  const AMBIGUOUS_ENGLISH_WORD_NAMES = new Set(['ash', 'will', 'mark', 'blade', 'rose', 'light', 'cat', 'may', 'grace', 'dawn', 'raven', 'ruby', 'amber', 'jade', 'iris', 'stone', 'thorn', 'hunter', 'chase', 'grant', 'cole', 'reed', 'sage']);
   const sortedSlotEntries = [...slotEntries].sort((a, b) => b.name.length - a.name.length);
   const replaceNamesWithSlots = (text) => {
     let out = String(text || '');
     if (!out) return out;
     for (const { name, slot } of sortedSlotEntries) {
-      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`\\b${escaped}(?='s\\b|’s\\b|\\b)`, 'gi');
-      out = out.replace(re, slot);
+      const displayName = name.replace(/_/g, ' ');
+      const escFull = escapeRegex(displayName);
+      const isAmbiguous = AMBIGUOUS_ENGLISH_WORD_NAMES.has(displayName.toLowerCase());
+      const flags = isAmbiguous ? 'gu' : 'giu';
+      const reFull = buildUnicodeWordRe(`${escFull}(?=['’]s\\b|(?![\\p{L}\\p{N}_]))`, flags);
+      out = out.replace(reFull, slot);
+      // Also match first token of multi-word names if not honorific and unique in activeNames
+      const parts = displayName.split(/\s+/).filter(Boolean);
+      if (parts.length > 1 && parts[0].length >= 3 && !HONORIFIC_PREFIX_RE.test(parts[0])) {
+        const fwLow = parts[0].toLowerCase();
+        const clash = activeNames.filter((n) => (n.replace(/_/g, ' ').split(/\s+/)[0] || '').toLowerCase() === fwLow).length > 1;
+        if (!clash) {
+          const fwFlags = AMBIGUOUS_ENGLISH_WORD_NAMES.has(fwLow) ? 'gu' : 'giu';
+          const reFirst = buildUnicodeWordRe(`${escapeRegex(parts[0])}(?=['’]s\\b|(?![\\p{L}\\p{N}_]))`, fwFlags);
+          out = out.replace(reFirst, slot);
+        }
+      }
     }
     if (lyingOrDeadCount === 1 && singleLyingSlot) {
       if (/^(?:man|male|1boy)$/i.test(singleLyingGender)) {
@@ -2851,6 +3027,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   const heights = [];
   let anyNude = false;
   let anyExplicitPartial = false;
+  let anySensitivePartial = false;
   let allNude = activeNames.length > 0;
   for (const name of activeNames) {
     const c = reg.characters[name];
@@ -2860,7 +3037,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     const hp = getHeightProfile(c);
     const pState = postureStateByName.get(name.toLowerCase()) || { isNonUpright: false, isLyingOrDead: false };
     if (!pState.isNonUpright) {
-      heights.push({ label: slot || name, cm: hp.cm });
+      heights.push({ label: slot || name.replace(/_/g, ' '), cm: hp.cm });
     }
     const hair = extractHairPhrase(c.base_tags);
     const idAnchors = extractIdentityAnchorTags(c.base_tags, fantasy);
@@ -2878,21 +3055,37 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
       const pList = activePieces.join(', ');
       if (cov.isTopless && cov.hasLower) {
         if (cov.isFemale) anyExplicitPartial = true;
+        else anySensitivePartial = true;
         const lowerOnly = activePieces.filter((p) => !UPPER_FULL_RE.test(p) && !BRA_RE.test(p));
-        const lowerJoined = (lowerOnly.length ? lowerOnly : activePieces).join(', ') || pList;
-        outfit = cov.isFemale
-          ? `topless with bare uncovered chest and bare breasts (wearing no shirt, no tunic, no bra, no top garment), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`
-          : `shirtless with bare uncovered chest and torso (wearing no shirt, no tunic, no jacket, no armor), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`;
+        const lowerJoined = lowerOnly.join(', ');
+        if (lowerJoined) {
+          outfit = cov.isFemale
+            ? `topless with bare uncovered chest and bare breasts (wearing no shirt, no tunic, no bra, no top garment), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`
+            : `shirtless with bare uncovered chest and torso (wearing no shirt, no tunic, no jacket, no armor), upper torso is bare while lower body remains dressed in ${lowerJoined}${condSuffix}`;
+        } else {
+          outfit = cov.isFemale
+            ? `topless with bare uncovered chest and bare breasts (upper garment pulled down/open around waist), upper torso bare while lower hips and legs remain covered${condSuffix}`
+            : `shirtless with bare uncovered chest and torso (upper garment pulled down around waist), upper torso bare while lower hips and legs remain covered${condSuffix}`;
+        }
       } else if (cov.isBottomless && cov.hasUpper) {
         anyExplicitPartial = true;
-        outfit = `wearing only ${pList} on the upper body, completely bare and unclothed from the waist down (wearing no pants, no skirt, no underwear)${condSuffix}`;
+        const upperOnly = activePieces.filter((p) => !LOWER_FULL_RE.test(p) && !PANTIES_RE.test(p) && !FOOTWEAR_RE.test(p) && !/\b(socks?|stockings?|tights?|pantyhose)\b/i.test(p));
+        const upperJoined = (upperOnly.length ? upperOnly : activePieces).join(', ') || pList;
+        outfit = `wearing only ${upperJoined} on the upper body, completely bare and unclothed from the waist down (wearing no pants, no skirt, no underwear)${condSuffix}`;
       } else if (cov.isAccessoriesOnly) {
         anyExplicitPartial = true;
         outfit = `completely naked bare body wearing only ${pList}${condSuffix}`;
+      } else if (cov.isSensitiveOnly) {
+        anySensitivePartial = true;
+        outfit = `wearing only ${pList} with exposed bare skin (no outer shirt, jacket, pants, or skirt)${condSuffix}`;
       } else {
         outfit = `fully clothed in ${pList}${condSuffix}`;
       }
     }
+    const extraAcc = !c.is_nude && c.accessories?.length
+      ? c.accessories.filter((a) => a && !activePieces.some((p) => p.toLowerCase().includes(a.toLowerCase())))
+      : [];
+    const accSegment = extraAcc.length ? `wearing ${extraAcc.join(', ')}` : '';
     const pl = placeMap.get(name.toLowerCase());
     const anchorParts = [fantasy.demiNoun, hp.shortLabel, idAnchors || hair, fantasy.traitSummary];
     if (!slot && !idAnchors && c.base_tags) anchorParts.push(c.base_tags);
@@ -2900,7 +3093,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     const head = slot ? `${slot} (${anchor})` : `a ${anchor}`;
     const posNote = replaceNamesWithSlots(normTxt(pl?.position_and_posture) || (activeNames.length >= 2 ? 'present in the same room' : ''));
     const gazeNote = replaceNamesWithSlots(normTxt(pl?.expression_and_gaze));
-    const segs = [head, outfit, c.props?.length ? `holding ${c.props.join(', ')}` : '', posNote, gazeNote].filter(Boolean).join(', ');
+    const segs = [head, outfit, accSegment, c.props?.length ? `holding ${c.props.join(', ')}` : '', posNote, gazeNote].filter(Boolean).join(', ');
     charLines.push(activeNames.length >= 2 ? `[${stripPunct(segs)}.]` : `${stripPunct(segs)}.`);
   }
 
@@ -2919,12 +3112,16 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   let rawSafety = scene.safety || 'safe';
   if (anyNude || anyExplicitPartial || EXPLICIT_SEXUAL_CUE_RE.test(sceneCueText)) {
     if (rawSafety === 'safe' || rawSafety === 'sensitive' || rawSafety === 'nsfw') rawSafety = 'explicit';
-  } else if (SEXUAL_INTIMATE_RE.test(sceneCueText)) {
+  } else if (anySensitivePartial || SEXUAL_INTIMATE_RE.test(sceneCueText)) {
     if (rawSafety === 'safe' || rawSafety === 'sensitive') rawSafety = 'nsfw';
   }
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
   const triggers = collectLoraTriggers(cfg, 'scene', safetyTag || 'safe', false);
-  const activeNamePatterns = activeNames.map((n) => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+  const activeNamePatterns = activeNames.map((n) => {
+    const pat = escapeRegex(n.replace(/_/g, ' ')).replace(/\s+/g, '[\\s_]+');
+    const isAmb = AMBIGUOUS_ENGLISH_WORD_NAMES.has(n.replace(/_/g, ' ').toLowerCase());
+    return buildUnicodeWordRe(pat, isAmb ? 'u' : 'iu');
+  });
   const extras = (scene.extras || [])
     .filter((e) => {
       const p = String(e?.prompt || '').trim();
@@ -2940,8 +3137,9 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     orderedRefs.length >= 2
       ? `Each referenced person (${orderedRefs.map((_, i) => `character${i + 1}`).join(', ')}) appears strictly once in the scene with zero duplicate or extra copies.`
       : '';
-  const contactTextCheck = `${scene.spatial_layout || ''} ${scene.action_expression || ''} ${(scene.character_placements || []).map((p) => p?.position_and_posture || '').join(' ')}`;
-  const hasRealContactCue = /\b(kiss|hug|embrac|lap|carry|carrying|lift|hold|holding|grab|slap|strike|pin|pinned|press|pressed|straddl|cuddle|arm\s+around|hand\s+on|hands\s+on|touch|clasp|grappl|tackle|mount|ride|sitting\s+on\s+(?:his|her|their))\b/i.test(contactTextCheck);
+  const contactTextCheck = `${scene.spatial_layout || ''} ${scene.action_expression || ''} ${(scene.character_placements || []).map((p) => p?.position_and_posture || '').join(' ')}`
+    .replace(/\bholding\s+(?:a|an|the|my|his|her|their)?\s*(?:sword|blade|dagger|knife|gun|pistol|rifle|wand|staff|shield|cup|glass|mug|bag|pack|book|map|torch|lantern|weapon)\b/gi, '');
+  const hasRealContactCue = /\b(kiss|hug|embrac|lap|carry|carrying|lift|hold|holding|grab|slap|punch|kick|shove|push|strike|bite|lick|pin|pinned|press|pressed|straddl|cuddle|arm\s+around|hand\s+on|hands\s+on|leaning\s+against|touch|clasp|grappl|tackle|mount|ride|intercourse|sex|sitting\s+on\s+(?:his|her|their))\b/i.test(contactTextCheck);
   const contactLock =
     scene.interaction_mode === 'unified_contact' && activeNames.length >= 2 && hasRealContactCue
       ? 'Physical contact and carrying geometry between the characters must be anatomically connected and clearly rendered as one unified group action.'
@@ -3014,15 +3212,16 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     const refLora = caps.resolvedRefLoraName || cfg.refLoraName;
     const strength = clampNum(cfg.refLoraTextFusion, 0, 2, 1.0);
     const ditStrength = clampNum(cfg.refLoraDitBody, 0, 2, strength);
-    if (caps.hasLoraLoaderModelOnly !== false) {
-      wf['4'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: refLora, strength_model: strength } };
-      mLink = ['4', 0];
-    } else if (caps.hasKrea2RefLoraLoader) {
+    const useSplitRefLora = caps.hasKrea2RefLoraLoader && (caps.hasLoraLoaderModelOnly === false || Math.abs(ditStrength - strength) > 0.01);
+    if (useSplitRefLora) {
       const inputs = { model: mLink, lora_name: refLora, strength_text_fusion: strength, strength_dit_body: ditStrength };
       if (caps.krea2RefLoraHasClip) inputs.clip = cLink;
       wf['4'] = { class_type: 'Krea2ReferenceLoraLoader', inputs };
       mLink = ['4', 0];
       if (caps.krea2RefLoraHasClip) cLink = ['4', 1];
+    } else if (caps.hasLoraLoaderModelOnly !== false) {
+      wf['4'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: mLink, lora_name: refLora, strength_model: strength } };
+      mLink = ['4', 0];
     }
   }
 
@@ -3124,10 +3323,13 @@ function buildWorkflow(compiled, cfg, seed, stepsOverride, caps = {}) {
     ? { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['5', 0] } }
     : { class_type: 'CLIPTextEncode', inputs: { clip: cLink, text: cfgScale <= 1.05 ? '' : compiled.negativePrompt || DEFAULT_NEGATIVE_PROMPT } };
 
+  const resolvedSeed = (seed !== undefined && seed !== null && seed !== '' && Number.isFinite(Number(seed)) && Number(seed) >= 0)
+    ? Math.floor(Number(seed))
+    : Math.floor(Math.random() * 1e14);
   wf['7'] = { class_type: caps.hasEmptySd3Latent !== false ? 'EmptySD3LatentImage' : 'EmptyLatentImage', inputs: { width: compiled.width, height: compiled.height, batch_size: 1 } };
   wf['8'] = {
     class_type: 'KSampler',
-    inputs: { model: mLink, positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: Number(seed) || Math.floor(Math.random() * 1e14), steps, cfg: cfgScale, sampler_name: cfg.samplerName || 'euler', scheduler: cfg.scheduler || 'simple', denoise: 1.0 },
+    inputs: { model: mLink, positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: resolvedSeed, steps, cfg: cfgScale, sampler_name: cfg.samplerName || 'euler', scheduler: cfg.scheduler || 'simple', denoise: 1.0 },
   };
   wf['9'] = { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['3', 0] } };
   const savePrefix = compiled.isBodySheet ? 'WebtoonRPG_Krea2_Body' : compiled.isOutfitSheet ? 'WebtoonRPG_Krea2_Outfit' : 'WebtoonRPG_Krea2_Scene';
@@ -3157,9 +3359,9 @@ const SCENE_VISUAL_SCHEMA = {
     interaction_mode: { type: 'string', enum: ['separate', 'unified_contact'] },
     gaze_direction: { type: 'string' },
     safety: { type: 'string', enum: ['safe', 'sensitive', 'nsfw', 'explicit'] },
-    characters: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 4 },
+    characters: { type: 'array', items: { type: 'string' }, minItems: 0, maxItems: 4 },
     character_placements: {
-      type: 'array', minItems: 1, maxItems: 4,
+      type: 'array', minItems: 0, maxItems: 4,
       items: {
         type: 'object', additionalProperties: false,
         required: ['name', 'position_and_posture', 'expression_and_gaze'],
@@ -3270,7 +3472,7 @@ const PASS2_SCHEMA = {
     is_world_setup: { type: 'boolean' }, world_lore_summary: { type: 'string' }, loc: { type: 'string' },
     location_changed: { type: 'boolean' }, visual_change: { type: 'boolean' }, skip_reason: { type: 'string' }, pose: { type: 'string' },
     present_characters: {
-      type: 'array', minItems: 1, maxItems: 4,
+      type: 'array', minItems: 0, maxItems: 6,
       items: {
         type: 'object', additionalProperties: false,
         required: ['name', 'gender_tag', 'species', 'base_tags', 'body_details', 'outfit_action', 'outfit_label', 'wear_set', 'wear_add', 'wear_remove', 'accessories_add', 'accessories_remove', 'outfit_condition_add', 'outfit_condition_remove', 'body_marks_add', 'body_marks_remove', 'props_add', 'props_remove', 'form_revealed', 'posture'],
@@ -4015,7 +4217,10 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
     return { trigger: true, reason: 'severe_injury_physical_strain' };
   }
   const ledger = normalizeSocialLedger(reg?.social_ledger);
-  const presentNpcs = Object.values(reg?.characters || {}).filter((c) => c && c.status !== 'offscreen' && !c.is_player);
+  const presentNpcs = Object.values(reg?.characters || {}).filter((c) => c && c.status !== 'offscreen' && !c.is_player && c.alive !== false);
+  if (!presentNpcs.length && tension.stage < 1 && !TRAINING_SKILL_RE.test(msg)) {
+    return { trigger: false, reason: 'no_alive_npc_present' };
+  }
   if (BOUNDARY_TOUCH_RE.test(msg)) {
     const isMutualRomance = presentNpcs.some((c) => ledger.npc_attitudes[c.name]?.stance === 'romantic');
     if (!isMutualRomance) {
@@ -4035,7 +4240,7 @@ function shouldTriggerHybridReferee(reg, userMessage = '', cfg = {}) {
 const POINT_BLANK_LETHAL_RE = /(?:\b(?:blade|sword|dagger|knife|gun|pistol|rifle|spear|axe|weapon)\s+(?:at|to|against|pressed\s+to|pointed\s+at|aimed\s+at)\s+(?:her|his|their|your)\s+(?:throat|neck|head|chest|heart|temple)|point[\s-]*blank|slit\s+(?:your|her|his)\s+throat|kill\s+you\s+right\s+now|cut\s+(?:your|her|his)\s+throat)\b|(?:b[ıi][çc]a[ğg][ıi]|k[ıi]l[ıi]c[ıi]|han[çc]eri|silah[ıi]|namluyu|m[ıi]zra[ğg][ıi])\s*(?:bo[ğg]az[ıi]na|boy(?:nuna|una)|kafas[ıi]na|[şs]aka[ğg][ıi]na|kalbine|g[öo][ğg]s[üu]ne)\s*(?:daya|bast[ıi]r|do[ğg]rult|tut)|bo[ğg]az[ıi]n[ıi]\s*kes(?:erim|ece[ğg]im)|[şs]imdi\s*[öo]ld[üu]r(?:[üu]r[üu]m|ece[ğg]im)/i;
 const FLEE_ESCAPE_RE = /\b(flee|escape|run\s+away|bolt|retreat|back\s+away)\b|ka[çc](?:[ıi]p|t[ıi]|ıyorum|maya)?|geri\s+[çc]ekil|uzakla[şs]/i;
 
-const FIREARM_ERA_RE = /\b(gun|pistol|revolver|rifle|shotgun|smg|firearm|handgun|blaster|laser|plasma\s*(?:gun|rifle|pistol)|sci-?fi|cyberpunk|modern|western|noir|mafia|cartel|police|cop|detective|swat|bullet|ammo)\b|tabanca|t[üu]fek|ate[şs]li\s+silah|mermi|kur[şs]un|tetik|lazer\s+silah|modern|siberpunk/i;
+const FIREARM_ERA_RE = /\b(gun|pistol|revolver|rifle|shotgun|smg|firearm|handgun|blaster|laser|plasma\s*(?:gun|rifle|pistol)|railgun|sci-?fi|scifi|cyberpunk|cybernetic|spaceship|starship|mech|mecha|exosuit|modern|western|noir|mafia|cartel|police|cop|detective|swat|bullet|ammo)\b|tabanca|t[üu]fek|ate[şs]li\s+silah|mermi|kur[şs]un|tetik|lazer\s+silah|modern|siberpunk|bilimkurgu|uzay/i;
 const FANTASY_ERA_RE = /\b(sword|greatsword|katana|blade|dagger|knives|spear|halberd|bow|crossbow|axe|mace|staff|wand|magic|spell|arcane|mana|mage|wizard|sorcerer|knight|paladin|armor|armour|chestplate|cuirass|dungeon|tavern|castle|fortress|kingdom|medieval|fantasy|demi-?human)\b|k[ıi]l[ıi][çc]|han[çc]er|b[ıi][çc]ak|m[ıi]zrak|yay|arbalet|balta|asa|b[üu]y[üu]|sihir|mana|[şs]övalye|z[ıi]rh|zindan|han|kale|krall[ıi]k|orta[çc]a[ğg]|fantezi/i;
 
 function inferCharacterAndWorldWeaponContext(reg, targetChar = null, cardSnippet = '', storyContext = '') {
@@ -4064,7 +4269,7 @@ function inferCharacterAndWorldWeaponContext(reg, targetChar = null, cardSnippet
   const charHasFantasy = FANTASY_ERA_RE.test(charText);
   const worldHasFantasy = FANTASY_ERA_RE.test(worldText);
 
-  const eraAllowsFirearms = charHasFirearm || (worldHasFirearm && !charHasFantasy);
+  const eraAllowsFirearms = charHasFirearm || worldHasFirearm;
   let weaponLabel = '';
   if (props.length > 0) {
     weaponLabel = props[0];
@@ -4100,20 +4305,19 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
     : '';
 
   const presentNpcs = Object.values(reg?.characters || {})
-    .filter((c) => c && c.status !== 'offscreen' && !c.is_player && !isPlaceholderPersonaName(c.name));
+    .filter((c) => c && c.status !== 'offscreen' && !c.is_player && c.alive !== false && !isPlaceholderPersonaName(c.name));
 
   // Resolve target NPC: name mentioned in userMessage -> active tension opponent -> characterCard -> highest-tier present NPC
-  const msgLower = userMessage.toLowerCase();
   let targetChar = presentNpcs.find((c) => {
-    const fw = String(c.name || '').replace(/[_-]+/g, ' ').trim().split(/\s+/)[0]?.toLowerCase() || '';
-    return fw.length >= 2 && msgLower.includes(fw);
+    const matcher = buildCharNameMatcher(c.name);
+    return matcher ? matcher.test(userMessage) : false;
   }) || null;
   if (!targetChar && tension.opponent_name) {
     const key = findCanonicalCharKey(reg?.characters || {}, tension.opponent_name);
-    if (key && reg?.characters?.[key] && !reg.characters[key].is_player) targetChar = reg.characters[key];
+    if (key && reg?.characters?.[key] && !reg.characters[key].is_player && reg.characters[key].alive !== false) targetChar = reg.characters[key];
   }
   if (!targetChar && presentNpcs.length > 0) {
-    targetChar = presentNpcs.slice().sort((a, bChar) => (bChar.power_tier || 2) - (a.power_tier || 2))[0];
+    targetChar = presentNpcs.slice().sort((a, b) => (b.power_tier || 2) - (a.power_tier || 2))[0];
   }
 
   const fallbackOppName = normTxt(
@@ -4140,8 +4344,9 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const stance = (attKey && ledger.npc_attitudes[attKey]?.stance) || 'wary';
   const turnNum = (reg?.turn_count || 0) + 1;
 
-  // 1) Training / Skill Learning (Anti-Cheese Rule)
-  if (TRAINING_SKILL_RE.test(userMessage) && !THREAT_COMBAT_RE.test(userMessage) && !COERCION_DOMINATION_RE.test(userMessage) && !BOUNDARY_TOUCH_RE.test(userMessage) && tension.stage < 2) {
+  // 1) Training / Skill Learning (Anti-Cheese Rule) — allow practice combat verbs like parry/block/dodge during explicit sparring
+  const hasLethalCombatIntent = /\b(kill|murder|slit\s+throat|shoot\s+to\s+kill|assassinate)\b|[öo]ld[üu]r|bo[ğg]az[ıi]n[ıi]\s*kes|suikast/i.test(userMessage);
+  if (TRAINING_SKILL_RE.test(userMessage) && !hasLethalCombatIntent && !COERCION_DOMINATION_RE.test(userMessage) && !BOUNDARY_TOUCH_RE.test(userMessage) && tension.stage < 2) {
     const isCheese = INSTANT_TRAINING_CHEESE_RE.test(userMessage);
     return {
       turn: turnNum,
@@ -4170,10 +4375,12 @@ async function runHybridThreatReferee(cfg, reg, opts = {}) {
   const isInsultOrDefiance = INSULT_PROVOKE_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
   const isImperativeDemand = IMPERATIVE_CONFRONTATION_RE.test(userMessage) && stance !== 'romantic' && stance !== 'friendly';
   const weaponCtx = inferCharacterAndWorldWeaponContext(reg, targetChar, cardSnippet, opts.recentMessages?.map((m) => m?.mes || '').join(' ') || '');
-  const oppArmedOrStrong = oppTier >= ps.power_tier || (oppTier >= 3 && (oppRole !== 'civilian' || Boolean(tension.threat_weapon_or_means)));
+  const oppHasExplicitWeapon = weaponCtx.props.length > 0 || FIREARM_ERA_RE.test(weaponCtx.weaponLabel);
+  const superhumanPlayerGap = ps.power_tier >= oppTier + 2 && !FIREARM_ERA_RE.test(weaponCtx.weaponLabel) && !FIREARM_ERA_RE.test(tension.threat_weapon_or_means || '');
+  const oppArmedOrStrong = (oppTier >= ps.power_tier || (oppTier >= 3 && oppRole !== 'civilian') || Boolean(tension.threat_weapon_or_means) || oppHasExplicitWeapon) && !superhumanPlayerGap;
   const weaponLabel = (tension.threat_weapon_or_means && (weaponCtx.eraAllowsFirearms || !FIREARM_ERA_RE.test(tension.threat_weapon_or_means)))
     ? tension.threat_weapon_or_means
-    : (oppRole !== 'civilian' || oppTier >= 3 ? weaponCtx.weaponLabel : 'fiziksel direniş');
+    : ((oppRole !== 'civilian' || oppTier >= 3 || oppHasExplicitWeapon) ? weaponCtx.weaponLabel : 'fiziksel direniş');
   const eraGuardNote = weaponCtx.eraAllowsFirearms
     ? ''
     : ' (ÇAĞ KİLİDİ: Evren ateşli silah çağı değildir; ASLA tabanca/tüfek/mermi/tetik uydurma, yalnızca kılıç/hançer/büyü/fiziksel darbe kullan!)';
@@ -4759,13 +4966,14 @@ async function unloadLmStudioModels(cfg, opts = {}) {
     const targets = await collectLmStudioLoadedModels(cfg);
     if (targets.length > 0) {
       hadLoadedModels = true;
-      // Remember the active LLM so we can cleanly reload it onto 100% GPU VRAM after ComfyUI finishes
-      const nonVlm = targets.find((t) => !/vl|vision|llava|pixtral|qwen.*vl/i.test(t.key || t.id)) || targets[0];
-      if (nonVlm) {
+      // Remember the active LLM (never overwrite a saved non-VLM LLM with a QC VLM!)
+      const nonVlm = targets.find((t) => !/vl|vision|llava|pixtral|qwen.*vl/i.test(t.key || t.id));
+      const candidate = nonVlm || (!lastUnloadedLmModel?.key ? targets[0] : null);
+      if (candidate) {
         lastUnloadedLmModel = {
-          key: nonVlm.key || nonVlm.id,
-          id: nonVlm.id,
-          contextLength: nonVlm.contextLength || 0,
+          key: candidate.key || candidate.id,
+          id: candidate.id,
+          contextLength: candidate.contextLength || 0,
           capturedAt: Date.now(),
         };
       }
@@ -5108,6 +5316,25 @@ async function detectComfyCapabilities(cfg, opts = {}) {
   } catch { return base; }
 }
 
+function isValidImageAssetFile(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size < 64) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const hdr = Buffer.alloc(12);
+    const bytes = fs.readSync(fd, hdr, 0, 12, 0);
+    fs.closeSync(fd);
+    if (bytes < 12) return false;
+    const isPng = hdr[0] === 0x89 && hdr[1] === 0x50 && hdr[2] === 0x4e && hdr[3] === 0x47;
+    const isJpg = hdr[0] === 0xff && hdr[1] === 0xd8 && hdr[2] === 0xff;
+    const isWebp = hdr.slice(0, 4).toString('ascii') === 'RIFF' && hdr.slice(8, 12).toString('ascii') === 'WEBP';
+    return isPng || isJpg || isWebp;
+  } catch {
+    return false;
+  }
+}
+
 async function uploadBufferToComfy(cfg, buf, filename, statsTracker = null) {
   const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
   const cacheKey = `${cfg.comfyUrl}::${filename}`;
@@ -5251,6 +5478,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
   const safeChat = slugifyId(chatId || 'default', 'default');
   const uploaded = [];
   const supportsRef = Boolean(caps.hasKrea2RefEncoder || caps.hasAltKrea2Encoder);
+  if (!supportsRef) return uploaded;
   const stats = opts.statsTracker || { assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0 };
 
   for (const rawName of targetNames) {
@@ -5261,7 +5489,7 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     const charSeed = (Number.isFinite(reg.visual_seed) ? reg.visual_seed : 42000) + Array.from(safeChar).reduce((a, ch) => ((a * 33) + ch.charCodeAt(0)) & 0x7fff, 17) * 97;
 
     let bodyPath = c.body_sheet?.image_file ? path.join(REFS_DIR, path.basename(c.body_sheet.image_file)) : '';
-    let hasBody = Boolean(bodyPath && fs.existsSync(bodyPath));
+    let hasBody = isValidImageAssetFile(bodyPath);
     const hasActiveOutfitSlot = Boolean(!c.is_nude && c.species !== 'other' && c.active_outfit_id && c.wardrobe?.[c.active_outfit_id]);
     const activeOutfitObj = hasActiveOutfitSlot ? c.wardrobe[c.active_outfit_id] : null;
     const activeCov = activeOutfitObj
@@ -5285,40 +5513,44 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     );
 
     if (needsBodyNow && (!hasBody || c.body_sheet.needs_regen)) {
-      updateJobStatus('assets', `${c.name} Krea 2 vücut referansı üretiliyor...`, uploaded.length + 1, targetNames.length);
-      let prevRef = null;
-      const prevRefSourceType = 'body_ref';
-      let prevRefFilename = '';
-      if (supportsRef && hasBody && !c.body_sheet.skip_prev_ref) {
-        prevRefFilename = path.basename(bodyPath);
-        prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), prevRefFilename, stats);
+      try {
+        updateJobStatus('assets', `${c.name} Krea 2 vücut referansı üretiliyor...`, uploaded.length + 1, targetNames.length);
+        let prevRef = null;
+        const prevRefSourceType = 'body_ref';
+        let prevRefFilename = '';
+        if (hasBody && !c.body_sheet.skip_prev_ref) {
+          prevRefFilename = path.basename(bodyPath);
+          prevRef = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), prevRefFilename, stats);
+        }
+        const nextVer = (c.body_sheet.version || 0) + 1;
+        const seed = charSeed + (nextVer - 1) * 31;
+        const spec = buildBodySheetPrompt(c, cfg, prevRef, prevRefSourceType);
+        const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
+        const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        const bodyFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
+        const fn = `${safeChat}_${safeChar}_body_v${nextVer}.${bodyFmt.ext}`;
+        stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
+        fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
+        const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
+        recordDebugGenerationTrace({
+          traceGroupId: `grp_${Date.now()}_body_${safeChar}`, kind: 'body_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
+          characterName: c.name, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
+          width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: prevRefSourceType, filename: prevRefFilename }] : [],
+          finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
+        }, exec.buffer);
+        c.body_sheet.image_file = fn; c.body_sheet.version = nextVer; c.body_sheet.needs_regen = false; c.body_sheet.skip_prev_ref = false; c.ref_image = fn;
+        saveChatState(chatId, reg);
+        bodyPath = path.join(REFS_DIR, fn); hasBody = isValidImageAssetFile(bodyPath);
+      } catch (err) {
+        console.warn(`[Sidecar] body_sheet fallback for ${c.name}: ${err?.message || err}`);
       }
-      const nextVer = (c.body_sheet.version || 0) + 1;
-      const seed = charSeed + (nextVer - 1) * 31;
-      const spec = buildBodySheetPrompt(c, cfg, prevRef, prevRefSourceType);
-      const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
-      const exec = await executeComfyWorkflowWithMeta(cfg, graph);
-      const bodyFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
-      const fn = `${safeChat}_${safeChar}_body_v${nextVer}.${bodyFmt.ext}`;
-      stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
-      fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
-      const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
-      recordDebugGenerationTrace({
-        traceGroupId: `grp_${Date.now()}_body_${safeChar}`, kind: 'body_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
-        characterName: c.name, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
-        width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: prevRef ? [{ slot: 'character1', characterName: c.name, sourceType: prevRefSourceType, filename: prevRefFilename }] : [],
-        finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
-      }, exec.buffer);
-      c.body_sheet.image_file = fn; c.body_sheet.version = nextVer; c.body_sheet.needs_regen = false; c.body_sheet.skip_prev_ref = false; c.ref_image = fn;
-      saveChatState(chatId, reg);
-      bodyPath = path.join(REFS_DIR, fn); hasBody = true;
     }
 
     const bodyFile = c.body_sheet.image_file ? path.basename(c.body_sheet.image_file) : null;
     let comfyBody = null;
     const ensureComfyBodyUploaded = async () => {
       if (comfyBody) return comfyBody;
-      if (supportsRef && hasBody && bodyFile) {
+      if (hasBody && bodyFile) {
         comfyBody = await uploadBufferToComfy(cfg, fs.readFileSync(bodyPath), bodyFile, stats);
       }
       return comfyBody;
@@ -5329,51 +5561,55 @@ async function ensureAssetsForTurn(cfg, chatId, reg, targetNames, caps, opts = {
     if (hasActiveOutfitSlot && !activeCov?.isAccessoriesOnly) {
       const o = c.wardrobe[c.active_outfit_id];
       const oPath = o.current_image_file ? path.join(REFS_DIR, path.basename(o.current_image_file)) : '';
-      const hasOutfit = Boolean(oPath && fs.existsSync(oPath));
+      const hasOutfit = isValidImageAssetFile(oPath);
       if (!hasOutfit || o.needs_regen) {
-        updateJobStatus('assets', `${c.name} · ${o.label} Krea 2 gardırop kartı üretiliyor...`, uploaded.length + 1, targetNames.length);
-        const anchorLocal = o.skip_prev_ref ? null : o.base_image_file || o.current_image_file;
-        const anchorDisk = anchorLocal ? path.join(REFS_DIR, path.basename(anchorLocal)) : '';
-        let anchorRef = null; let srcType = 'body_ref'; let anchorName = '';
-        if (supportsRef && anchorDisk && fs.existsSync(anchorDisk)) {
-          anchorName = path.basename(anchorLocal); srcType = 'outfit_ref';
-          anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorName, stats);
-        } else if (supportsRef && hasBody) {
-          anchorRef = await ensureComfyBodyUploaded();
-          srcType = 'body_ref';
-          anchorName = bodyFile || '';
-        } else if (supportsRef && !o.skip_prev_ref) {
-          // Switching to a 2nd outfit when body_sheet was lazily deferred: anchor face/identity from existing 1st outfit sheet!
-          const otherOutfit = findExistingCharacterOutfitImage(c, o.id);
-          if (otherOutfit) {
-            anchorName = otherOutfit.filename; srcType = 'outfit_ref';
-            anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(otherOutfit.diskPath), otherOutfit.filename, stats);
+        try {
+          updateJobStatus('assets', `${c.name} · ${o.label} Krea 2 gardırop kartı üretiliyor...`, uploaded.length + 1, targetNames.length);
+          const anchorLocal = o.skip_prev_ref ? null : o.base_image_file || o.current_image_file;
+          const anchorDisk = anchorLocal ? path.join(REFS_DIR, path.basename(anchorLocal)) : '';
+          let anchorRef = null; let srcType = 'body_ref'; let anchorName = '';
+          if (anchorDisk && isValidImageAssetFile(anchorDisk)) {
+            anchorName = path.basename(anchorLocal); srcType = 'outfit_ref';
+            anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(anchorDisk), anchorName, stats);
+          } else if (hasBody) {
+            anchorRef = await ensureComfyBodyUploaded();
+            srcType = 'body_ref';
+            anchorName = bodyFile || '';
+          } else if (!o.skip_prev_ref) {
+            // Switching to a 2nd outfit when body_sheet was lazily deferred: anchor face/identity from existing 1st outfit sheet!
+            const otherOutfit = findExistingCharacterOutfitImage(c, o.id);
+            if (otherOutfit && isValidImageAssetFile(otherOutfit.diskPath)) {
+              anchorName = otherOutfit.filename; srcType = 'outfit_ref';
+              anchorRef = await uploadBufferToComfy(cfg, fs.readFileSync(otherOutfit.diskPath), otherOutfit.filename, stats);
+            }
           }
+          const nextVer = (o.version || 0) + 1;
+          const seed = charSeed + nextVer * 17;
+          const spec = buildOutfitSheetPrompt(c, o, cfg, anchorRef, srcType);
+          const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
+          const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+          const outfitFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
+          const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.${outfitFmt.ext}`;
+          stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
+          fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
+          const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
+          recordDebugGenerationTrace({
+            traceGroupId: `grp_${Date.now()}_outfit_${safeChar}`, kind: 'outfit_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
+            characterName: c.name, outfitLabel: o.label, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
+            width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: anchorRef ? [{ slot: 'character1', characterName: c.name, sourceType: srcType, filename: anchorName }] : [],
+            finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
+          }, exec.buffer);
+          if (!o.base_image_file) o.base_image_file = fn;
+          o.current_image_file = fn; o.last_rendered_signature = computeOutfitSig(o); o.version = nextVer; o.needs_regen = false; o.skip_prev_ref = false;
+          if (!c.ref_image) c.ref_image = fn;
+          saveChatState(chatId, reg);
+        } catch (err) {
+          console.warn(`[Sidecar] outfit_sheet fallback to body_ref for ${c.name}: ${err?.message || err}`);
         }
-        const nextVer = (o.version || 0) + 1;
-        const seed = charSeed + nextVer * 17;
-        const spec = buildOutfitSheetPrompt(c, o, cfg, anchorRef, srcType);
-        const graph = buildWorkflow(spec, cfg, seed, spec.stepsOverride, caps);
-        const exec = await executeComfyWorkflowWithMeta(cfg, graph);
-        const outfitFmt = detectImageFormat(exec.buffer, exec.comfyFilename);
-        const fn = `${safeChat}_${safeChar}_${slugifyId(o.id, 'outfit')}_v${nextVer}.${outfitFmt.ext}`;
-        stats.assetsGenerated = (stats.assetsGenerated || 0) + 1;
-        fs.writeFileSync(path.join(REFS_DIR, fn), exec.buffer);
-        const wfDbg = extractWorkflowDebugParams(graph, spec, cfg, seed, caps, exec.executedNodeIds);
-        recordDebugGenerationTrace({
-          traceGroupId: `grp_${Date.now()}_outfit_${safeChar}`, kind: 'outfit_sheet', chatId, turnNumber: reg.turn_count || 0, attempt: 1, totalAttempts: 1,
-          characterName: c.name, outfitLabel: o.label, selectedAsFinal: true, comfyFilename: exec.comfyFilename || fn, savedAssetFilename: fn, durationMs: exec.durationMs,
-          width: spec.width, height: spec.height, safetyTag: spec.safetyTag, workflow: wfDbg, referenceSlots: anchorRef ? [{ slot: 'character1', characterName: c.name, sourceType: srcType, filename: anchorName }] : [],
-          finalPositivePrompt: wfDbg.actualPositiveSent, finalNegativePrompt: wfDbg.actualNegativeSent, promptBreakdown: spec.promptBreakdown, qc: { enabled: false },
-        }, exec.buffer);
-        if (!o.base_image_file) o.base_image_file = fn;
-        o.current_image_file = fn; o.last_rendered_signature = computeOutfitSig(o); o.version = nextVer; o.needs_regen = false; o.skip_prev_ref = false;
-        if (!c.ref_image) c.ref_image = fn;
-        saveChatState(chatId, reg);
       }
       outfitFile = o.current_image_file ? path.basename(o.current_image_file) : null;
       const disk = outfitFile ? path.join(REFS_DIR, outfitFile) : '';
-      if (supportsRef && disk && fs.existsSync(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile, stats);
+      if (isValidImageAssetFile(disk)) comfyOutfit = await uploadBufferToComfy(cfg, fs.readFileSync(disk), outfitFile, stats);
     }
 
     const useBody = Boolean(c.is_nude || activeCov?.isAccessoriesOnly || !comfyOutfit);
@@ -5471,9 +5707,22 @@ async function generateTurnImages(cfg, chatId, reg, scenes, storyContext = '', p
         }
         const seed = Math.floor(Math.random() * 1e14);
         updateJobStatus('comfy_scene', `Krea 2 sahne #${i + 1} çiziliyor (${cfg.steps} adım · Deneme ${att}/${maxAtt})...`, i + 1, panels.length);
-        const graph = buildWorkflow(compiled, cfg, seed, undefined, caps);
+        let graph = buildWorkflow(compiled, cfg, seed, undefined, caps);
         const tScene = Date.now();
-        const exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        let exec;
+        try {
+          exec = await executeComfyWorkflowWithMeta(cfg, graph);
+        } catch (comfyErr) {
+          if (/LoadImage|not\s+found|does\s+not\s+exist|Invalid\s+image/i.test(String(comfyErr?.message || '')) && supportsRef) {
+            comfyUploadCache.clear();
+            const refreshedRefs = await ensureAssetsForTurn(cfg, chatId, reg, activeNames, caps, { statsTracker: stats });
+            compiled = compileScenePrompt(scene, reg, cfg, refreshedRefs, storyContext);
+            graph = buildWorkflow(compiled, cfg, seed, undefined, caps);
+            exec = await executeComfyWorkflowWithMeta(cfg, graph);
+          } else {
+            throw comfyErr;
+          }
+        }
         scenesMs += Date.now() - tScene;
         const wfDbg = extractWorkflowDebugParams(graph, compiled, cfg, seed, caps, exec.executedNodeIds);
         for (const a of wfDbg.accelerations || []) accelSet.add(a);
@@ -5942,9 +6191,13 @@ function isSameSeedCharacterName(charName, seedName) {
   const b = norm(seedName);
   if (!a || !b) return false;
   if (a === b) return true;
-  const fa = String(charName || '').trim().split(/[\s_]+/)[0]?.toLowerCase() || '';
-  const fb = String(seedName || '').trim().split(/[\s_]+/)[0]?.toLowerCase() || '';
-  return fa.length >= 3 && fa === fb;
+  const tokA = String(charName || '').trim().split(/[\s_-]+/).map((x) => x.toLowerCase()).filter(Boolean);
+  const tokB = String(seedName || '').trim().split(/[\s_-]+/).map((x) => x.toLowerCase()).filter(Boolean);
+  const fa = tokA[0] || '';
+  const fb = tokB[0] || '';
+  if (fa.length < 3 || fa !== fb || HONORIFIC_PREFIX_RE.test(fa)) return false;
+  if (tokA.length > 1 && tokB.length > 1 && tokA[1] !== tokB[1]) return false;
+  return true;
 }
 
 function trySeedCharacterInitialClothedRef(reg, charObj, seed, opts = {}) {
@@ -6187,6 +6440,7 @@ function buildMergedLoreLibrary(loreDb) {
         seedPrompt: '',
         sourceProjectId: null,
         sourceOrigin: 'sillytavern',
+        externalFromST: true,
         entries: ext.entries,
         entryCount: ext.entryCount,
         constantCount: ext.constantCount,
@@ -6658,29 +6912,32 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
       .map((c) => c.name)
       .filter(Boolean)
       .slice(0, 4);
+    const safety = Object.values(nextReg.characters || {}).some((c) => c && c.status !== 'offscreen' && (c.nudity_state === 'nude' || c.nudity_state === 'partial')) ? 'nsfw' : 'safe';
     nextReg.scenes = [{
       id: `s${nextReg.turn_count}_1`,
       characters: presentNames,
+      character_placements: presentNames.map((n) => ({
+        name: n,
+        position_and_posture: 'present in the scene',
+        expression_and_gaze: 'natural expression',
+      })),
+      extras: [],
       interaction_mode: 'separate',
-      safety: Object.values(nextReg.characters || {}).some((c) => c && c.status !== 'offscreen' && (c.nudity_state === 'nude' || c.nudity_state === 'partial')) ? 'nsfw' : 'safe',
-      shot: presentNames.length > 1 ? 'medium full shot' : 'medium shot',
-      action: delta?.beat || nextReg.scene_summary || `Characters present at ${nextReg.loc || 'the current location'}`,
-      spatial_layout: presentNames.length >= 2 ? `${presentNames[0]} and ${presentNames[1]} facing each other in ${nextReg.loc || 'the scene'}` : '',
-      background: nextReg.loc || '',
-      lighting: nextReg.lighting || 'cinematic lighting',
-      camera_angle: 'eye-level medium shot',
+      safety,
+      shot_type: 'medium',
+      camera_angle: 'eye-level-profile',
+      gaze_direction: '',
+      action_expression: delta?.episode_fact || `Characters present at ${nextReg.loc || 'the current location'}`,
+      spatial_layout: presentNames.length >= 2 ? `${presentNames[0]} and ${presentNames[1]} together in ${nextReg.loc || 'the scene'}` : '',
+      background_details: nextReg.loc || 'detailed story environment',
+      lighting_env: 'cinematic lighting',
     }];
   }
 
   const willDraw = Boolean(shouldRenderImages && visualGate.draw && nextReg.scenes?.length);
   const smartSkipped = Boolean(shouldRenderImages && !willDraw);
 
-  if (willDraw) {
-    const primaryScene = nextReg.scenes[nextReg.scenes.length - 1];
-    nextReg.last_drawn_scene = summarizeSceneForVisualGate(nextReg, primaryScene);
-    nextReg.last_drawn_interaction = String(primaryScene?.interaction_mode || 'separate');
-    nextReg.turns_since_image = 0;
-  } else {
+  if (!willDraw) {
     nextReg.turns_since_image = Number(baseReg?.turns_since_image || 0) + 1;
   }
 
@@ -6688,6 +6945,13 @@ async function executeTurnProcessPipeline(cfg, b, onProgress = updateJobStatus) 
   const imgRes = willDraw
     ? await generateTurnImages(cfg, cid, nextReg, nextReg.scenes, aiStoryText.slice(0, 600), { pass2Ms, pass2Metrics })
     : (onProgress('idle', '', 0, 0), { images: [], hasRefEncoder: false, timings: { pass2Ms, pass2Metrics, smartSkipped, skipReason: visualGate.reason || '', vramUnloadMs: 0, assetsMs: 0, scenesMs: 0, vramFreeMs: 0, renderTotalMs: 0, totalMs: pass2Ms, panelCount: 0, assetsGenerated: 0, uploadsSkipped: 0, uploadsSent: 0, vramStrategy: cfg.vramStrategy || 'smart_16gb', accelerations: [], updatedAt: new Date().toISOString() } });
+  if (willDraw && Array.isArray(imgRes.images) && imgRes.images.length > 0) {
+    const primaryScene = nextReg.scenes[nextReg.scenes.length - 1];
+    nextReg.last_drawn_scene = summarizeSceneForVisualGate(nextReg, primaryScene);
+    nextReg.last_drawn_interaction = String(primaryScene?.interaction_mode || 'separate');
+    nextReg.turns_since_image = 0;
+    saveChatState(cid, nextReg);
+  }
   if (!willDraw) lastTurnTimings = imgRes.timings;
   const ctxBlock = buildCurrentStateInjection(nextReg, b.userName, b.userPersona, {
     activeNpcName: b.characterCard?.name || '',
@@ -7153,9 +7417,14 @@ const server = http.createServer(async (req, res) => {
     if (reqUrl.pathname === '/v1/context-block' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const cid = String(b.chatId || 'default');
-      const reg = b.prevSnapshot && typeof b.prevSnapshot === 'object' && Object.keys(b.prevSnapshot.characters || {}).length
-        ? normalizeRegistry(b.prevSnapshot, cid)
-        : getOrCreateChatRegistry(db, cid);
+      const dbReg = db.chats?.[cid] ? normalizeRegistry(db.chats[cid], cid) : null;
+      const usePrevSnap = Boolean(b.prevSnapshot && typeof b.prevSnapshot === 'object' && (Object.keys(b.prevSnapshot.characters || {}).length > 0 || (b.prevSnapshot.turn_count || 0) > 0 || b.prevSnapshot.loc));
+      const reg = usePrevSnap ? normalizeRegistry(b.prevSnapshot, cid) : getOrCreateChatRegistry(db, cid);
+      if (dbReg?.revived_at && reg.player_state?.alive === false && (!b.prevSnapshot?.revived_at || dbReg.revived_at > b.prevSnapshot.revived_at)) {
+        reg.player_state = normalizePlayerState(dbReg.player_state);
+        reg.active_tension = normalizeActiveTension(dbReg.active_tension);
+        reg.revived_at = dbReg.revived_at;
+      }
       // v8.0.0: 0 ms deterministic Turn-0 initial player power calibration (zero LLM calls in /v1/context-block!)
       if ((reg.turn_count || 0) === 0 && !reg.player_state?.power_assessed_by_referee && b.userPersona?.description) {
         try {
@@ -7286,6 +7555,10 @@ const server = http.createServer(async (req, res) => {
       if (act === 'revive_player') {
         reg.player_state.alive = true;
         reg.player_state.death_reason = '';
+        reg.player_state.condition = '';
+        reg.player_state.injuries = (reg.player_state.injuries || []).filter((i) => i.severity !== 'critical' && i.severity !== 'severe');
+        reg.last_referee_decision = null;
+        reg.revived_at = new Date().toISOString();
         reg.active_tension = createEmptyActiveTension();
       } else if (act === 'clear_injuries') {
         reg.player_state.injuries = [];
@@ -7691,6 +7964,10 @@ const server = http.createServer(async (req, res) => {
                   initialWearPieces: activePersonaObj.initialWearPieces || [],
                   clothedRefAssetFile: activePersonaObj.clothedRefAssetFile || '',
                   bodyRefAssetFile: activePersonaObj.bodyRefAssetFile || '',
+                  initialPowerTier: activePersonaObj.initialPowerTier || null,
+                  initialCombatRole: activePersonaObj.initialCombatRole || '',
+                  initialPowerBasis: activePersonaObj.initialPowerBasis || '',
+                  initialSkills: activePersonaObj.initialSkills || [],
                   visualPortraitPrompt: activePersonaObj.visualPortraitPrompt || '',
                 }
               : null,
@@ -8569,6 +8846,10 @@ const server = http.createServer(async (req, res) => {
               initialWearPieces: found.initialWearPieces,
               clothedRefAssetFile: found.clothedRefAssetFile,
               bodyRefAssetFile: found.bodyRefAssetFile || '',
+              initialPowerTier: found.initialPowerTier || null,
+              initialCombatRole: found.initialCombatRole || '',
+              initialPowerBasis: found.initialPowerBasis || '',
+              initialSkills: found.initialSkills || [],
             }
           : null,
         activatedAt: new Date().toISOString(),
@@ -8632,6 +8913,12 @@ if (process.env.SIDECAR_NO_LISTEN !== '1') {
 }
 
 export {
+  findCanonicalCharKey,
+  normalizeSkillsList,
+  analyzeClothingCoverage,
+  getHeightProfile,
+  extractFantasyProfile,
+  synthesizeUserCharacterIfNeeded,
   normalizeActiveTension,
   splitCompoundGarmentPieces,
   extractIdentityAnchorTags,

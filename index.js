@@ -261,17 +261,34 @@ function getChatId(ctx) {
 }
 
 function isPlaceholderPersonaName(raw) {
-  const s = String(raw || '').trim().toLowerCase();
+  const s = String(raw || '').replace(/[\[\]()]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
   if (!s) return true;
-  if (/^\[?\s*(unnamed|unknown|default)?\s*persona\s*\]?$/i.test(s)) return true;
-  if (/^\[?\s*(unnamed|unknown|user|player|oyuncu|anon|anonymous|guest|default|none|null|undefined)\s*\]?$/i.test(s)) return true;
+  if (/^(unnamed|unknown|default)?\s*persona$/.test(s)) return true;
+  if (/^(unnamed|unknown|user|player|oyuncu|assistant|system|anon|anonymous|guest|default|none|null|undefined)$/.test(s)) return true;
   return false;
 }
 
 function getCharacterCardContext(ctx) {
   try {
     const chid = ctx?.characterId;
-    const ch = Array.isArray(ctx?.characters) && chid !== undefined ? ctx.characters[chid] : null;
+    let ch = Array.isArray(ctx?.characters) && chid !== undefined ? ctx.characters[chid] : null;
+    if (!ch && ctx?.groupId && Array.isArray(ctx?.groups) && Array.isArray(ctx?.characters)) {
+      const grp = ctx.groups.find((g) => String(g?.id) === String(ctx.groupId));
+      const members = Array.isArray(grp?.members) ? grp.members : [];
+      const memberChars = members
+        .map((av) => ctx.characters.find((c) => c && c.avatar === av))
+        .filter(Boolean);
+      if (memberChars.length > 0) {
+        return {
+          name: grp?.name || memberChars.map((c) => c.name).join(', '),
+          avatar: memberChars[0]?.avatar || '',
+          description: memberChars.map((c) => `${c.name}: ${String(c.description || c.data?.description || '').slice(0, 600)}`).join('\n'),
+          personality: memberChars.map((c) => `${c.name}: ${c.personality || c.data?.personality || ''}`).filter(Boolean).join('\n'),
+          scenario: grp?.scenario || memberChars[0]?.scenario || '',
+          forgeMeta: memberChars[0]?.data?.extensions?.webtoon_rpg_lore_forge || null,
+        };
+      }
+    }
     if (!ch && !ctx?.name2) return null;
     return {
       name: ch?.name || ctx?.name2 || '',
@@ -289,15 +306,15 @@ function getCharacterCardContext(ctx) {
 function getUserPersonaContext(ctx) {
   try {
     const pus = ctx?.powerUserSettings || {};
-    const defaultPersonaKey = pus.default_persona || ctx?.user_avatar || '';
+    const defaultPersonaKey = ctx?.chatMetadata?.persona || ctx?.user_avatar || pus.default_persona || '';
     const personaEntry =
       (pus.persona_descriptions && defaultPersonaKey && pus.persona_descriptions[defaultPersonaKey]) ||
       (pus.personas && defaultPersonaKey && pus.personas[defaultPersonaKey]) ||
       null;
     const rawDesc =
-      pus.persona_description ||
       (typeof personaEntry === 'string' ? personaEntry : personaEntry?.description) ||
       ctx?.chatMetadata?.persona_description ||
+      pus.persona_description ||
       ctx?.persona ||
       '';
     const storedForge =
@@ -581,7 +598,12 @@ async function pollSidecarStatusOnce() {
     recomputeInputLockState();
     renderBadgeNow();
   } catch {
-    // Ignore transient network failures when phone switches networks or sleeps
+    if (sidecarPipelineLocked) {
+      sidecarPipelineLocked = false;
+      currentSidecarBadge = null;
+      recomputeInputLockState();
+      renderBadgeNow();
+    }
   } finally {
     statusPollInFlight = false;
   }
@@ -648,15 +670,16 @@ function toggleVaultDrawer(forceOpen) {
   drawer.id = 'rp-vault-drawer';
   drawer.style.cssText =
     'position:fixed;top:0;right:0;width:min(96vw,680px);height:100dvh;background:#0b0e14;border-left:1px solid #1e293b;z-index:2147482000;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,0.6);';
+  const safeSidecarUrl = escapeHtml(sidecarUrl);
   drawer.innerHTML =
     '<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #1e293b;background:#111620;color:#f1f5f9;font-family:sans-serif;font-size:13px;">' +
       '<strong>Canlı Vücut &amp; Gardırop Kasası (Sidecar :3847)</strong>' +
       '<div style="display:flex;gap:8px;align-items:center;">' +
-        `<a href="${sidecarUrl}/vault" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;font-size:12px;text-decoration:none;">Yeni Sekmede Aç</a>` +
+        `<a href="${safeSidecarUrl}/vault" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;font-size:12px;text-decoration:none;">Yeni Sekmede Aç</a>` +
         '<button type="button" id="rp-vault-close" style="background:#1e293b;color:#f1f5f9;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;">Kapat</button>' +
       '</div>' +
     '</div>' +
-    `<iframe src="${sidecarUrl}/vault" style="border:none;width:100%;flex:1;background:#0b0e14;"></iframe>`;
+    `<iframe src="${safeSidecarUrl}/vault" style="border:none;width:100%;flex:1;background:#0b0e14;"></iframe>`;
 
   document.body.appendChild(drawer);
   document.getElementById('rp-vault-close')?.addEventListener('click', () => drawer.remove());
@@ -714,7 +737,7 @@ async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex, format = 'web
   const safeFormat = String(format || 'webp').trim().toLowerCase().replace(/^\./, '') || 'webp';
   const filename = `webtoon_${Date.now()}_p${beatIndex + 1}`;
 
-  const res = await fetch('/api/images/upload', {
+  const res = await fetchWithTimeout('/api/images/upload', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -723,7 +746,7 @@ async function uploadImageToSillyTavern(ctx, rawBase64, beatIndex, format = 'web
       ch_name: charFolder,
       filename
     })
-  });
+  }, 15000);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -740,6 +763,11 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
 
   msg.extra = msg.extra || {};
   msg.extra[SNAP_KEY] = snapshot;
+  const activeSwipeId = typeof msg.swipe_id === 'number' && Array.isArray(msg.swipe_info) ? msg.swipe_id : null;
+  if (activeSwipeId !== null && msg.swipe_info[activeSwipeId]) {
+    msg.swipe_info[activeSwipeId].extra = msg.swipe_info[activeSwipeId].extra || {};
+    msg.swipe_info[activeSwipeId].extra[SNAP_KEY] = snapshot;
+  }
 
   if (latestCtx.chatMetadata && typeof latestCtx.chatMetadata === 'object') {
     latestCtx.chatMetadata[EXT_ID] = snapshot;
@@ -763,12 +791,18 @@ async function persistImagesAndSnapshot(ctx, messageId, snapshot, generatedImage
     msg.extra.media_display = 'list';
     msg.extra.media_index = 0;
     msg.extra.inline_image = true;
+    if (activeSwipeId !== null && msg.swipe_info[activeSwipeId]?.extra) {
+      msg.swipe_info[activeSwipeId].extra.media = mediaAttachments;
+      msg.swipe_info[activeSwipeId].extra.media_display = 'list';
+      msg.swipe_info[activeSwipeId].extra.media_index = 0;
+      msg.swipe_info[activeSwipeId].extra.inline_image = true;
+    }
 
-    if (typeof latestCtx?.appendMediaToMessage === 'function' && typeof window.$ === 'function') {
-      const $mesEl = window.$(`#chat .mes[mesid="${messageId}"]`);
-      if ($mesEl.length) {
-        latestCtx.appendMediaToMessage(msg, $mesEl);
-      }
+    const $mesEl = typeof window.$ === 'function' ? window.$(`#chat .mes[mesid="${messageId}"]`) : null;
+    if ($mesEl && $mesEl.length && typeof latestCtx?.updateMessageBlock === 'function' && $mesEl.find('.mes_media_container, img.mes_img').length > 0) {
+      latestCtx.updateMessageBlock(messageId, msg);
+    } else if (typeof latestCtx?.appendMediaToMessage === 'function' && $mesEl && $mesEl.length) {
+      latestCtx.appendMediaToMessage(msg, $mesEl);
     } else if (typeof latestCtx?.updateMessageBlock === 'function') {
       latestCtx.updateMessageBlock(messageId, msg);
     }
@@ -1014,7 +1048,9 @@ async function syncContextInjection(opts = {}) {
     .filter((m) => m && !m.is_system && typeof m.mes === 'string')
     .map((m) => ({ is_user: Boolean(m.is_user), name: m.name || '', mes: String(m.mes || '').slice(0, 320) }));
 
-  const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${userPersona?.description?.length || 0}|${latestUserHash}|${shouldEvalReferee ? 'ref' : 'std'}`;
+  const cardHash = characterCard ? simpleTextHash(`${characterCard.name || ''}|${characterCard.description || ''}`) : '';
+  const personaHash = userPersona?.description ? simpleTextHash(userPersona.description) : '';
+  const syncKey = `${chatId}|${endIdx}|${prevSnap?.turn_count || 0}|${prevSnap?.loc || ''}|${userName}|${personaHash}|${cardHash}|${latestUserHash}|${shouldEvalReferee ? 'ref' : 'std'}`;
   const now = Date.now();
   if (!opts.force && !shouldEvalReferee && syncKey === lastSyncedContextKey && now - lastSyncedContextAt < 800) {
     return;
@@ -1040,9 +1076,12 @@ async function syncContextInjection(opts = {}) {
         evaluateReferee: shouldEvalReferee
       })
     }, shouldEvalReferee ? 14500 : 2500);
-    if (!res.ok || seq !== contextSyncSeq) return;
+    if (!res.ok) return;
+    if (getChatId(getContextSafe()) !== chatId) return;
+    if (seq !== contextSyncSeq && !shouldEvalReferee) return;
     const data = await res.json();
-    if (seq !== contextSyncSeq) return;
+    if (getChatId(getContextSafe()) !== chatId) return;
+    if (seq !== contextSyncSeq && !shouldEvalReferee) return;
     if (data.busy || data.pipelineLocked) {
       sidecarPipelineLocked = true;
       sidecarPipelinePhase = String(data.phase || 'busy');
@@ -1114,45 +1153,56 @@ async function applyCompletedJobToChat(job, { showRecoveryToast = false } = {}) 
   if (job.chatId && job.chatId !== getChatId(ctx)) return false;
 
   appliedJobIds.add(job.id);
-  const resObj = job.result || {};
-  const imgs = await fetchJobImagesAsBase64(resObj.imagesMeta || []);
-
+  let imgs = [];
   let targetIdx = -1;
-  if (job.type === 'director_start') {
-    const openingText = resObj.openingText || 'Hikaye başlıyor...';
-    const existingIdx = ctx.chat.findIndex((m) => !m.is_user && String(m.mes || '').trim() === openingText.trim());
-    if (existingIdx >= 0) {
-      targetIdx = existingIdx;
-    } else {
-      const newMsg = {
-        name: ctx.name2 || 'Assistant',
-        is_user: false,
-        send_date: new Date().toISOString(),
-        mes: openingText,
-        extra: { [SNAP_KEY]: resObj.snapshot },
-      };
-      ctx.chat.push(newMsg);
-      targetIdx = ctx.chat.length - 1;
-      if (typeof ctx.addOneMessage === 'function') {
-        ctx.addOneMessage(newMsg);
-      }
-    }
-  } else {
-    targetIdx = findTargetMessageForJob(ctx.chat, job);
-  }
-
-  if (targetIdx < 0) {
-    appliedJobIds.delete(job.id);
-    return false;
-  }
-
-  await persistImagesAndSnapshot(ctx, targetIdx, resObj.snapshot, imgs);
-
   try {
-    await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/${encodeURIComponent(job.id)}/ack`, {
-      method: 'POST',
-    }, 4000);
-  } catch {}
+    const resObj = job.result || {};
+    imgs = await fetchJobImagesAsBase64(resObj.imagesMeta || []);
+
+    if (job.type === 'director_start') {
+      const openingText = resObj.openingText || 'Hikaye başlıyor...';
+      const existingIdx = ctx.chat.findIndex((m) => !m.is_user && String(m.mes || '').trim() === openingText.trim());
+      if (existingIdx >= 0) {
+        targetIdx = existingIdx;
+      } else {
+        const newMsg = {
+          name: ctx.name2 || 'Assistant',
+          is_user: false,
+          send_date: new Date().toISOString(),
+          mes: openingText,
+          extra: { [SNAP_KEY]: resObj.snapshot },
+        };
+        ctx.chat.push(newMsg);
+        targetIdx = ctx.chat.length - 1;
+        if (typeof ctx.addOneMessage === 'function') {
+          ctx.addOneMessage(newMsg);
+        }
+      }
+    } else {
+      targetIdx = findTargetMessageForJob(ctx.chat, job);
+    }
+
+    if (targetIdx < 0) {
+      // Target message was deleted from chat; ack the orphan job so it doesn't loop forever
+      try {
+        await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/${encodeURIComponent(job.id)}/ack`, { method: 'POST' }, 3000);
+      } catch {}
+      return false;
+    }
+
+    await persistImagesAndSnapshot(ctx, targetIdx, resObj.snapshot, imgs);
+
+    try {
+      await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/${encodeURIComponent(job.id)}/ack`, {
+        method: 'POST',
+      }, 4000);
+    } catch {}
+  } catch (applyErr) {
+    appliedJobIds.delete(job.id);
+    throw applyErr;
+  }
+
+  const resObj = job.result || {};
 
   if (resObj.smartSkipped && imgs.length === 0) {
     if (smartSkipBadgeTimer) clearTimeout(smartSkipBadgeTimer);
@@ -1191,7 +1241,9 @@ async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda s
     scheduleNextGlobalPoll(500);
 
     try {
-      while (true) {
+      let consecutiveErrors = 0;
+      const maxWaitDeadline = Date.now() + 20 * 60 * 1000;
+      while (Date.now() < maxWaitDeadline) {
         if (typeof document !== 'undefined' && document.hidden) {
           // Pause fast polling while backgrounded; resume immediately when visible
           await new Promise((resolve) => {
@@ -1215,11 +1267,19 @@ async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda s
           if (r.ok) {
             const payload = await r.json();
             job = payload?.job || null;
+            consecutiveErrors = 0;
           } else if (r.status === 404) {
             throw new Error('Arka plan işi bulunamadı');
+          } else {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 20) throw new Error(`Sidecar iş durumu okunamadı (HTTP ${r.status})`);
           }
         } catch (netErr) {
-          if (String(netErr?.message || '').includes('bulunamadı')) throw netErr;
+          if (String(netErr?.message || '').includes('bulunamadı') || String(netErr?.message || '').includes('okunamadı')) throw netErr;
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 30) {
+            throw new Error('Sidecar bağlantısı uzun süre kesildi, kilit serbest bırakılıyor.');
+          }
           // Transient sleep / Wi-Fi / Tailscale reconnect -> keep waiting cleanly
           showStatusBadge('Sidecar yeniden bağlanıyor, çizim arka planda devam ediyor...', { source: 'job', tone: 'warn' });
           await new Promise((r) => setTimeout(r, 1500));
@@ -1240,6 +1300,7 @@ async function waitForJobCompletion(jobId, initialLabel = 'Sidecar arka planda s
         }
         await new Promise((r) => setTimeout(r, 950));
       }
+      throw new Error('Arka plan işi zaman aşımına uğradı.');
     } finally {
       activeJobWatchers.delete(jobId);
       hideStatusBadge('job');
@@ -1284,10 +1345,14 @@ async function reconcilePendingJobs() {
     const pendingJobs = Array.isArray(data?.jobs) ? data.jobs : [];
 
     for (const job of pendingJobs) {
-      if (job.status === 'completed' && !job.appliedToChat) {
-        await applyCompletedJobToChat(job, { showRecoveryToast: true });
-      } else if (job.status === 'queued' || job.status === 'running') {
-        void trackRunningJobInBackground(job);
+      try {
+        if (job.status === 'completed' && !job.appliedToChat) {
+          await applyCompletedJobToChat(job, { showRecoveryToast: true });
+        } else if (job.status === 'queued' || job.status === 'running') {
+          void trackRunningJobInBackground(job);
+        }
+      } catch (jobErr) {
+        console.warn(`[${EXT_ID}] Bekleyen iş işlenemedi (${job?.id}):`, jobErr);
       }
     }
 
@@ -1378,9 +1443,6 @@ async function processAssistantMessageAt(messageId, opts = {}) {
       : (resolvedUserPersona?.name || 'Player');
 
     const activeRefDecision = lastRefereeDecision;
-    lastRefereeDecision = null;
-    clearDepth0RefereePrompt();
-
     const submitRes = await fetchWithTimeout(`${getSidecarUrl()}/v1/jobs/turn-process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1404,6 +1466,8 @@ async function processAssistantMessageAt(messageId, opts = {}) {
       const err = await submitRes.json().catch(() => ({}));
       throw new Error(err.error || `Sidecar hatası (${submitRes.status})`);
     }
+    lastRefereeDecision = null;
+    clearDepth0RefereePrompt();
 
     const submitted = await submitRes.json();
     const job = await waitForJobCompletion(
@@ -2009,35 +2073,52 @@ function initExtension() {
   }
 
   if (event_types.GENERATE_BEFORE_COMBINE_PROMPTS) {
-    eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async () => {
-      armUserPromptTurn(getChatId(getContextSafe()));
-      await syncContextInjection({ evaluateReferee: true, keepReferee: true });
+    eventSource.on(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, async (type) => {
+      const ctx = getContextSafe();
+      armUserPromptTurn(getChatId(ctx));
+      const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+      const isRegenOrSwipe = (type === 'regenerate' || type === 'swipe') && chatLen > 0 && ctx?.chat?.[chatLen - 1] && !ctx.chat[chatLen - 1].is_user;
+      await syncContextInjection({
+        ...(isRegenOrSwipe ? { beforeIndex: chatLen - 1 } : {}),
+        evaluateReferee: !refereeEvalInFlight,
+        keepReferee: true,
+      });
     });
   }
 
-  eventSource.on(event_types.GENERATION_STARTED, async () => {
-    const isDeadNow = syncDeathLockFromChat();
-    const isPipeLocked = isPipelineInputLocked();
-    if (isDeadNow || isPipeLocked) {
+  eventSource.on(event_types.GENERATION_STARTED, async (type) => {
+    const ctx = getContextSafe();
+    const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+    const isRegenOrSwipe = (type === 'regenerate' || type === 'swipe') && chatLen > 0 && ctx?.chat?.[chatLen - 1] && !ctx.chat[chatLen - 1].is_user;
+    if (isRegenOrSwipe && typeof syncHistoryToSidecar === 'function') {
+      await syncHistoryToSidecar(chatLen - 1);
+    }
+    const isDeadNow = syncDeathLockFromChat(ctx, isRegenOrSwipe ? getPreviousSnapshot(ctx?.chat, chatLen - 1, { allowMetadataFallback: false }) : null);
+    const isHardPipeLocked = inFlightMessages.size > 0 || activeJobWatchers.size > 0 || sidecarPipelineLocked;
+    if (isDeadNow || isHardPipeLocked) {
       disarmUserPromptTurn();
       try {
-        const ctx = getContextSafe();
         if (typeof ctx?.stopGeneration === 'function') ctx.stopGeneration();
         else document.getElementById('mes_stop')?.click();
       } catch {}
-      if (isPipeLocked && !isDeadNow && typeof window.toastr?.info === 'function') {
+      if (isHardPipeLocked && !isDeadNow && typeof window.toastr?.info === 'function') {
         window.toastr.info(getPipelineLockPlaceholder(), 'Webtoon RPG Sıkı Sıralama Kilidi', { timeOut: 3500 });
       }
       return;
     }
-    armUserPromptTurn(getChatId(getContextSafe()));
+    armUserPromptTurn(getChatId(ctx));
     stGenerationActive = true;
     stGenerationStartedAt = Date.now();
     stStreamLastTokenAt = Date.now();
     requestScreenWakeLock();
     showStatusBadge('LM Studio hikaye yanıtı üretiyor...', { source: 'llm' });
     scheduleNextGlobalPoll(600);
-    await syncContextInjection({ keepReferee: true });
+    if (!refereeEvalInFlight) {
+      await syncContextInjection({
+        ...(isRegenOrSwipe ? { beforeIndex: chatLen - 1 } : {}),
+        keepReferee: true,
+      });
+    }
   });
 
   if (event_types.STREAM_TOKEN_RECEIVED) {
@@ -2075,6 +2156,7 @@ function initExtension() {
 
   if (event_types.CHAT_CHANGED) {
     eventSource.on(event_types.CHAT_CHANGED, async () => {
+      const targetChatId = getChatId(getContextSafe());
       // Disarm immediately on chat entry/switch so opening a chat NEVER triggers Pass 2 automatically
       disarmUserPromptTurn();
       lastSyncedContextKey = '';
@@ -2082,6 +2164,7 @@ function initExtension() {
       lastRefereeUserHash = '';
       clearDepth0RefereePrompt();
       await syncHistoryToSidecar();
+      if (getChatId(getContextSafe()) !== targetChatId) return;
       await syncContextInjection({ force: true });
       void reconcilePendingJobs();
       void checkSidecarLoreActivation(false);
@@ -2108,23 +2191,38 @@ function initExtension() {
     if (!isUserPromptTurnArmedForChat(currentChatId)) {
       return;
     }
-    // Immediately engage hard input lock before Pass 2 / Krea 2 begins so zero gap exists
-    recomputeInputLockState('Sahne analizi hazırlanıyor — lütfen bekleyin...');
     processAssistantMessageAt(messageId);
   });
 
   eventSource.on(event_types.MESSAGE_SWIPED, async (messageId) => {
     if (isPipelineInputLocked()) return;
+    if (messageId === null || messageId === undefined || messageId === '') return;
     const idx = typeof messageId === 'number' ? messageId : Number(messageId);
     const hasIdx = Number.isFinite(idx) && idx >= 0;
-    armUserPromptTurn(getChatId(getContextSafe()));
+    if (!hasIdx) return;
+    const ctx = getContextSafe();
+    const msg = Array.isArray(ctx?.chat) ? ctx.chat[idx] : null;
+    if (!msg || msg.is_user) return;
+    const swipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : null;
+    const cachedSwipeExtra = swipeId !== null && Array.isArray(msg.swipe_info) ? msg.swipe_info[swipeId]?.extra : null;
+    if (cachedSwipeExtra && cachedSwipeExtra[SNAP_KEY]) {
+      msg.extra = msg.extra || {};
+      msg.extra[SNAP_KEY] = JSON.parse(JSON.stringify(cachedSwipeExtra[SNAP_KEY]));
+      if (cachedSwipeExtra.media) msg.extra.media = JSON.parse(JSON.stringify(cachedSwipeExtra.media));
+      lastSyncedContextKey = '';
+      await syncHistoryToSidecar(idx + 1);
+      await syncContextInjection({ beforeIndex: idx + 1, force: true });
+      return;
+    }
+    if (stGenerationActive || isSillyTavernGenerating()) return;
+    armUserPromptTurn(getChatId(ctx));
     lastSyncedContextKey = '';
     lastRefereeDecision = null;
     lastRefereeUserHash = '';
     clearDepth0RefereePrompt();
-    await syncHistoryToSidecar(hasIdx ? idx : null);
-    await syncContextInjection(hasIdx ? { beforeIndex: idx, force: true } : { force: true });
-    if (hasIdx) {
+    await syncHistoryToSidecar(idx);
+    await syncContextInjection({ beforeIndex: idx, force: true });
+    if (typeof msg.mes === 'string' && msg.mes.trim()) {
       await processAssistantMessageAt(idx);
     }
   });

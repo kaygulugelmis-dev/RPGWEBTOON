@@ -158,7 +158,7 @@ export function parseGuideStructure(guideText) {
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed || zeroHeadingRe.test(trimmed)) continue;
-    if (/^#{1,4}\s+/.test(trimmed) && /(?:KISIM|BÖLÜM|BOLUM|PART|CHAPTER|SECTION|FAZ|AŞAMA)\s*\d+/i.test(trimmed)) {
+    if (/^#{1,4}\s+/.test(trimmed) && /(?:KISIM|BÖLÜM|BOLUM|PART|CHAPTER|SECTION|FAZ|AŞAMA)\s*(?:[IVXLCDM]+|\d+)/i.test(trimmed)) {
       headingIndices.push(i);
     }
   }
@@ -173,7 +173,7 @@ export function parseGuideStructure(guideText) {
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
       if (!trimmed || zeroHeadingRe.test(trimmed)) continue;
-      if (/^(?:KISIM|BÖLÜM|BOLUM|PART|CHAPTER|SECTION)\s*\d+/i.test(trimmed)) headingIndices.push(i);
+      if (/^(?:KISIM|BÖLÜM|BOLUM|PART|CHAPTER|SECTION)\s*(?:[IVXLCDM]+|\d+)/i.test(trimmed)) headingIndices.push(i);
     }
   }
   if (headingIndices.length === 0) {
@@ -342,8 +342,15 @@ export function buildSummaryAndAnchorUpdateMessages({ partTitle, partContent, cu
   ];
 }
 
+const safeIntField = (val, min, max, fallback) => {
+  if (val === null || val === undefined || String(val).trim() === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+};
+
 export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
-  const uid = Number.isFinite(Number(raw.uid)) ? Math.max(0, Math.floor(Number(raw.uid))) : uidFallback;
+  const uid = safeIntField(raw.uid, 0, 1_000_000, uidFallback);
   const parseKeys = (val) => {
     if (Array.isArray(val)) return val.map((k) => String(k || '').trim()).filter(Boolean);
     if (typeof val === 'string') return val.split(/[,;\n]/).map((k) => k.trim()).filter(Boolean);
@@ -351,13 +358,10 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
   };
   const key = parseKeys(raw.key ?? raw.keys);
   const keysecondary = parseKeys(raw.keysecondary ?? raw.secondary_keys);
-  const posNum = Number(raw.position);
-  const position = Number.isFinite(posNum) && posNum >= 0 && posNum <= 7 ? Math.floor(posNum) : 1;
-  const logicNum = Number(raw.selectiveLogic);
-  const selectiveLogic = Number.isFinite(logicNum) && logicNum >= 0 && logicNum <= 3 ? Math.floor(logicNum) : 0;
-  const roleNum = Number(raw.role);
-  const parsedRole = Number.isFinite(roleNum) && roleNum >= 0 && roleNum <= 2 ? Math.floor(roleNum) : 0;
-  const role = position === 4 ? parsedRole : (raw.role === null || raw.role === undefined ? null : parsedRole);
+  const position = safeIntField(raw.position, 0, 7, 1);
+  const selectiveLogic = safeIntField(raw.selectiveLogic, 0, 3, 0);
+  const parsedRole = safeIntField(raw.role, 0, 2, 0);
+  const role = position === 4 ? parsedRole : null;
   const constant = Boolean(raw.constant);
 
   return {
@@ -371,7 +375,7 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
     selective: raw.selective !== undefined ? Boolean(raw.selective) : true,
     selectiveLogic,
     addMemo: raw.addMemo !== undefined ? Boolean(raw.addMemo) : true,
-    order: Number.isFinite(Number(raw.order)) ? Math.max(0, Math.min(10000, Math.floor(Number(raw.order)))) : 100,
+    order: safeIntField(raw.order, 0, 10000, 100),
     position,
     disable: Boolean(raw.disable),
     ignoreBudget: Boolean(raw.ignoreBudget),
@@ -384,24 +388,24 @@ export function normalizeSillyTavernEntry(raw = {}, uidFallback = 0) {
     matchScenario: Boolean(raw.matchScenario),
     matchCreatorNotes: Boolean(raw.matchCreatorNotes),
     delayUntilRecursion: Boolean(raw.delayUntilRecursion),
-    probability: Number.isFinite(Number(raw.probability)) ? Math.max(0, Math.min(100, Math.floor(Number(raw.probability)))) : 100,
+    probability: safeIntField(raw.probability, 0, 100, 100),
     useProbability: raw.useProbability !== undefined ? Boolean(raw.useProbability) : true,
-    depth: Number.isFinite(Number(raw.depth)) ? Math.max(0, Math.min(999, Math.floor(Number(raw.depth)))) : 4,
+    depth: safeIntField(raw.depth, 0, 999, 4),
     outletName: String(raw.outletName || '').trim(),
     group: String(raw.group || '').trim(),
     groupOverride: Boolean(raw.groupOverride),
-    groupWeight: Number.isFinite(Number(raw.groupWeight)) ? Math.max(1, Math.floor(Number(raw.groupWeight))) : 100,
-    scanDepth: raw.scanDepth === null || raw.scanDepth === undefined || String(raw.scanDepth).trim() === '' ? null : Math.max(0, Math.floor(Number(raw.scanDepth))),
+    groupWeight: safeIntField(raw.groupWeight, 1, 10000, 100),
+    scanDepth: raw.scanDepth === null || raw.scanDepth === undefined || String(raw.scanDepth).trim() === '' ? null : safeIntField(raw.scanDepth, 0, 999, null),
     caseSensitive: typeof raw.caseSensitive === 'boolean' ? raw.caseSensitive : null,
     matchWholeWords: typeof raw.matchWholeWords === 'boolean' ? raw.matchWholeWords : false,
     useGroupScoring: typeof raw.useGroupScoring === 'boolean' ? raw.useGroupScoring : null,
     automationId: String(raw.automationId || '').trim(),
     role,
-    sticky: Number.isFinite(Number(raw.sticky)) ? Math.max(0, Math.min(99, Math.floor(Number(raw.sticky)))) : (constant ? 0 : 3),
-    cooldown: Number.isFinite(Number(raw.cooldown)) ? Math.max(0, Math.min(99, Math.floor(Number(raw.cooldown)))) : 0,
-    delay: Number.isFinite(Number(raw.delay)) ? Math.max(0, Math.min(999, Math.floor(Number(raw.delay)))) : 0,
+    sticky: safeIntField(raw.sticky, 0, 99, constant ? 0 : 3),
+    cooldown: safeIntField(raw.cooldown, 0, 99, 0),
+    delay: safeIntField(raw.delay, 0, 999, 0),
     triggers: Array.isArray(raw.triggers) ? raw.triggers.map((t) => String(t)) : [],
-    displayIndex: Number.isFinite(Number(raw.displayIndex)) ? Math.max(0, Math.floor(Number(raw.displayIndex))) : uid,
+    displayIndex: safeIntField(raw.displayIndex, 0, 1_000_000, uid),
   };
 }
 
@@ -491,35 +495,41 @@ export function buildCompilePartToWorldInfoMessages({
 export function extractJsonObjectFromText(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : text;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const start = candidate.indexOf('{');
-    if (start < 0) return null;
-    let depth = 0;
-    let inStr = false;
-    let esc = false;
-    for (let i = start; i < candidate.length; i++) {
-      const ch = candidate[i];
-      if (inStr) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
-      } else {
-        if (ch === '"') inStr = true;
-        else if (ch === '{') depth++;
-        else if (ch === '}') {
-          depth--;
-          if (depth === 0) {
-            try { return JSON.parse(candidate.slice(start, i + 1)); } catch { return null; }
+  const extractBalancedFrom = (candidate) => {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      const start = candidate.indexOf('{');
+      if (start < 0) return null;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let i = start; i < candidate.length; i++) {
+        const ch = candidate[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else {
+          if (ch === '"') inStr = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+              try { return JSON.parse(candidate.slice(start, i + 1)); } catch { return null; }
+            }
           }
         }
       }
+      return null;
     }
-    return null;
+  };
+  const fences = Array.from(text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+  for (const m of fences) {
+    const res = extractBalancedFrom((m[1] || '').trim());
+    if (res && typeof res === 'object') return res;
   }
+  return extractBalancedFrom(text);
 }
 
 const TR_STOPWORDS = new Set([
@@ -533,14 +543,15 @@ const TR_STOPWORDS = new Set([
 function extractTurkishKeywords(title, content) {
   const keys = new Set();
   const addToken = (tok) => {
-    const clean = tok.replace(/[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9'-]/g, '').trim();
+    const stripped = String(tok || '').replace(/['’](?:n[ıiuü]n|[ıiuü]n|y?[ea]|y?[ıiuü]|d[ea]n?|t[ea]n?)$/iu, '');
+    const clean = stripped.replace(/[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9-]/g, '').trim();
     if (clean.length < 3) return;
     const low = clean.toLocaleLowerCase('tr-TR');
     if (TR_STOPWORDS.has(low)) return;
     keys.add(low);
   };
   for (const w of String(title || '').split(/\s+/)) addToken(w);
-  const properMatches = String(content || '').match(/(?<=\s)[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}/g) || [];
+  const properMatches = String(content || '').match(/(?:^|(?<=[\s*("']))[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}/gm) || [];
   for (const pm of properMatches.slice(0, 12)) addToken(pm);
   const boldMatches = String(content || '').match(/\*\*([^*]{2,40})\*\*/g) || [];
   for (const bm of boldMatches.slice(0, 10)) {
@@ -584,7 +595,7 @@ export function fallbackCompilePartDeterministic({
         position: defaultPosition ?? (isConst ? 4 : 1),
         order: (defaultOrder ?? 300) - idx * 5,
         depth: isConst ? 2 : 4,
-        role: 0,
+        role: (defaultPosition ?? (isConst ? 4 : 1)) === 4 ? 0 : null,
         sticky: isConst ? 0 : (defaultSticky ?? 3),
         excludeRecursion: false,
         preventRecursion: idx > 2,
@@ -982,12 +993,14 @@ export function normalizeCardMode(rawMode) {
 
 function normalizeGenderTag(rawTag, hintText = '') {
   const explicit = String(rawTag || '').trim().toLowerCase();
-  if (explicit === '1girl' || explicit === 'female' || explicit === 'woman' || explicit === 'girl') return '1girl';
-  if (explicit === '1boy' || explicit === 'male' || explicit === 'man' || explicit === 'boy') return '1boy';
+  if (explicit === '1girl' || explicit === 'female' || explicit === 'woman' || explicit === 'girl' || /kad[ıi]n|k[ıi]z/.test(explicit)) return '1girl';
+  if (explicit === '1boy' || explicit === 'male' || explicit === 'man' || explicit === 'boy' || /erkek|adam/.test(explicit)) return '1boy';
   if (explicit === '1other' || explicit === 'other') return '1other';
   const low = String(hintText || '').toLowerCase();
-  if (/\b(1girl|woman|girl|female|kadın|kız|bayan|hanım|leydi|prenses|kraliçe|cadı|rahibe|she|her|hers)\b/i.test(low)) return '1girl';
-  if (/\b(1boy|man|boy|male|erkek|adam|prens|kral|şövalye|efendi|he|him|his)\b/i.test(low)) return '1boy';
+  const femaleRe = /(?<![\p{L}\p{N}_])(?:1girl|woman|girl|female|kad[ıi]n|k[ıi]z|bayan|han[ıi]m|leydi|prenses|krali[çc]e|cad[ıi]|rahibe|she|hers|her\s+(?:own|hair|eyes|face|hand|hands|lips|body|voice|heart|dress|sword|smile)|(?:with|for|to|of|against|around|near)\s+her)(?![\p{L}\p{N}_])/iu;
+  const maleRe = /(?<![\p{L}\p{N}_])(?:1boy|man|boy|male|erkek|adam|prens|kral|efendi|he|him|his)(?![\p{L}\p{N}_])/iu;
+  if (femaleRe.test(low)) return '1girl';
+  if (maleRe.test(low)) return '1boy';
   return '1girl';
 }
 
@@ -1046,11 +1059,12 @@ export function buildSillyTavernCharacterCardV2(fields = {}, bookName = '') {
         .filter((s) => s && (typeof s === 'string' || s.name))
         .slice(0, 8)
         .map((s) => typeof s === 'string'
-          ? { name: s.trim().slice(0, 48), category: 'general', mastery: 'Temel' }
+          ? { name: s.trim().slice(0, 48), category: 'general', mastery: 'Temel', level: 'Temel' }
           : {
               name: String(s.name || '').trim().slice(0, 48),
               category: String(s.category || 'general').trim().slice(0, 24),
-              mastery: String(s.mastery || 'Temel').trim().slice(0, 24),
+              mastery: String(s.mastery || s.level || 'Temel').trim().slice(0, 24),
+              level: String(s.mastery || s.level || 'Temel').trim().slice(0, 24),
             })
     : [];
 
@@ -1394,7 +1408,7 @@ export function parseCharacterCardLlmJson(rawText, fallbackFields) {
       }
     }
   }
-  if (!parsed || typeof parsed !== 'object') return fallbackFields;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallbackFields;
   const alt = Array.isArray(parsed.alternate_greetings)
     ? parsed.alternate_greetings.map((s) => String(s || '').trim()).filter(Boolean)
     : fallbackFields.alternate_greetings || [];
