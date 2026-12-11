@@ -1,8 +1,8 @@
 {
-  "version": "8.0.7",
+  "version": "8.0.8",
   "releasedAt": "2026-12-11",
   "defaultRepoOwner": "kaygulugelmis-dev",
   "defaultRepoName": "RPGWEBTOON",
   "defaultBranch": "main",
-  "notes": "v8.0.7 (Türkçe Kıyafet İsimleri Nedeniyle Nedensiz Çıplak Çizim Hatası Düzeltmesi): Scene_00039 kanıt dosyasında tespit edilen hata giderildi. Pass 2 LLM wear_set içinde Türkçe kıyafet adları ('siyah deri korsaj', 'daracık pantolon', 'gümüş işlemeli zırh', 'kahverengi deri yelek') ürettiğinde UPPER_FULL_RE / LOWER_FULL_RE yalnızca İngilizce kelimeleri tanıdığı için analyzeClothingCoverage hasUpper=false, hasLower=false, isAccessoriesOnly=true döndürüyordu; bu da outfit_sheet üretimini atlayıp çıplak body_ref bağlıyor ve 'completely naked bare body wearing only ...' gönderiyordu. core/garments.mjs Türkçe kıyafet/aksesuar/ayakkabı kelimelerini tam tanıyacak şekilde güncellendi ve PASS2_SYSTEM_PROMPT içine wear_set/wear_add/wear_remove alanlarının İngilizce yazılması talimatı eklendi."
+  "notes": "v8.0.8 (Dil-Bağımsız Kıyafet Kapsam Koruması): analyzeClothingCoverage içinde tanınmayan herhangi bir kıyafet kelimesinin otomatik isAccessoriesOnly (çıplak) sayılması kaldırıldı; çıplaklık yalnızca tüm parçalar açıkça aksesuar/ayakkabı olduğunda veya partial_undressed durumunda tetiklenir. Pass 2 ise tüm görsel ve kıyafet alanlarını (wear_set/wear_add/wear_remove) doğrudan İngilizce üretmeye yönlendirildi."
 }

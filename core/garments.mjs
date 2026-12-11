@@ -149,10 +149,11 @@ export function analyzeClothingCoverage(pieces = [], conditionTags = [], genderT
   const explicitBottomless = /\b(?:bottomless|pantless|no\s+pants|no\s+skirt|bare\s+lower)\b|alts[ıi]z|alt[ıi]\s*[çc][ıi]plak/i.test(condJoined);
   const explicitExposedBody = /\b(?:exposed\s+skin|naked|nude|completely\s+bare|unclothed)\b/i.test(condJoined);
   const onlyUnderwearOrSwimwear = clean.length > 0 && !hasUpperFull && !hasLowerFull && (hasBra || hasPanties);
-  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || onlyUnderwearOrSwimwear || (clean.length > 0 && !hasUpper && !hasLower);
+  const allItemsAreAccOrFootwear = clean.length > 0 && clean.every((p) => isStandaloneAccessory(p) || FOOTWEAR_RE.test(p));
+  const effectivePartial = Boolean(isPartiallyUndressed) || explicitTopless || explicitBottomless || explicitExposedBody || onlyUnderwearOrSwimwear || allItemsAreAccOrFootwear;
   const isTopless = clean.length > 0 && (explicitTopless || (effectivePartial && !hasUpper));
   const isBottomless = clean.length > 0 && (explicitBottomless || (effectivePartial && !hasLower));
-  const isAccessoriesOnly = clean.length > 0 && effectivePartial && !hasUpper && !hasLower;
+  const isAccessoriesOnly = clean.length > 0 && effectivePartial && allItemsAreAccOrFootwear;
   const isSensitiveOnly = clean.length > 0 && effectivePartial && !isTopless && !isBottomless && ((!hasUpperFull && hasBra) || (!hasLowerFull && hasPanties));
   const isExplicitPartial = isTopless || isBottomless || isAccessoriesOnly;
   const isPartial = isExplicitPartial || isSensitiveOnly;
