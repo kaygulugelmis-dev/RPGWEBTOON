@@ -2750,7 +2750,6 @@ const EXPLICIT_SEXUAL_CUE_RE = /\b(intercourse|penetration|fuck(?:ing)?|oral\s+s
 function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '') {
   const style = stripPunct(cfg.stylePrefix || DEFAULT_STYLE_PREFIX);
   const activeNames = resolveSceneActiveChars(scene, reg, 4);
-  const dims = getKrea2Dimensions(cfg.aspectMode, scene.shot_type, activeNames.length, false);
   const refMap = new Map();
   for (const r of uploadedRefs || []) if (r?.name && r.refImage) refMap.set(r.name.toLowerCase(), r);
 
@@ -2762,11 +2761,14 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
 
   const orderedRefs = [];
   const slotMap = new Map();
+  const slotEntries = [];
   for (const name of activeNames) {
     const r = refMap.get(name.toLowerCase());
     if (r && orderedRefs.length < 4) {
+      const slot = `character${orderedRefs.length + 1}`;
       orderedRefs.push({ ...r, detail: r.detail || cfg.refImageDetail || 'auto' });
-      slotMap.set(name.toLowerCase(), `character${orderedRefs.length}`);
+      slotMap.set(name.toLowerCase(), slot);
+      slotEntries.push({ name, slot });
     }
   }
   const effectiveDetail = resolveEffectiveRefDetail(cfg.refImageDetail, orderedRefs.length);
@@ -2778,6 +2780,58 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   for (const p of scene.character_placements || []) {
     if (p?.name) placeMap.set((findCanonicalCharKey(reg.characters, p.name) || p.name).toLowerCase(), p);
   }
+
+  const NON_UPRIGHT_POSTURE_RE = /\b(ly(?:ing|es)|laid|prone|supine|flat\s+on|on\s+the\s+(?:floor|ground)|corpse|dead|lifeless|unconscious|fallen|collapsed|kneel(?:ing|s)|crouch(?:ing|es)|sit(?:ting|s)|seated|slumped)\b/i;
+  const LYING_OR_DEAD_POSTURE_RE = /\b(ly(?:ing|es)|laid|prone|supine|flat\s+on|on\s+the\s+(?:floor|ground)|corpse|dead|lifeless|unconscious|fallen|collapsed)\b/i;
+  const postureStateByName = new Map();
+  let lyingOrDeadCount = 0;
+  let standingCount = 0;
+  let singleLyingSlot = '';
+  let singleLyingGender = '';
+  for (const name of activeNames) {
+    const c = reg.characters[name];
+    const pl = placeMap.get(name.toLowerCase());
+    const postureRaw = `${pl?.position_and_posture || ''}`;
+    const isDeadPlayer = Boolean(c?.is_player) && reg.player_state?.alive === false;
+    const isNonUpright = isDeadPlayer || NON_UPRIGHT_POSTURE_RE.test(postureRaw);
+    const isLyingOrDead = isDeadPlayer || LYING_OR_DEAD_POSTURE_RE.test(postureRaw);
+    postureStateByName.set(name.toLowerCase(), { isNonUpright, isLyingOrDead });
+    if (isLyingOrDead) {
+      lyingOrDeadCount += 1;
+      singleLyingSlot = slotMap.get(name.toLowerCase()) || '';
+      const gText = `${c?.gender_tag || ''} ${c?.base_tags || ''}`;
+      singleLyingGender = /\b(?:1girl|woman|female)\b/i.test(gText)
+        ? 'woman'
+        : (/\b(?:1boy|man|male)\b/i.test(gText) ? 'man' : '');
+    } else if (!isNonUpright) {
+      standingCount += 1;
+    }
+  }
+  const effectiveShotType =
+    lyingOrDeadCount > 0 && standingCount > 0 && (!scene.shot_type || scene.shot_type === 'medium' || scene.shot_type === 'close-up')
+      ? 'wide'
+      : (scene.shot_type || 'medium');
+  const dims = getKrea2Dimensions(cfg.aspectMode, effectiveShotType, activeNames.length, false);
+
+  const sortedSlotEntries = [...slotEntries].sort((a, b) => b.name.length - a.name.length);
+  const replaceNamesWithSlots = (text) => {
+    let out = String(text || '');
+    if (!out) return out;
+    for (const { name, slot } of sortedSlotEntries) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`\\b${escaped}(?='s\\b|’s\\b|\\b)`, 'gi');
+      out = out.replace(re, slot);
+    }
+    if (lyingOrDeadCount === 1 && singleLyingSlot) {
+      if (/^(?:man|male|1boy)$/i.test(singleLyingGender)) {
+        out = out.replace(/\bthe\s+(?:dead|lifeless)\s+man\b/gi, singleLyingSlot);
+      } else if (/^(?:woman|female|1girl)$/i.test(singleLyingGender)) {
+        out = out.replace(/\bthe\s+(?:dead|lifeless)\s+woman\b/gi, singleLyingSlot);
+      }
+      out = out.replace(/\bthe\s+(?:dead\s+body|corpse)\b/gi, `${singleLyingSlot}'s corpse`);
+    }
+    return out;
+  };
 
   const shotLabels = { wide: 'wide full-body cinematic shot', medium: 'medium cinematic shot', 'close-up': 'intimate close-up portrait shot' };
   const angleLabels = {
@@ -2804,7 +2858,10 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     const slot = slotMap.get(name.toLowerCase());
     const fantasy = extractFantasyProfile(c);
     const hp = getHeightProfile(c);
-    heights.push({ label: slot || name, cm: hp.cm });
+    const pState = postureStateByName.get(name.toLowerCase()) || { isNonUpright: false, isLyingOrDead: false };
+    if (!pState.isNonUpright) {
+      heights.push({ label: slot || name, cm: hp.cm });
+    }
     const hair = extractHairPhrase(c.base_tags);
     const idAnchors = extractIdentityAnchorTags(c.base_tags, fantasy);
     const ao = c.active_outfit_id ? c.wardrobe?.[c.active_outfit_id] : null;
@@ -2841,8 +2898,9 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
     if (!slot && !idAnchors && c.base_tags) anchorParts.push(c.base_tags);
     const anchor = anchorParts.filter(Boolean).join(', ');
     const head = slot ? `${slot} (${anchor})` : `a ${anchor}`;
-    const posNote = normTxt(pl?.position_and_posture) || (activeNames.length >= 2 ? 'present in the same room' : '');
-    const segs = [head, outfit, c.props?.length ? `holding ${c.props.join(', ')}` : '', posNote, normTxt(pl?.expression_and_gaze)].filter(Boolean).join(', ');
+    const posNote = replaceNamesWithSlots(normTxt(pl?.position_and_posture) || (activeNames.length >= 2 ? 'present in the same room' : ''));
+    const gazeNote = replaceNamesWithSlots(normTxt(pl?.expression_and_gaze));
+    const segs = [head, outfit, c.props?.length ? `holding ${c.props.join(', ')}` : '', posNote, gazeNote].filter(Boolean).join(', ');
     charLines.push(activeNames.length >= 2 ? `[${stripPunct(segs)}.]` : `${stripPunct(segs)}.`);
   }
 
@@ -2866,7 +2924,17 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   }
   const safetyTag = cfg.safetyMode === 'auto' ? rawSafety : cfg.safetyMode === 'off' ? '' : cfg.safetyMode;
   const triggers = collectLoraTriggers(cfg, 'scene', safetyTag || 'safe', false);
-  const extras = (scene.extras || []).filter((e) => e?.prompt).map((e) => `Also visible: ${stripPunct(e.prompt)}.`).join(' ');
+  const activeNamePatterns = activeNames.map((n) => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+  const extras = (scene.extras || [])
+    .filter((e) => {
+      const p = String(e?.prompt || '').trim();
+      if (!p) return false;
+      if (activeNamePatterns.some((re) => re.test(p))) return false;
+      if (lyingOrDeadCount > 0 && /\b(corpse|dead\s+(?:man|woman|person|body)|lifeless\s+body)\b/i.test(p)) return false;
+      return true;
+    })
+    .map((e) => `Also visible: ${stripPunct(replaceNamesWithSlots(e.prompt))}.`)
+    .join(' ');
 
   const uniqueLock =
     orderedRefs.length >= 2
@@ -2879,16 +2947,20 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
       ? 'Physical contact and carrying geometry between the characters must be anatomically connected and clearly rendered as one unified group action.'
       : '';
 
+  const spatialLayoutText = replaceNamesWithSlots(scene.spatial_layout || '');
+  const actionExpressionText = replaceNamesWithSlots(scene.action_expression || '');
+  const gazeDirectionText = replaceNamesWithSlots(scene.gaze_direction || '');
+
   const prompt = [
-    `${effectiveStyle}, ${shotLabels[scene.shot_type] || shotLabels.medium}${angleLabels[scene.camera_angle] ? ` ${angleLabels[scene.camera_angle]}` : ''}.`,
+    `${effectiveStyle}, ${shotLabels[effectiveShotType] || shotLabels.medium}${angleLabels[scene.camera_angle] ? ` ${angleLabels[scene.camera_angle]}` : ''}.`,
     countLocks[activeNames.length] || '',
     uniqueLock,
     contactLock,
-    scene.spatial_layout ? `${stripPunct(scene.spatial_layout)}.` : '',
+    spatialLayoutText ? `${stripPunct(spatialLayoutText)}.` : '',
     charLines.join(' '),
     heightLine,
-    scene.action_expression ? `${stripPunct(scene.action_expression)}.` : '',
-    scene.gaze_direction ? `Gaze and focus: ${stripPunct(scene.gaze_direction)}.` : '',
+    actionExpressionText ? `${stripPunct(actionExpressionText)}.` : '',
+    gazeDirectionText ? `Gaze and focus: ${stripPunct(gazeDirectionText)}.` : '',
     extras,
     `Setting and environment: ${stripPunct(scene.background_details || reg.loc || 'detailed story environment')}, illuminated by ${stripPunct(scene.lighting_env || 'natural cinematic lighting')}.`,
     orderedRefs.length ? 'Integrate all referenced characters seamlessly into the real story environment with matching lighting and shadows, never on a studio backdrop.' : '',
@@ -2898,7 +2970,7 @@ function compileScenePrompt(scene, reg, cfg, uploadedRefs = [], storyContext = '
   return {
     prompt,
     negativePrompt: cfg.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
-    width: dims.width, height: dims.height, shotType: scene.shot_type || 'medium',
+    width: dims.width, height: dims.height, shotType: effectiveShotType,
     cameraAngle: scene.camera_angle || 'three-quarter-side', interactionMode: scene.interaction_mode || 'separate',
     safetyTag, characterRefEntries: orderedRefs, isBodySheet: false, isOutfitSheet: false, loraScope: 'scene',
     promptBreakdown: { sourceType: 'scene', llmInputs: { characters: activeNames, spatialLayout: scene.spatial_layout, actionExpression: scene.action_expression, backgroundDetails: scene.background_details, lightingEnv: scene.lighting_env }, hardcodedSegments: { stylePrefix: style, loraTriggers: triggers } },
